@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -109,6 +110,28 @@ func TestX11VNCRoundTrip(t *testing.T) {
 			}
 		}
 	}
+	// Exercise compressed blocks in both directions on a zlib-capable x11vnc,
+	// while the random fixtures above cover the raw fallback.
+	compressible := bytes.Repeat([]byte("FerryVNC-文件压缩\n"), 4096)
+	src, dst := filepath.Join(t.TempDir(), "compressible"), filepath.Join(t.TempDir(), "downloaded")
+	remote := path.Join(dir, "compressible.txt")
+	if err := os.WriteFile(src, compressible, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Upload(ctx, src, remote, uvft.UploadHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Download(ctx, remote, dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	if hashFile(t, src) != hashFile(t, dst) {
+		t.Fatal("compressible file download mismatch")
+	}
+	if os.Getenv("FERRY_TEST_SHARED") == "1" && hashFile(t, filepath.FromSlash(remote)) != hashFile(t, src) {
+		t.Fatal("compressible file server mismatch")
+	}
+	checkDesktop(t, s, "compressed file round trip")
+
 	// Abort has no reliable acknowledgement. Exercise it last on this connection.
 	canceled, cancelDownload := context.WithCancel(ctx)
 	defer cancelDownload()

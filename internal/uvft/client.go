@@ -17,13 +17,15 @@ var ErrDisabled = errors.New("文件功能已停用，请重新连接")
 // Client is used by one operation at a time. Deliver is called only by the
 // session's RFB reader. Once the reply boundary is lost we never reuse inbox.
 type Client struct {
-	life    context.Context
-	send    func(Message) error
-	inbox   chan Message
-	stopped chan struct{}
-	timeout time.Duration
-	allowed bool
-	failure error
+	life               context.Context
+	send               func(Message) error
+	inbox              chan Message
+	stopped            chan struct{}
+	timeout            time.Duration
+	allowed            bool
+	failure            error
+	peerZlib           func() bool
+	receivedCompressed bool
 }
 
 // beforeBlock gives interactive traffic priority between upload packets.
@@ -38,7 +40,8 @@ func NewClient(life context.Context, c *rfb.Conn, beforeBlock func() error) *Cli
 		}
 		return m.send(c, buf)
 	}
-	return &Client{life: life, send: send, inbox: make(chan Message, 16), stopped: make(chan struct{}), timeout: 30 * time.Second}
+	return &Client{life: life, send: send, inbox: make(chan Message, 16), stopped: make(chan struct{}), timeout: 30 * time.Second,
+		peerZlib: func() bool { return c != nil && c.ZlibEncodingSeen() }}
 }
 
 func (c *Client) Deliver(m Message) {

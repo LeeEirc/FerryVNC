@@ -612,6 +612,10 @@ func TestTight(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if c.ZlibEncodingSeen() {
+		t.Fatal("zlib capability set before receipt of a valid rectangle")
+	}
+
 	smooth := make([]byte, width*height*4)
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
@@ -659,6 +663,10 @@ func TestTight(t *testing.T) {
 		ev, err := c.Receive()
 		if err != nil {
 			t.Fatalf("%s: %v", step.name, err)
+		}
+
+		if !c.ZlibEncodingSeen() {
+			t.Fatal("zlib capability not recorded after Tight rectangle")
 		}
 
 		if u, ok := ev.(UpdateEvent); !ok || len(u.Rects) != 1 || u.Rects[0] != image.Rect(0, 0, step.w, step.h) {

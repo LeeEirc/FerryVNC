@@ -165,6 +165,9 @@ func (c *Conn) update() error {
 			if err != nil {
 				return err
 			}
+			if encoding == encTight || encoding == encZRLE {
+				c.zlibEncodingSeen.Store(true)
+			}
 
 			c.mu.Lock()
 
