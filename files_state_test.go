@@ -137,6 +137,47 @@ func TestFilePanelUnsupportedNames(t *testing.T) {
 	a.WaitUntil(3*time.Second, func() bool { return !a.Exists(warning) && !a.Find("id:upload").Props.Disabled })
 }
 
+func TestRejectedUploadNoReviewAfterReconnect(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses the headless file picker")
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:files", 3*time.Second)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	emptyDirectory(t, p, "C:\\")
+	a.WaitUntil(3*time.Second, func() bool { return !a.Find("id:upload").Props.Disabled })
+	src := filepath.Join(t.TempDir(), "report")
+	if err := os.WriteFile(src, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: src}} }
+	a.Press("id:upload")
+	emptyDirectory(t, p, "C:\\")
+	p.Request(8)
+	p.ReadN(4)
+	p.FT(9, 0, 0xffffffff, "")
+	a.WaitFor("text:失败", 3*time.Second)
+	if dump := a.Dump(); !strings.Contains(dump, "服务器拒绝上传") || strings.Contains(dump, ".part") {
+		t.Fatal(dump)
+	}
+	a.Press("id:disconnect")
+	a.WaitFor("id:connect", 3*time.Second)
+	if a.Exists("id:error") {
+		t.Fatal(a.Dump())
+	}
+	a.Press("id:connect")
+	testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:files", 3*time.Second)
+	if a.Exists("id:panel") {
+		t.Fatal("explicit refusal left a pending upload")
+	}
+}
+
 func TestCanceledUploadReviewAfterReconnect(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("uses the headless file picker")

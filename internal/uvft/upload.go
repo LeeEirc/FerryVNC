@@ -61,7 +61,7 @@ func lookup(entries []Entry, name string) *Entry {
 	return nil
 }
 
-// PendingUpload identifies an offered file until its rename is acknowledged.
+// PendingUpload identifies an offer until it is rejected or the rename succeeds.
 type PendingUpload struct {
 	Remote, Temporary string
 }
@@ -71,6 +71,7 @@ type PendingUpload struct {
 type UploadHooks struct {
 	Progress  Progress
 	Offered   func(PendingUpload)
+	Rejected  func() // The server explicitly refused the latest offer.
 	Confirm   func()
 	Commit    func(tempPath string) bool
 	Committed func()
@@ -140,17 +141,15 @@ func (c *Client) UploadBatch(ctx context.Context, files []UploadFile, h UploadHo
 		total += file.size
 	}
 
+	if progress := h.Progress; progress != nil {
+		h.Progress = func(n, size int64) { progress(done+n, total+size) }
+	}
 	var buf uploadBuffer
 	for batch := range slices.Chunk(files, uploadBatchSize(len(files))) {
 		for i := range batch {
 			file := &batch[i]
 			total -= file.size
-			err := c.offer(ctx, file, &buf, h.Offered, func(n, size int64) {
-				if h.Progress != nil {
-					h.Progress(done+n, total+size)
-				}
-			})
-			if err != nil {
+			if err := c.offer(ctx, file, &buf, h); err != nil {
 				return err
 			}
 			done += file.size
@@ -221,7 +220,7 @@ type uploadBuffer struct {
 	encoder blockEncoder
 }
 
-func (c *Client) offer(ctx context.Context, file *UploadFile, buf *uploadBuffer, offered func(PendingUpload), progress Progress) (err error) {
+func (c *Client) offer(ctx context.Context, file *UploadFile, buf *uploadBuffer, h UploadHooks) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -245,26 +244,24 @@ func (c *Client) offer(ctx context.Context, file *UploadFile, buf *uploadBuffer,
 	if !stat.Mode().IsRegular() || !os.SameFile(info, stat) || file.size < 0 || file.size > MaxSize {
 		return errors.New("源文件已改变或超过 4,294,967,294 字节")
 	}
-	defer func() {
-		if err != nil {
-			err = file.failed(err)
-		}
-	}()
-	if offered != nil {
-		offered(file.pending)
+	if h.Offered != nil {
+		h.Offered(file.pending)
 	}
 	if err = c.write(ctx, Message{Kind: Offer, Size: uint32(file.size), Data: []byte(file.offered + ",")}); err != nil {
-		return err
+		return file.failed(err)
 	}
 	m, err := c.reply(ctx, Accept)
 	if err != nil {
-		return c.abort(err)
+		return file.failed(c.abort(err))
 	}
 	if m.Size != 0 {
-		return errors.New("服务器拒绝上传，请检查写权限")
+		if h.Rejected != nil {
+			h.Rejected()
+		}
+		return fmt.Errorf("服务器拒绝上传，请检查写权限（目标 %s）", file.pending.Remote)
 	}
-	if err = c.stream(ctx, f, stat, buf, progress); err != nil {
-		return c.abort(err)
+	if err = c.stream(ctx, f, stat, buf, h.Progress); err != nil {
+		return file.failed(c.abort(err))
 	}
 	return nil
 }

@@ -225,6 +225,18 @@ func (t *Task) uploadHooks(progress uvft.Progress) uvft.UploadHooks {
 			t.status.Remote, t.status.Temporary = file.Remote, file.Temporary
 			t.mu.Unlock()
 		},
+		Rejected: func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			n := len(t.status.Pending) - 1
+			t.status.Pending = t.status.Pending[:n]
+			if n == 0 {
+				t.status.Remote, t.status.Temporary = root, ""
+				return
+			}
+			file := t.status.Pending[n-1]
+			t.status.Remote, t.status.Temporary = file.Remote, file.Temporary
+		},
 		Confirm: func() {
 			t.mu.Lock()
 			t.status.State = Confirming

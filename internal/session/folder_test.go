@@ -211,7 +211,7 @@ func TestFolderConflictAfterCreation(t *testing.T) {
 }
 
 func TestFolderUploadBatch(t *testing.T) {
-	for _, scenario := range []string{"ok", "conflict", "interrupted", "cancel", "lost reply"} {
+	for _, scenario := range []string{"ok", "conflict", "interrupted", "rejected", "cancel", "lost reply"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, p := connect(t, true, 6)
 			browse(t, s, p)
@@ -252,6 +252,17 @@ func TestFolderUploadBatch(t *testing.T) {
 						if !st.Interrupted || len(st.Pending) != 2 || st.Pending[0].Remote != "/tree/a" || st.Temporary != "/tree/"+part {
 							t.Fatal(st)
 						}
+						return
+					}
+					if scenario == "rejected" {
+						p.FT(9, 0, 0xffffffff, "")
+						st = folderStatus(t, job, Failed)
+						if len(st.Pending) != 1 || st.Pending[0].Temporary != "/tree/"+parts[0] ||
+							st.Remote != "/tree/a" || st.Temporary != st.Pending[0].Temporary ||
+							!strings.Contains(st.Err.Error(), "/tree/c") || strings.Contains(st.Err.Error(), part) {
+							t.Fatal(st)
+						}
+						p.frame(s)
 						return
 					}
 				}
