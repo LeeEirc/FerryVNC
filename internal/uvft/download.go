@@ -107,6 +107,8 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 	if err := c.write(ctx, Message{Kind: Header, Size: header.Size}); err != nil {
 		return c.abort(err)
 	}
+	var decoder blockDecoder
+	defer decoder.close()
 	var done int64
 	total := int64(header.Size)
 	if progress != nil {
@@ -129,7 +131,7 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 		case Abort:
 			return errors.New("服务器中止下载")
 		case Block:
-			data, err := decodeBlock(m)
+			data, err := decoder.decode(m)
 			if err != nil {
 				return c.abort(err)
 			}

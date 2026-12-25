@@ -25,6 +25,12 @@ func compressedBytes(t *testing.T, raw []byte) []byte {
 	return b.Bytes()
 }
 
+func decodeBlock(m Message) ([]byte, error) {
+	var decoder blockDecoder
+	defer decoder.close()
+	return decoder.decode(m)
+}
+
 func TestCompressedWireBlock(t *testing.T) {
 	raw := bytes.Repeat([]byte("ferry"), 1000)
 	payload := compressedBytes(t, raw)
@@ -151,6 +157,52 @@ func TestMixedCompressedDownload(t *testing.T) {
 	}
 	if request.Size != compressedFlag || !c.receivedCompressed {
 		t.Fatal("compression not negotiated or remembered")
+	}
+}
+
+func TestReuseBlockDecoder(t *testing.T) {
+	var decoder blockDecoder
+	defer decoder.close()
+	for _, data := range [][]byte{
+		bytes.Repeat([]byte("A"), BlockSize),
+		[]byte("raw"),
+		bytes.Repeat([]byte("B"), BlockSize-1),
+		[]byte("end"),
+	} {
+		m := Message{Kind: Block, Size: compressedFlag, Data: compressedBytes(t, data)}
+		if string(data) == "raw" {
+			m = Message{Kind: Block, Data: data}
+		}
+		got, err := decoder.decode(m)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatal("reuse mismatch", err)
+		}
+	}
+	// Truncation after valid output must still be rejected after resetting a
+	// previously successful decoder, rather than interpreted as clean EOF.
+	compressed := compressedBytes(t, bytes.Repeat([]byte("C"), BlockSize))
+	if _, err := decoder.decode(Message{Kind: Block, Size: compressedFlag, Data: compressed[:len(compressed)-1]}); err == nil {
+		t.Fatal("accepted truncated reused stream")
+	}
+}
+
+func BenchmarkCompressedBlockDecode(b *testing.B) {
+	raw := bytes.Repeat([]byte("A"), BlockSize)
+	var encoder blockEncoder
+	m := encoder.encode(raw)
+	var decoder blockDecoder
+	defer decoder.close()
+	if _, err := decoder.decode(m); err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(BlockSize)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		data, err := decoder.decode(m)
+		if err != nil || len(data) != BlockSize {
+			b.Fatal(err)
+		}
 	}
 }
 
