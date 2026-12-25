@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/session"
@@ -23,7 +24,8 @@ func (p profile) reviewKey() profile {
 func networkFailure(err error) bool {
 	var op *net.OpError
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.As(err, &op) && (op.Op == "dial" || op.Op == "read" || op.Op == "write")
 }
 
@@ -116,16 +118,16 @@ func (v *viewer) finishFiles(p profile) {
 	if target, note := panel.s.EditReview(); target != "" {
 		review = fileReview{target: target, note: note}
 	}
-	for _, task := range panel.tasks {
+	// An unconfirmed rename stops the file channel. Prefer its destination
+	// while retaining earlier temporary files from failures or cancellations.
+	for _, task := range slices.Backward(panel.tasks) {
 		st := task.Status()
-		// A failed write can precede cancellation by the receive loop.
-		writeFailed := len(st.Pending) > 0 && networkFailure(st.Err)
-		if !st.Interrupted && !writeFailed && st.State != session.Unknown && st.State != session.Paused {
+		if len(st.Pending) == 0 && !st.Interrupted && st.State != session.Paused {
 			continue
 		}
 		review.unfinished++
 		for _, part := range st.Pending {
-			if part.Temporary != st.Temporary {
+			if review.target != "" || part.Temporary != st.Temporary {
 				review.others = append(review.others, part)
 				continue
 			}

@@ -117,7 +117,11 @@ func TestUploadCompressionCapability(t *testing.T) {
 			})
 			c.peerZlib = func() bool { return capable }
 			var done int64
-			err = c.stream(t.Context(), file, int64(len(all)), new(uploadBuffer), func(n, total int64) {
+			source, err := file.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.stream(t.Context(), file, source, new(uploadBuffer), func(n, total int64) {
 				if total != int64(len(all)) {
 					t.Fatal("wrong total")
 				}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -85,10 +86,13 @@ func newPanel(cx *core.Scope, s *session.Session, blur func()) *filePanel {
 
 func (p *filePanel) changed() { p.revision.Set(p.revision.Get() + 1) }
 
+// A path draft and the directory behind the current rows may differ.
+func (p *filePanel) directoryLocked() bool { return p.busy.Get() || p.editing.Get() }
+
 func (p *filePanel) toggle() {
 	p.action.Set("")
 	p.open.Set(!p.open.Get())
-	if p.open.Get() && !p.listed && !p.busy.Get() {
+	if p.open.Get() && !p.listed && !p.directoryLocked() {
 		p.load(p.dir.Get(), nil)
 	}
 }
@@ -113,12 +117,15 @@ func (p *filePanel) load(dir string, change func() error) {
 		p.cx.Post(func() {
 			defer p.busy.Set(false)
 			if err != nil {
-				if !applied {
-					p.problem.Set(fileError(err))
+				msg := fileError(err)
+				if applied {
+					msg = "操作已完成，目录刷新失败，请重新刷新。\n" + msg
+				}
+				p.problem.Set(msg)
+				if !applied && !errors.Is(err, uvft.ErrEntryChanged) {
 					return
 				}
 				// The old listing no longer describes the remote directory.
-				p.problem.Set("操作已完成，目录刷新失败，请重新刷新。\n" + fileError(err))
 				entries = nil
 			}
 			p.listed = err == nil
@@ -228,13 +235,13 @@ func (p *filePanel) download() {
 func (p *filePanel) controls(cx *core.Scope) core.Node {
 	disabled := func() bool {
 		_ = p.revision.Get()
-		return p.busy.Get() || !p.listed || !p.s.FilesAvailable()
+		return p.directoryLocked() || !p.listed || !p.s.FilesAvailable()
 	}
 	noWrite := core.NewMemo(cx, func() bool { return disabled() || p.review.target != "" }).Get
 	up := button("up", "上一级", lucide.ArrowUp(), func() { p.load(path.Dir(p.dir.Get()), nil) })
 	up.Disabled = func() bool { return disabled() || p.dir.Get() == "/" }
 	refresh := button("refresh", "刷新", lucide.RefreshCw(), func() { p.load(p.dir.Get(), nil) })
-	refresh.Disabled = p.busy.Get
+	refresh.Disabled = p.directoryLocked
 	mkdir := button("mkdir", "新建目录", lucide.FolderPlus(), func() {
 		p.child.Set("")
 		p.action.Set("create")
@@ -247,10 +254,13 @@ func (p *filePanel) controls(cx *core.Scope) core.Node {
 	download.Disabled = func() bool { return disabled() || p.selection.Get() == 0 }
 	download.Style.FlexGrow = 1
 	edit := core.Dynamic(func(*core.Scope) core.Node {
+		if noWrite() {
+			return nil
+		}
 		if p.action.Get() == "create" {
 			return p.editName(uvft.Entry{})
 		}
-		if p.selection.Get() != 1 || noWrite() {
+		if p.selection.Get() != 1 {
 			return nil
 		}
 		for _, item := range p.entries.Get() {
@@ -330,10 +340,18 @@ func (p *filePanel) location() core.Node {
 			in.Style.FlexBasis = core.Pt(0)
 			goTo := func() { p.load(p.draft.Get(), nil) }
 			in.OnSubmit = func(string) { goTo() }
-			return row(6, in, button("go", "前往", nil, goTo), button("back", "取消", nil, func() { p.editing.Set(false) }))
+			goButton := button("go", "前往", nil, goTo)
+			back := button("back", "取消", nil, func() { p.editing.Set(false); p.problem.Set("") })
+			in.Disabled, goButton.Disabled, back.Disabled = p.busy.Get, p.busy.Get, p.busy.Get
+			return row(6, in, goButton, back)
 		}
 		dir := p.dir.Get()
-		b := button("location", dir, lucide.FolderOpen(), func() { p.draft.Set(dir); p.editing.Set(true) })
+		b := button("location", dir, lucide.FolderOpen(), func() {
+			p.action.Set("")
+			p.draft.Set(dir)
+			p.editing.Set(true)
+		})
+		b.Disabled = p.busy.Get
 		b.Style.JustifyContent = core.JustifyStart
 		b.Children[1] = core.Text{Content: dir, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), FontSize: 13, Color: ink}}
 		b.Tooltip = text(dir, 13, ink)
@@ -371,7 +389,7 @@ func (p *filePanel) entry(e uvft.Entry) core.Node {
 		}
 		selectItem()
 	})
-	b.Disabled = p.busy.Get
+	b.Disabled = p.directoryLocked
 	b.Style.Background = white
 	if on {
 		b.Style.Background = mint
@@ -386,7 +404,7 @@ func (p *filePanel) entry(e uvft.Entry) core.Node {
 		}
 		pick := button("", "选择 "+e.Name, nil, selectItem)
 		pick.Children = []core.Node{icon(check, 16, muted)}
-		pick.Disabled = p.busy.Get
+		pick.Disabled = p.directoryLocked
 		pick.Style.Padding = core.All(7)
 		b.Style.FlexGrow = 1
 		b.Style.FlexBasis = core.Pt(0)
@@ -519,6 +537,7 @@ func (p *filePanel) taskRow(t *session.Task) core.Node {
 		action = button("", "取消", nil, func() { p.cancel(t) })
 	case (st.State == session.Failed || st.State == session.Canceled) && !st.FolderCreated && p.s.FilesAvailable() && (!st.Upload || p.review.target == ""):
 		action = button("", "重试", nil, func() { p.enqueue(st.File) })
+		action.Disabled = p.directoryLocked
 	}
 	if action.OnPress != nil {
 		action.Style.Padding = core.Symmetric(4, 6)

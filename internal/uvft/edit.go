@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+var ErrEntryChanged = errors.New("远端项目已发生变化，请刷新目录后重新确认")
+
 // x11vnc omits hidden names from the listing. Only edit visible entries
 // and check the destination again immediately before a rename.
 func (c *Client) editTarget(ctx context.Context, dir string, selected Entry) (string, []Entry, error) {
@@ -29,7 +31,7 @@ func (c *Client) editTarget(ctx context.Context, dir string, selected Entry) (st
 		return "", nil, err
 	}
 	if current := lookup(entries, selected.Name); current == nil || *current != selected {
-		return "", nil, errors.New("远端项目已发生变化，请刷新目录后重新确认")
+		return "", nil, ErrEntryChanged
 	}
 	return name, entries, nil
 }

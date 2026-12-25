@@ -44,6 +44,9 @@ type Config struct {
 	Exclusive     bool
 	NoFramebuffer bool // Auxiliary channel. No backing pixels or regular updates.
 	JPEG          JPEGDecoder
+	// QueueUpdate schedules the next framebuffer request without blocking
+	// Receive. If nil the reader writes the request synchronously.
+	QueueUpdate func(full bool)
 	// Called after the message type has been consumed. Read exactly one body.
 	ReadExtension func(byte, io.Reader) (Event, error)
 }
@@ -64,14 +67,16 @@ type BellEvent struct{}
 
 // A Conn has one Receive loop. Input and snapshots may run concurrently.
 type Conn struct {
-	nc        net.Conn
-	r         *bufio.Reader
-	tx        sync.Mutex
-	name      string
-	minor     int
-	encrypted bool
-	filesOnly bool
-	extension func(byte, io.Reader) (Event, error)
+	nc          net.Conn
+	r           *bufio.Reader
+	tx          sync.Mutex
+	txErr       error // a partial write permanently loses message boundaries
+	name        string
+	minor       int
+	encrypted   bool
+	filesOnly   bool
+	extension   func(byte, io.Reader) (Event, error)
+	queueUpdate func(bool)
 
 	display       sync.RWMutex
 	width, height int
@@ -271,7 +276,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 	c := &Conn{
 		nc: h.conn, r: bufio.NewReaderSize(h.conn, 64<<10), name: name,
 		minor: h.minor, encrypted: h.secure, filesOnly: h.cfg.NoFramebuffer,
-		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG,
+		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
 	}
 	// Some servers start with no active screen and announce its size later.
 	if w, h := u16(init[:]), u16(init[2:]); w != 0 || h != 0 {

@@ -13,12 +13,21 @@ func (c *Conn) send(msg []byte) error {
 	}
 	c.tx.Lock()
 	defer c.tx.Unlock()
+	if c.txErr != nil {
+		return c.txErr
+	}
 	if err := c.nc.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
 	}
 	n, err := c.nc.Write(msg)
 	if err == nil && n != len(msg) {
 		err = io.ErrShortWrite
+	}
+	if n > 0 && n < len(msg) {
+		// Even an Abort would become part of the unfinished message.
+		// Retire the stream before another writer can acquire tx.
+		c.txErr = err
+		c.nc.Close()
 	}
 	return err
 }

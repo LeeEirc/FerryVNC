@@ -263,13 +263,14 @@ func (c *Client) offer(ctx context.Context, file *UploadFile, buf *uploadBuffer,
 	if m.Size != 0 {
 		return errors.New("服务器拒绝上传，请检查写权限")
 	}
-	if err = c.stream(ctx, f, file.size, buf, progress); err != nil {
+	if err = c.stream(ctx, f, stat, buf, progress); err != nil {
 		return c.abort(err)
 	}
 	return nil
 }
 
-func (c *Client) stream(ctx context.Context, f *os.File, size int64, buf *uploadBuffer, progress Progress) error {
+func (c *Client) stream(ctx context.Context, f *os.File, source os.FileInfo, buf *uploadBuffer, progress Progress) error {
+	size := source.Size()
 	// A LibVNCServer built without zlib writes a compressed upload block as
 	// received. Never send such a block until this session proves zlib support.
 	compress := c.receivedCompressed || (c.peerZlib != nil && c.peerZlib())
@@ -312,12 +313,14 @@ func (c *Client) stream(ctx context.Context, f *os.File, size int64, buf *upload
 			progress(done, size)
 		}
 	}
-	stat, err := f.Stat()
+	// Check the path as well as the open file's original metadata. Editors
+	// can overwrite in place or replace the file with another of equal size.
+	current, err := os.Lstat(f.Name())
 	if err != nil {
 		return err
 	}
-	if stat.Size() != size {
-		return errors.New("上传期间源文件长度改变")
+	if !os.SameFile(source, current) || current.Size() != size || !current.ModTime().Equal(source.ModTime()) {
+		return errors.New("上传期间源文件已改变，已中止上传")
 	}
 	return c.write(ctx, Message{Kind: End})
 }

@@ -39,7 +39,7 @@ func shortcutMenu(input *controls) core.Node {
 // Clipboard messages share the ordered RFB stream with keyboard and mouse input.
 const maxAutoClipboard = 32 << 10
 
-func clipboardToggle(cx *core.Scope, s *session.Session, blur func(), feedback *core.Signal[string]) core.Node {
+func clipboardToggle(cx *core.Scope, s *session.Session, blur func(), feedback *core.Signal[string], manualCopies *core.Signal[int]) core.Node {
 	enabled := core.NewSignal(cx, false)
 	b := button("auto-clipboard", "自动同步文本", lucide.Repeat(), func() {
 		blur()
@@ -54,8 +54,10 @@ func clipboardToggle(cx *core.Scope, s *session.Session, blur func(), feedback *
 	b.Selected = enabled.Get
 	b.Style.Selected = &core.Style{Background: mint, Color: teal}
 	b.Tooltip = text("仅本次连接，自动同步 32 KiB 以内的新复制文本", 13, ink)
-	core.Watch(cx, enabled.Get, func(on bool) {
-		if on {
+	cx.Effect(func() {
+		if enabled.Get() {
+			// A manual copy already transferred this change. Reset both baselines.
+			manualCopies.Get()
 			syncClipboard(cx, s, feedback)
 		}
 	})

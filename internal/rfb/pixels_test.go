@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
 	"math/rand"
 	"testing"
 	"testing/iotest"
@@ -252,7 +253,11 @@ func TestPixelCompressedBoundaries(t *testing.T) {
 		// A shorter message ending at a block boundary can itself be valid.
 		packet := zrlePacket(v)
 		for i := 6; i < len(packet); i++ {
-			rejectPixels(t, new(pixelDecoder), 16, 1, 1, packet[:i])
+			r := bufio.NewReader(iotest.OneByteReader(bytes.NewReader(packet[:i])))
+			got, err := new(pixelDecoder).decode(r, 16, 1, 1, nil)
+			if got != nil || !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrProtocol) {
+				t.Fatalf("truncated ZRLE at %d: %v", i, err)
+			}
 		}
 	}
 	closed[len(closed)-1] ^= 1

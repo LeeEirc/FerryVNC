@@ -39,6 +39,20 @@ func (s *Session) enqueue(e input) {
 		return
 	}
 	s.input = append(s.input, e)
+	s.wakeWriter()
+}
+
+// Never make the reader wait behind an upload. Coalesce requests, keeping
+// a full refresh after a resize even if another update arrives first.
+func (s *Session) queueUpdate(full bool) {
+	s.mu.Lock()
+	s.wantUpdate = true
+	s.wantFull = s.wantFull || full
+	s.mu.Unlock()
+	s.wakeWriter()
+}
+
+func (s *Session) wakeWriter() {
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -66,7 +80,9 @@ func (s *Session) flushInput() error {
 	s.mu.Lock()
 	batch := s.input
 	s.input = nil
-	request := len(batch) != 0 && s.downloading && time.Since(s.lastRequest) >= 100*time.Millisecond
+	request, full := s.wantUpdate, s.wantFull
+	s.wantUpdate, s.wantFull = false, false
+	probe := len(batch) != 0 && s.downloading && time.Since(s.lastRequest) >= 100*time.Millisecond
 	s.mu.Unlock()
 	for _, e := range batch {
 		if err := e.send(); err != nil {
@@ -76,8 +92,12 @@ func (s *Session) flushInput() error {
 	}
 	// During a separate download the last frame may still be in flight.
 	// Ask for changes after input without waiting for that round trip.
-	if request {
-		if err := s.conn.RequestChanges(); err != nil {
+	if request || probe {
+		send := s.conn.RequestChanges
+		if full {
+			send = s.conn.Refresh
+		}
+		if err := send(); err != nil {
 			s.cancel(err)
 			return err
 		}
