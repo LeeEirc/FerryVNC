@@ -50,7 +50,7 @@ func TestFilePanelFoldersAndEdits(t *testing.T) {
 	a.Press("id:delete")
 	a.Press("id:confirm-delete")
 	list("C:\\", "folder")
-	list("C:\\folder", "child")
+	list("C:\\folder", "child*") // A child with an unsupported name still prevents deletion.
 	a.WaitFor("text:只能删除空目录", 2*time.Second)
 	a.Press("id:rename")
 	a.Clear("id:child")

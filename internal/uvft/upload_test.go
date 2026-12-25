@@ -36,6 +36,7 @@ func TestUploadConfirmation(t *testing.T) {
 				switch m.Kind {
 				case DirectoryRequest:
 					c.Deliver(Message{Kind: DirectoryEntry, Data: m.Data})
+					entry("unrelated*file", 1) // Unsupported names must not hide collisions or prevent confirmation.
 					if temp != "" {
 						size := uint32(3)
 						if scenario == "wrong length" {

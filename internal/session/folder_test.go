@@ -3,9 +3,11 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func folderStatus(t *testing.T, task *Task, want State) Status {
@@ -77,6 +79,25 @@ func TestFolderDownload(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(dst, "sub", "中文.txt")); err != nil || string(data) != "abc" {
 		t.Fatal(err, string(data))
+	}
+	p.frame(s)
+}
+
+func TestFolderDownloadUnsupportedName(t *testing.T) {
+	s, p := connect(t, true, 6)
+	browse(t, s, p)
+	dst := filepath.Join(t.TempDir(), "tree")
+	for _, name := range []string{"unsupported*", "a\nb", "invalid\xff"} {
+		job := s.Enqueue(File{Dir: true, Local: dst, Remote: "/tree"})
+		p.listDir("C:\\tree", "valid", name)
+		st := folderStatus(t, job, Failed)
+		msg := st.Err.Error()
+		if st.FolderCreated || !strings.Contains(msg, strconv.Quote(name)) || !utf8.ValidString(msg) || strings.Contains(msg, "\n") {
+			t.Fatal(st)
+		}
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			t.Fatal("download created a partial tree", err)
+		}
 	}
 	p.frame(s)
 }

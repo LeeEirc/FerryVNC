@@ -26,8 +26,10 @@ func TestPaths(t *testing.T) {
 	b[0] = 0x10
 	binary.LittleEndian.PutUint32(b[28:], 1)
 	binary.LittleEndian.PutUint32(b[32:], 3)
-	if _, err := entry(b); err == nil {
-		t.Fatal("empty name")
+	for _, malformed := range []string{"", "\x00", "a/b", "a\x00b"} {
+		if _, err := entry(append(b, malformed...)); err == nil {
+			t.Fatalf("accepted malformed directory entry %q", malformed)
+		}
 	}
 	e, err := entry(append(b, []byte("目录\x00\x00")...))
 	if err != nil || !e.Dir || e.Name != "目录" || e.Size != (1<<32)+3 {
