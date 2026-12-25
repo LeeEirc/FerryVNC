@@ -17,11 +17,11 @@ type input struct {
 
 // The UI never waits on a network write. Coalesce only adjacent moves with
 // identical button state. Preserve both edges of clicks and keystrokes.
-func (s *Session) enqueue(e input) {
+func (s *Session) enqueue(e input) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil {
-		return
+	if s.inputClosed || s.ctx.Err() != nil {
+		return context.Canceled
 	}
 	if e.move && e.buttons != s.buttons {
 		// The first position with a new mask is a button edge, not a move.
@@ -36,10 +36,11 @@ func (s *Session) enqueue(e input) {
 	n := len(s.input)
 	if e.move && n > 0 && s.input[n-1].move && s.input[n-1].buttons == e.buttons {
 		s.input[n-1] = e
-		return
+		return nil
 	}
 	s.input = append(s.input, e)
 	s.wakeWriter()
+	return nil
 }
 
 // Never make the reader wait behind an upload. Coalesce requests, keeping
@@ -80,6 +81,7 @@ func (s *Session) flushInput() error {
 	s.mu.Lock()
 	batch := s.input
 	s.input = nil
+	final := s.inputClosed
 	request, full := s.wantUpdate, s.wantFull
 	s.wantUpdate, s.wantFull = false, false
 	probe := len(batch) != 0 && s.downloading && time.Since(s.lastRequest) >= 100*time.Millisecond
@@ -89,6 +91,10 @@ func (s *Session) flushInput() error {
 			s.cancel(err)
 			return err
 		}
+	}
+	if final {
+		s.cancel(context.Canceled)
+		return context.Cause(s.ctx)
 	}
 	// During a separate download the last frame may still be in flight.
 	// Ask for changes after input without waiting for that round trip.
@@ -119,7 +125,7 @@ func (s *Session) SetClipboard(text string) error {
 	if !s.conn.UTF8Clipboard() && strings.IndexFunc(text, func(r rune) bool { return r > 255 }) >= 0 {
 		return errors.New("当前只能发送 Latin-1，未发送剪贴板")
 	}
-	s.enqueue(input{send: func() error {
+	return s.enqueue(input{send: func() error {
 		err := s.conn.SetClipboard(text)
 		// The peer can change capabilities while the text is queued.
 		if errors.Is(err, rfb.ErrClipboardUnsupported) {
@@ -127,10 +133,15 @@ func (s *Session) SetClipboard(text string) error {
 		}
 		return err
 	}})
-	return nil
 }
 
-// Disconnect closes after sending key and button releases already queued by the UI.
+// Disconnect stops accepting input immediately. Snapshot the flag and batch
+// under the same lock so an earlier flush cannot skip the UI's releases.
 func (s *Session) Disconnect() {
-	s.enqueue(input{send: func() error { s.cancel(context.Canceled); return nil }})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inputClosed {
+		s.inputClosed = true
+		s.wakeWriter()
+	}
 }
