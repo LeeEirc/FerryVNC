@@ -113,12 +113,21 @@ func (s *Session) flushInput() error {
 }
 
 func (s *Session) Key(sym uint32, down bool) {
+	if s.viewOnly {
+		return
+	}
 	s.enqueue(input{edge: true, send: func() error { return s.conn.Key(sym, down) }})
 }
 func (s *Session) Pointer(x, y int, buttons byte) {
+	if s.viewOnly {
+		return
+	}
 	s.enqueue(input{move: true, buttons: buttons, send: func() error { return s.conn.Pointer(x, y, buttons) }})
 }
 func (s *Session) SetClipboard(text string) error {
+	if s.viewOnly {
+		return errors.New("只读模式下无法发送剪贴板文本")
+	}
 	if !s.conn.ClipboardFits(text) {
 		return errors.New("剪贴板内容过长")
 	}

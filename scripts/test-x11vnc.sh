@@ -47,7 +47,7 @@ export FERRY_TEST_ADDR="127.0.0.1:$port" FERRY_TEST_REMOTE_DIR="$tmp/files"
 export FERRY_TEST_PASSWORD_FILE="$tmp/client" FERRY_TEST_REQUIRED=1 FERRY_TEST_SHARED=1
 export FERRY_TEST_ECHO=1 FERRY_TEST_LARGE=${FERRY_TEST_LARGE:-1}
 if [ "${FERRY_UI_LARGE:-0}" = 1 ]; then
-    go test -tags=nsgotest -c -o "$tmp/viewer.test" .
+    go test -tags=nsgotest -c -o "$tmp/viewer.test" ./internal/ui/desktop
     # Scroll below the echo area. The native viewer uses a second display.
     xterm -geometry 140x45+580+412 -e sh -c '
         i=0
@@ -69,4 +69,4 @@ fi
 go test -count=1 -timeout 5m -v ./internal/session -run '^TestX11VNCRoundTrip$'
 mkdir "$tmp/ui"
 FERRY_UI_ADDR="$FERRY_TEST_ADDR" FERRY_UI_DIR="$tmp/ui" \
-    go test -count=1 -timeout 1m -v . -run '^TestX11VNCDesktop$'
+    go test -count=1 -timeout 1m -v ./internal/ui/desktop -run '^TestX11VNCDesktop$'

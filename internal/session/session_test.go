@@ -61,6 +61,18 @@ func connectWith(t *testing.T, opt Options, minor int) (*Session, peer) {
 	return s, p
 }
 
+func TestViewOnlySession(t *testing.T) {
+	s, p := connectWith(t, Options{ViewOnly: true, Files: true, SeparateDownloads: true}, 6)
+	defer p.Close()
+	if s.FilesAvailable() || s.SetClipboard("local") == nil {
+		t.Fatal("view-only session allowed file access or clipboard writes")
+	}
+	s.Key('a', true)
+	s.Pointer(1, 1, 1)
+	// A frame request drains the input queue. No input may precede it.
+	p.frame(s)
+}
+
 func TestDesktopOnly(t *testing.T) {
 	for i := range 20 {
 		minor := 6

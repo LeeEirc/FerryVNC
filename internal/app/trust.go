@@ -1,0 +1,123 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/proxy"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
+	"github.com/LeeEirc/FerryVNC/internal/session"
+	"golang.org/x/crypto/ssh"
+)
+
+// TrustRequest describes one failed handshake without exposing credentials
+// or a live connection to the prompt.
+type TrustRequest struct {
+	Kind, Title, Address, Reason, Details string
+	Fingerprint, Previous, Notice, Action string
+}
+
+// Confirm returns nil only after the user chooses to trust this identity.
+// A nil callback rejects untrusted endpoints.
+type Confirm func(context.Context, TrustRequest) error
+
+func (c Confirm) ask(ctx context.Context, w TrustRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c == nil {
+		return errors.New("未确认服务器身份")
+	}
+	if err := c(ctx, w); err != nil {
+		return err
+	}
+	// A cancellation can race the user's reply.
+	return ctx.Err()
+}
+
+func dialWithSSH(ctx context.Context, address string, opt session.Options, confirm Confirm) (*session.Session, error) {
+	for {
+		s, err := session.Dial(ctx, address, opt)
+		var host *proxy.HostKeyWarning
+		if !errors.As(err, &host) {
+			return s, err
+		}
+		w := TrustRequest{
+			Kind: "ssh", Title: "首次连接 SSH 服务器", Address: host.Address,
+			Reason: "尚未信任这台 SSH 服务器。", Details: "主机密钥类型  " + host.Key.Type(),
+			Fingerprint: ssh.FingerprintSHA256(host.Key), Action: "信任并保存",
+			Notice: "FerryVNC 将记住此主机和端口的指纹。指纹相同时不再询问。",
+		}
+		if len(host.Previous) > 0 {
+			w.Title, w.Action = "SSH 主机密钥已变化", "信任并更新"
+			w.Reason = "服务器可能更换了密钥，也可能有人正在冒充它。"
+			w.Previous = strings.Join(host.Previous, "\n")
+			w.Notice = "更新后 FerryVNC 将使用新指纹验证此主机和端口。"
+		}
+		if err := confirm.ask(ctx, w); err != nil {
+			return nil, err
+		}
+		if err := host.Save(); err != nil {
+			return nil, fmt.Errorf("无法保存 SSH 主机指纹：%w", err)
+		}
+	}
+}
+
+// Dial handles identity decisions between handshakes, outside the transport
+// deadline. A TLS exception applies only to the exact certificate just shown.
+func Dial(ctx context.Context, address string, opt session.Options, confirm Confirm) (*session.Session, error) {
+	s, err := dialWithSSH(ctx, address, opt, confirm)
+	if opt.RequireTLS && errors.Is(err, rfb.ErrSecurity) {
+		return nil, errors.New("服务器无法协商受支持的 TLS 连接。请检查服务器配置和高级选项。")
+	}
+	var failure *tls.CertificateVerificationError
+	if !errors.As(err, &failure) || len(failure.UnverifiedCertificates) == 0 {
+		return s, err
+	}
+	reason := certificateReason(failure.Err)
+	if opt.RequireTLS {
+		return nil, fmt.Errorf("严格 TLS 模式拒绝连接：%s", reason)
+	}
+	leaf := failure.UnverifiedCertificates[0]
+	pin := sha256.Sum256(leaf.Raw)
+	w := TrustRequest{
+		Kind: "certificate", Title: "无法验证服务器身份", Address: address, Reason: reason,
+		Details:     "证书有效期  " + leaf.NotBefore.Local().Format(time.DateOnly) + " 至 " + leaf.NotAfter.Local().Format(time.DateOnly),
+		Fingerprint: fmt.Sprintf("%x\n%x", pin[:16], pin[16:]), Action: "仅本次继续",
+		Notice: "继续后仅本次信任这张证书，下次连接会重新验证。",
+	}
+	if err := confirm.ask(ctx, w); err != nil {
+		return nil, err
+	}
+	opt.CertificatePin = &pin
+	s, err = dialWithSSH(ctx, address, opt, confirm)
+	switch {
+	case errors.Is(err, rfb.ErrCertificateChanged):
+		return nil, errors.New("服务器证书已变化，与刚才确认的指纹不一致。请重新核对服务器身份。")
+	case errors.Is(err, rfb.ErrSecurity):
+		return nil, errors.New("服务器未能再次协商 TLS，已停止连接。")
+	}
+	return s, err
+}
+
+func certificateReason(err error) string {
+	var hostname x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	var authority x509.UnknownAuthorityError
+	switch {
+	case errors.As(err, &hostname):
+		return "证书中的主机名与连接地址不匹配。"
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return "证书已过期或尚未生效。"
+	case errors.As(err, &authority):
+		return "系统不信任此证书的签发机构。"
+	default:
+		return "系统无法验证这张证书。"
+	}
+}

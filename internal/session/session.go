@@ -18,7 +18,9 @@ type Options struct {
 	Dial              func(context.Context, string, string) (net.Conn, error)
 	User, Password    string
 	RequireTLS, Files bool
-	CertificatePin    *[32]byte
+	// ViewOnly allows screen refresh and receiving text, but no input or files.
+	ViewOnly       bool
+	CertificatePin *[32]byte
 	// SeparateDownloads requires an x11vnc server configured with -shared.
 	SeparateDownloads bool
 }
@@ -28,6 +30,7 @@ type Session struct {
 	cancel               context.CancelCauseFunc
 	conn                 *rfb.Conn
 	temporaryTrust       bool
+	viewOnly             bool
 	workers              sync.WaitGroup
 	frames               chan struct{}
 	damage               []image.Rectangle
@@ -59,8 +62,10 @@ type Session struct {
 func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	dial, stop := context.WithTimeout(ctx, 15*time.Second)
 	defer stop()
+	opt.Files = opt.Files && !opt.ViewOnly
 	s := &Session{
 		temporaryTrust: opt.CertificatePin != nil,
+		viewOnly:       opt.ViewOnly,
 		frames:         make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
