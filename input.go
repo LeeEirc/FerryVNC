@@ -173,6 +173,9 @@ func (c *controls) onKey(e core.KeyEvent, down bool) bool {
 		if previous == 0 {
 			return false
 		}
+		// A borrowed modifier may have been released in the previous view.
+		// Reconcile it while the gesture is still active, before key-up.
+		c.syncModifiers(e.Modifiers, false)
 		delete(c.held, id)
 		c.key(previous, false)
 		c.syncModifiers(e.Modifiers, false)
@@ -220,10 +223,14 @@ func (c *controls) mouse(e core.MouseButtonEvent, down bool) {
 		if c.buttons&mask == 0 {
 			return
 		}
-		c.buttons &^= mask
 		if e.Clicks == 0 {
 			x, y = c.x, c.y
+		} else {
+			// With no intervening move, this is the first indication that
+			// Ctrl or Shift was released before the drop.
+			c.syncModifiers(e.Modifiers, false)
 		}
+		c.buttons &^= mask
 	}
 	c.x, c.y = x, y
 	c.pointer(x, y, c.buttons)
