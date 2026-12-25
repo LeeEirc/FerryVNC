@@ -14,10 +14,17 @@ var specialKeys = map[string]uint32{
 	"home": 0xff50, "left": 0xff51, "up": 0xff52, "right": 0xff53, "down": 0xff54,
 	"pageup": 0xff55, "pagedown": 0xff56, "end": 0xff57, "insert": 0xff63, "delete": 0xffff,
 	"shift": 0xffe1, "ctrl": 0xffe3, "alt": 0xffe9, "meta": 0xffeb, "capslock": 0xffe5,
+	"pause": 0xff13, "scrolllock": 0xff14, "printscreen": 0xff61, "contextmenu": 0xff67, "numlock": 0xff7f,
+	"numpadenter": 0xff8d, "numpadmultiply": 0xffaa, "numpadadd": 0xffab,
+	"numpadsubtract": 0xffad, "numpaddecimal": 0xffae, "numpaddivide": 0xffaf,
 }
 
 func keysym(e core.KeyEvent) uint32 {
 	k := strings.ToLower(e.Key)
+	// GTK can report only the physical key for Shift+Tab and keypad keys.
+	if k == "" {
+		k = strings.ToLower(strings.TrimPrefix(e.Code, "Arrow"))
+	}
 	if sym, ok := specialKeys[k]; ok {
 		if strings.HasSuffix(e.Code, "Right") && (k == "shift" || k == "ctrl" || k == "alt" || k == "meta") {
 			sym++

@@ -33,6 +33,7 @@ const (
 // Message is a single FT v2 message. Size may be a status, size or compression flag.
 type Message struct {
 	Kind, Param byte
+	oversized   bool // incoming download header with a nonzero high word
 	Size        uint32
 	Data        []byte
 }
@@ -76,9 +77,9 @@ func ReadServer(typ byte, r io.Reader) (rfb.Event, error) {
 		if err := binary.Read(r, binary.BigEndian, &high); err != nil {
 			return nil, err
 		}
-		if high != 0 {
-			return nil, fmt.Errorf("uvft: unsupported file size above 32 bits")
-		}
+		// A complete header is still a valid RFB frame. Let the file worker
+		// reject unsupported sizes without terminating the desktop reader.
+		m.oversized = high != 0
 	}
 	return m, nil
 }

@@ -101,6 +101,9 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 	if header.Size == Failure {
 		return errors.New("下载被拒，请检查远端文件和读取权限")
 	}
+	if header.oversized {
+		return c.abort(errors.New("远端文件超过 4,294,967,294 字节，已中止下载"))
+	}
 	if !matchesHeader(header.Data, name) {
 		return c.abort(fmt.Errorf("下载文件名不符 %q", header.Data))
 	}

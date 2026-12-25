@@ -31,6 +31,8 @@ func TestAutoReconnect(t *testing.T) {
 	if a.Exists("id:panel") {
 		t.Fatal("unexpected file activity on reconnect")
 	}
+	// A connection cut in the middle of a Tight block is also retryable.
+	second.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 7, 0, 16, 0x78, 0x9c, 0x01})
 	second.Close()
 	a.WaitFor("id:cancel", timeout)
 	a.Press("id:cancel")
@@ -46,7 +48,7 @@ func TestAutoReconnect(t *testing.T) {
 }
 
 func TestReconnectErrors(t *testing.T) {
-	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, context.DeadlineExceeded, &net.OpError{Op: "dial", Err: io.ErrClosedPipe}} {
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, io.ErrShortWrite, net.ErrClosed, context.DeadlineExceeded, &net.OpError{Op: "dial", Err: io.ErrClosedPipe}} {
 		if !networkFailure(err) {
 			t.Fatal("expected retry for", err)
 		}

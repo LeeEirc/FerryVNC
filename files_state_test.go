@@ -1,0 +1,187 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func listReport(p testpeer.Peer, size byte) {
+	p.Request(1)
+	p.FT(2, 1, 0, "C:\\")
+	meta := make([]byte, 44)
+	meta[32] = size
+	p.FT(2, 1, 0, string(meta)+"report")
+	p.FT(2, 0, 0, "")
+}
+
+func selectReport(t *testing.T) (*nsgotest.App, testpeer.Peer) {
+	t.Helper()
+	a, p := mockDesktop(t)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	listReport(p, 0)
+	a.WaitFor("role:button report", 3*time.Second)
+	a.Press("role:button report")
+	return a, p
+}
+
+func TestPathDraftLocksDirectory(t *testing.T) {
+	a, p := selectReport(t)
+	a.Press("id:delete")
+	a.Press("id:location")
+	a.Clear("id:path")
+	a.Type("id:path", "/other")
+	checkLocked := func() {
+		t.Helper()
+		if a.Exists("id:confirm-delete") || a.Exists("id:rename") || a.Exists("id:delete") {
+			t.Fatal(a.Dump())
+		}
+		for _, control := range []string{"role:button report", "id:download", "id:upload", "id:mkdir", "id:refresh"} {
+			if !a.Find(control).Props.Disabled {
+				t.Fatal("old directory still active", control)
+			}
+		}
+	}
+	checkLocked()
+	a.Press("id:go")
+	if got := p.Request(1); got != "C:\\other" {
+		t.Fatal(got)
+	}
+	if !a.Find("id:back").Props.Disabled || !a.Find("id:go").Props.Disabled {
+		t.Fatal("navigation already in flight")
+	}
+	p.FT(2, 1, 0, "")
+	a.WaitFor("id:file-error", 3*time.Second)
+	checkLocked()
+	a.Press("id:back")
+	if !a.Exists("id:location") || !a.Exists("id:rename") || a.Find("id:download").Props.Disabled || a.Exists("id:confirm-delete") {
+		t.Fatal(a.Dump())
+	}
+}
+
+func TestChangedEntryInvalidatesSelection(t *testing.T) {
+	for _, op := range []string{"delete", "rename"} {
+		t.Run(op, func(t *testing.T) {
+			a, p := selectReport(t)
+			a.Press("id:" + op)
+			if op == "rename" {
+				a.Type("id:child", "-new")
+			}
+			a.Press("id:confirm-" + op)
+			if op == "delete" {
+				emptyDirectory(t, p, "C:\\")
+			} else {
+				listReport(p, 3)
+			}
+			a.WaitFor("id:file-error", 3*time.Second)
+			if !strings.Contains(a.Find("id:file-error").Text, "远端项目已发生变化") ||
+				a.Exists("role:button report") || a.Exists("id:delete") || a.Exists("id:rename") ||
+				!a.Find("id:download").Props.Disabled || a.Find("id:count").Text != "0 项 · 已选 0" {
+				t.Fatal(a.Dump())
+			}
+			a.Press("id:refresh")
+			listReport(p, 3)
+			a.WaitFor("role:button report", 3*time.Second)
+			if a.Exists("id:file-error") || !a.Find("id:download").Props.Disabled {
+				t.Fatal("refresh reused old selection")
+			}
+		})
+	}
+}
+
+func TestCanceledUploadReviewAfterReconnect(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses the headless file picker")
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:files", 3*time.Second)
+	first, second := beginFolderUpload(t, a, p)
+	a.WaitFor("text:传输中", 3*time.Second)
+	a.Press("role:button 取消排队")
+	a.WaitUntil(3*time.Second, func() bool { return a.Find("id:tasks").Text == "传输任务  1" })
+	a.Press("role:button 取消")
+	p.Request(7)
+	a.WaitFor("text:已取消", 3*time.Second)
+	a.Press("id:disconnect")
+	a.WaitFor("id:connect", 3*time.Second)
+	a.Press("id:connect")
+	next := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:upload-review", 3*time.Second)
+	next.Request(7)
+	next.FT(14, 0, 1, "")
+	emptyDirectory(t, next, "C:\\docs")
+	note := a.Find("id:upload-review").Text
+	if !strings.Contains(note, "/docs/"+second) || strings.Contains(note, "结果待确认") ||
+		!strings.Contains(a.Dump(), first) || a.Find("id:tasks").Text != "传输任务  0" {
+		t.Fatal(a.Dump())
+	}
+}
+
+func TestLostRenamePreservesEarlierTemporaryFile(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses the headless file picker")
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:files", 3*time.Second)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	emptyDirectory(t, p, "C:\\")
+	a.WaitUntil(3*time.Second, func() bool { return !a.Find("id:upload").Props.Disabled })
+	var files []core.File
+	for _, name := range []string{"first", "second"} {
+		src := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(src, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, core.File{Path: src})
+	}
+	a.PickFiles = func(nsgotest.FilePick) []core.File { return files }
+	a.Press("id:upload")
+	var temps []string
+	for i := range files {
+		emptyDirectory(t, p, "C:\\")
+		part := strings.TrimPrefix(strings.TrimSuffix(p.Request(8), ","), "C:\\")
+		temps = append(temps, part)
+		p.ReadN(4)
+		p.FT(9, 0, 0, "")
+		p.Request(6)
+		p.Request(1)
+		p.FT(2, 1, 0, "C:\\")
+		for _, name := range temps {
+			p.FT(2, 1, 0, string(make([]byte, 44))+name)
+		}
+		p.FT(2, 0, 0, "")
+		cmd := p.Request(10)
+		if i == 0 {
+			p.FT(11, 8, 1, cmd) // First rename rejected. Second reply lost.
+		}
+	}
+	p.Close()
+	a.WaitFor("id:connect", 3*time.Second)
+	a.Press("id:connect")
+	next := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:upload-review", 3*time.Second)
+	next.Request(7)
+	next.FT(14, 0, 1, "")
+	emptyDirectory(t, next, "C:\\")
+	note := a.Find("id:upload-review").Text
+	if !strings.Contains(note, "改名结果待确认") || !strings.Contains(note, temps[1]) ||
+		!strings.Contains(a.Dump(), temps[0]) || a.Find("id:tasks").Text != "传输任务  0" {
+		t.Fatal(a.Dump())
+	}
+}

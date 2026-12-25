@@ -29,8 +29,10 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	header[18] = 1
-	if _, err := ReadServer(7, bytes.NewReader(header)); err == nil {
-		t.Fatal("accepted file size above 32 bits")
+	r.Reset(header)
+	event, err = ReadServer(7, r)
+	if err != nil || !event.(Message).oversized || r.Len() != 1 {
+		t.Fatalf("lost oversized flag or next RFB message: %v %v", event, err)
 	}
 }
 

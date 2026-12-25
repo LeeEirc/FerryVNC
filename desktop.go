@@ -19,6 +19,8 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 	cursor := core.NewSignal[*core.CustomCursor](cx, nil)
 	original := core.NewSignal(cx, false)
 	feedback := core.NewSignal(cx, "")
+	manualCopies := core.NewSignal(cx, 0)
+	var horizontal, vertical core.Ref
 	scrollX := core.NewSignal(cx, core.Points(0))
 	scrollY := core.NewSignal(cx, core.Points(0))
 	rescale := make(chan renderView, 1)
@@ -43,7 +45,8 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 	canvas := core.View{TestID: "canvas", Ref: &input.ref,
 		StyleFunc: func() core.Style {
 			g := input.geometry()
-			style := core.Style{Width: core.Pt(max(area.Get().Width, core.Points(g.width)*g.scale)),
+			// Keep native tile sizes out of the scroll extent when scaled down.
+			style := core.Style{Overflow: core.Hidden, Width: core.Pt(max(area.Get().Width, core.Points(g.width)*g.scale)),
 				Height: core.Pt(max(area.Get().Height, core.Points(g.height)*g.scale))}
 			if !key.ViewOnly {
 				style.Cursor, style.CursorImage = core.CursorCrosshair, cursor.Get()
@@ -61,11 +64,27 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		canvas.OnKeyUp = func(e core.KeyEvent) { input.onKey(e, false) }
 		canvas.OnMouseDown = func(e core.MouseButtonEvent) { input.mouse(e, true) }
 		canvas.OnMouseUp = func(e core.MouseButtonEvent) { input.mouse(e, false) }
-		canvas.OnMouseMove, canvas.OnWheel = input.move, input.wheel
+		canvas.OnMouseMove = input.move
+		canvas.OnWheel = func(e core.WheelEvent) {
+			if input.focused {
+				input.wheel(e)
+				return
+			}
+			// OnWheel takes precedence over both enclosing scroll views.
+			if !original.Get() || e.Phase == core.GestureCancelled {
+				return
+			}
+			if e.Delta.X != 0 {
+				horizontal.ScrollTo(core.Point{X: scrollX.Get() - e.Delta.X}, false)
+			}
+			if e.Delta.Y != 0 {
+				vertical.ScrollTo(core.Point{Y: scrollY.Get() - e.Delta.Y}, false)
+			}
+		}
 	}
-	viewport := core.Scroll{TestID: "viewport-y", Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Background: core.RGB(0x101921)}, OnLayout: func(b core.Bounds) { area.Set(b.Size) },
+	viewport := core.Scroll{TestID: "viewport-y", Ref: &vertical, Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Background: core.RGB(0x101921)}, OnLayout: func(b core.Bounds) { area.Set(b.Size) },
 		OnScroll: func(e core.ScrollEvent) { scrollY.Set(e.Offset.Y) },
-		Children: []core.Node{core.Scroll{TestID: "viewport-x", Horizontal: true, OnScroll: func(e core.ScrollEvent) { scrollX.Set(e.Offset.X) }, StyleFunc: func() core.Style {
+		Children: []core.Node{core.Scroll{TestID: "viewport-x", Ref: &horizontal, Horizontal: true, OnScroll: func(e core.ScrollEvent) { scrollX.Set(e.Offset.X) }, StyleFunc: func() core.Style {
 			g := input.geometry()
 			return core.Style{Height: core.Pt(max(area.Get().Height, core.Points(g.height)*g.scale))}
 		}, Children: []core.Node{canvas}}}}
@@ -115,6 +134,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 			if err := s.SetClipboard(value); err != nil {
 				feedback.Set(err.Error())
 			} else {
+				manualCopies.Set(manualCopies.Get() + 1)
 				feedback.Set("剪贴板文本已加入发送队列")
 			}
 		})
@@ -127,6 +147,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 			return
 		}
 		cx.SetClipboard(value)
+		manualCopies.Set(manualCopies.Get() + 1)
 		feedback.Set("已复制到本机剪贴板")
 	})
 	disconnect := button("disconnect", "断开", lucide.Unplug(), func() { input.blur(); v.disconnect(s) })
@@ -164,7 +185,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		syncText = core.Group{text("只读模式 · 键鼠、发送文本和文件传输已停用", 12, muted)}
 	} else {
 		keys = core.Group{shortcutMenu(input)}
-		syncText = core.Group{clipboardToggle(cx, s, input.blur, feedback)}
+		syncText = core.Group{clipboardToggle(cx, s, input.blur, feedback, manualCopies)}
 	}
 	toolbar := row(6, icon(lucide.Monitor(), 21, teal), identity, zoom, full, refresh, keys, send, receive, files, disconnect)
 	toolbar.Style.Padding = core.Symmetric(11, 16)

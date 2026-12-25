@@ -38,10 +38,29 @@ type blockInflater struct {
 	reader        io.ReadCloser
 }
 
+// Only a failed read of bytes promised by the wire length is a transport
+// error. The inflater can also report unexpected EOF for malformed DEFLATE.
+type compressedInput struct {
+	io.LimitedReader
+	err error
+}
+
+func (r *compressedInput) Read(p []byte) (int, error) {
+	n, err := r.LimitedReader.Read(p)
+	if err != nil && r.N > 0 {
+		// MultiReader must not substitute the synthetic suffix for lost bytes.
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		r.err = err
+	}
+	return n, err
+}
+
 // RFC 6143 section 7.7.6 and Tight use byte-aligned flushes. Append a
 // final empty DEFLATE block so each rectangle can be decoded synchronously.
 // A shared flate reader resumes the chosen stream with its last 32 KiB.
-func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*bufio.Reader) error) error {
+func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*bufio.Reader) error) (err error) {
 	if s.ended {
 		return invalid("zlib stream already ended")
 	}
@@ -61,7 +80,7 @@ func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*b
 		s.history = make([]byte, 0, 2*deflateWindow)
 	}
 	const lastBlock = "\x01\x00\x00\xff\xff"
-	wire := &io.LimitedReader{R: r, N: int64(n)}
+	wire := &compressedInput{LimitedReader: io.LimitedReader{R: r, N: int64(n)}}
 	suffix := strings.NewReader(lastBlock)
 	src := io.MultiReader(wire, suffix)
 	dict := s.history[max(0, len(s.history)-deflateWindow):]
@@ -76,7 +95,12 @@ func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*b
 		}
 		b.output.Reset(io.TeeReader(b.reader, s))
 	}
-	defer b.reader.Close()
+	defer func() {
+		b.reader.Close()
+		if wire.err != nil {
+			err = wire.err
+		}
+	}()
 	if err := decode(b.output); err != nil {
 		return invalid("compressed rectangle: %v", err)
 	}

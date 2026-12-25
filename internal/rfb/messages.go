@@ -180,6 +180,10 @@ func (c *Conn) update() error {
 		c.events = append(c.events, UpdateEvent{Rects: damage})
 	}
 	// A new framebuffer has no valid base for incremental updates.
+	if !c.filesOnly && c.queueUpdate != nil {
+		c.queueUpdate(resized)
+		return nil
+	}
 	if resized {
 		return c.Refresh()
 	}

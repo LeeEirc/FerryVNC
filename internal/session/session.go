@@ -36,6 +36,7 @@ type Session struct {
 	clipboardRevision    uint64
 	cursor               rfb.CursorEvent
 	input                []input
+	wantUpdate, wantFull bool
 	dispatch             sync.Mutex
 	buttons              byte
 	wake                 chan struct{}
@@ -57,8 +58,14 @@ type Session struct {
 func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	dial, stop := context.WithTimeout(ctx, 15*time.Second)
 	defer stop()
+	s := &Session{
+		temporaryTrust: opt.CertificatePin != nil,
+		frames:         make(chan struct{}, 1), wake: make(chan struct{}, 1),
+		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
+	}
 	cfg := rfb.Config{
-		Dial: opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
+		QueueUpdate: s.queueUpdate,
+		Dial:        opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
 		Password: func() (string, error) { return opt.Password, nil },
 	}
 	if opt.Files {
@@ -68,19 +75,16 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	life, cancel := context.WithCancelCause(ctx)
-	s := &Session{
-		ctx: life, cancel: cancel, conn: conn, temporaryTrust: opt.CertificatePin != nil,
-		frames: make(chan struct{}, 1), wake: make(chan struct{}, 1),
-		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
-	}
+	s.conn = conn
+	s.ctx, s.cancel = context.WithCancelCause(ctx)
 	if opt.Files && conn.AdvertisedMinor() == 6 {
 		// Limit the amount of file data already queued ahead of a click.
 		conn.SetWriteBuffer(uvft.BlockSize)
-		s.files = uvft.NewClient(life, conn, s.flushInput)
+		s.files = uvft.NewClient(s.ctx, conn, s.flushInput)
 	}
 	// Drain the first frame before x11vnc blocks on a full desktop socket.
-	s.workers.Go(func() { <-life.Done(); conn.Close() })
+	s.workers.Go(func() { <-s.ctx.Done(); conn.Close() })
+	s.workers.Go(s.sendInput)
 	s.workers.Go(s.receive)
 	if s.files != nil && opt.SeparateDownloads {
 		// An optional channel must never take down a working desktop. Keep
@@ -94,7 +98,6 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 			return nil, fmt.Errorf("建立独立下载连接时桌面已断开，请检查服务端 -shared 设置：%w", err)
 		}
 	}
-	s.workers.Go(s.sendInput)
 	s.workers.Go(s.runQueue)
 	return s, nil
 }

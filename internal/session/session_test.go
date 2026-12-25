@@ -33,6 +33,11 @@ func (p peer) frame(s *Session) {
 
 func connect(t *testing.T, files bool, minor int) (*Session, peer) {
 	t.Helper()
+	return connectWith(t, Options{Files: files}, minor)
+}
+
+func connectWith(t *testing.T, opt Options, minor int) (*Session, peer) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +45,7 @@ func connect(t *testing.T, files bool, minor int) (*Session, peer) {
 	defer ln.Close()
 	result := make(chan *Session, 1)
 	go func() {
-		s, err := Dial(t.Context(), ln.Addr().String(), Options{Files: files})
+		s, err := Dial(t.Context(), ln.Addr().String(), opt)
 		if err != nil {
 			t.Error(err)
 		}

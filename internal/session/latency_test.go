@@ -2,14 +2,122 @@ package session
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
 )
+
+// Hold one file packet inside Write, where it owns the RFB transmit lock.
+type stalledUpload struct {
+	net.Conn
+	started, resume chan struct{}
+	partial         bool
+}
+
+func (c *stalledUpload) Write(b []byte) (int, error) {
+	if len(b) > 20 && b[0] == 7 && b[1] == uvft.Block {
+		close(c.started)
+		<-c.resume
+		if c.partial {
+			n, err := c.Conn.Write(b[:20])
+			if err != nil {
+				return n, err
+			}
+			return n, &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+func TestDesktopDuringBlockedWrite(t *testing.T) {
+	for _, mode := range []string{"resume", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			c := &stalledUpload{started: make(chan struct{}), resume: make(chan struct{}), partial: mode == "partial"}
+			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				var err error
+				c.Conn, err = (&net.Dialer{}).DialContext(ctx, network, addr)
+				return c, err
+			}
+			s, p := connectWith(t, Options{Files: true, Dial: dial}, 6)
+			resume := sync.OnceFunc(func() { close(c.resume) })
+			defer resume()
+			browse(t, s, p)
+			src := filepath.Join(t.TempDir(), "src")
+			if err := os.WriteFile(src, make([]byte, uvft.BlockSize), 0600); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.Upload(t.Context(), src, "/item", uvft.UploadHooks{}) }()
+			p.Request(uvft.DirectoryRequest)
+			p.FT(uvft.DirectoryEntry, 1, 0, "C:\\")
+			p.FT(uvft.DirectoryEntry, 0, 0, "")
+			p.Request(uvft.Offer)
+			p.ReadN(4)
+			p.FT(uvft.Accept, 0, 0, "")
+			select {
+			case <-c.started:
+			case <-time.After(time.Second):
+				t.Fatal("missing upload block")
+			}
+			s.Key('a', true)
+			if c.partial {
+				resume()
+				p.ReadN(20)
+				var buf [1]byte
+				if n, err := p.Read(buf[:]); n != 0 || !errors.Is(err, io.EOF) {
+					t.Fatalf("expected EOF before any key, abort or refresh, got %x %v", buf[:n], err)
+				}
+				select {
+				case <-s.Done():
+				case <-time.After(time.Second):
+					t.Fatal("partial write left session active")
+				}
+			} else {
+				s.TakeDamage()
+				p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 47, 22, 33, 0})
+				waitForDamage(t, s, "blocked upload")
+				s.Frame(func(pix []byte, _, _ int) {
+					if pix[0] != 47 {
+						t.Error("stale frame")
+					}
+				})
+				resume()
+				p.Request(uvft.Block)
+				p.Close()
+			}
+			if err := <-done; err == nil {
+				t.Fatal("interrupted upload succeeded")
+			}
+		})
+	}
+}
+
+func TestQueuedResizeKeepsFullRefresh(t *testing.T) {
+	s, p := connect(t, false, 6)
+	defer p.Close()
+	func() {
+		// Collect a resize, a pixel update and a key in one writer batch.
+		s.dispatch.Lock()
+		defer s.dispatch.Unlock()
+		s.TakeDamage()
+		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 255, 255, 255, 33})
+		waitForDamage(t, s, "resize")
+		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0})
+		waitForDamage(t, s, "new pixel")
+		s.Key('a', true)
+	}()
+	p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'})
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 4, 0, 3})
+	s.Key('a', false)
+	p.Want([]byte{4, 0, 0, 0, 0, 0, 0, 'a'})
+}
 
 // Stop reading mid-upload to fill the send queue. Then drain one 8 KiB
 // packet every 8 ms and verify that key and mouse edges arrive in order.

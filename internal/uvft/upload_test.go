@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,6 +124,62 @@ func TestRejectDotAndCommands(t *testing.T) {
 	}
 	if c.Mkdir(t.Context(), "/a", "../b") == nil {
 		t.Fatal("traversal")
+	}
+}
+
+func TestUploadRejectsSameSizeChanges(t *testing.T) {
+	for _, mode := range []string{"overwrite", "replace"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "replace" && runtime.GOOS == "windows" {
+				t.Skip("Windows does not allow replacing this open file")
+			}
+			local := filepath.Join(t.TempDir(), "working.bin")
+			write := func(name, data string, stamp time.Time) {
+				t.Helper()
+				if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(name, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Explicit timestamps also exercise filesystems with coarse clocks.
+			before := time.Unix(1700000000, 0)
+			write(local, strings.Repeat("a", 2*BlockSize), before)
+			revised := strings.Repeat("b", 2*BlockSize)
+			var c *Client
+			var aborted, changed bool
+			c = mockClient(t, func(m Message) error {
+				switch m.Kind {
+				case DirectoryRequest:
+					c.Deliver(Message{Kind: DirectoryEntry, Data: m.Data})
+					c.Deliver(Message{Kind: DirectoryEntry})
+				case Offer:
+					c.Deliver(Message{Kind: Accept})
+				case Block:
+					if !changed {
+						changed = true
+						if mode == "overwrite" {
+							write(local, revised, before.Add(time.Hour))
+						} else {
+							write(local+".new", revised, before)
+							if err := os.Rename(local+".new", local); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				case Abort:
+					aborted = true
+				default:
+					t.Fatalf("unexpected message %d after source changed", m.Kind)
+				}
+				return nil
+			})
+			err := c.Upload(t.Context(), local, "/working.bin", UploadHooks{})
+			if !changed || !aborted || !errors.Is(err, ErrDisabled) || !strings.Contains(err.Error(), "源文件已改变") {
+				t.Fatal("unexpected result", err)
+			}
+		})
 	}
 }
 
