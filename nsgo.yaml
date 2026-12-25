@@ -1,0 +1,12 @@
+name: FerryVNC
+id: io.github.leeeirc.ferryvnc
+version: 0.1.0
+
+dev:
+  target: native
+  hot_reload: true
+
+build:
+  output: dist
+  open: false
+  targets: [macos_arm64, linux_arm64, linux_x64]

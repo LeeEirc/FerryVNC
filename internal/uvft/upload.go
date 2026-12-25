@@ -1,0 +1,202 @@
+package uvft
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strings"
+	"time"
+)
+
+var ErrUnconfirmed = errors.New("结果待确认，请重连后刷新目录，不要直接重传")
+
+func (c *Client) Mkdir(ctx context.Context, dir, child string) error {
+	if !c.allowed {
+		return ErrDisabled
+	}
+	if err := CheckName(child); err != nil {
+		return err
+	}
+	if _, err := wirePath(dir); err != nil {
+		return err
+	}
+	name, err := wirePath(path.Join(dir, child))
+	if err != nil {
+		return err
+	}
+	return c.command(ctx, 1, 4, name)
+}
+
+func (c *Client) command(ctx context.Context, action, reply byte, payload string) error {
+	if err := c.write(ctx, Message{Kind: Command, Param: action, Data: []byte(payload)}); err != nil {
+		return err
+	}
+	m, err := c.reply(ctx, CommandReturn)
+	if err != nil {
+		return err
+	}
+	if m.Param != reply || strings.TrimRight(string(m.Data), "\x00") != payload {
+		return c.stop(fmt.Errorf("命令回执不符 %d %q", m.Param, m.Data))
+	}
+	if m.Size != 0 {
+		return errors.New("远端操作失败，请检查目录权限和重名文件")
+	}
+	return nil
+}
+
+func lookup(entries []Entry, name string) *Entry {
+	for i := range entries {
+		if entries[i].Name == name {
+			return &entries[i]
+		}
+	}
+	return nil
+}
+
+// UploadHooks run on the transfer worker. Commit atomically closes the
+// cancellation window before the rename is written.
+type UploadHooks struct {
+	Progress Progress
+	Confirm  func()
+	Commit   func(tempPath string) bool
+}
+
+func (c *Client) Upload(ctx context.Context, local, remote string, h UploadHooks) (err error) {
+	dest, err := wirePath(remote)
+	if err != nil {
+		return err
+	}
+	dir, base := path.Dir(remote), path.Base(remote)
+	if strings.HasPrefix(base, ".") || remote == "/" {
+		return errors.New("不支持上传点文件或目录")
+	}
+	info, err := os.Lstat(local)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("仅支持普通文件")
+	}
+	f, err := os.Open(local)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	size := stat.Size()
+	if !stat.Mode().IsRegular() || !os.SameFile(info, stat) || size < 0 || size > MaxSize {
+		return errors.New("源文件已改变或超过 4,294,967,294 字节")
+	}
+	temp := "FerryVNC-" + rand.Text() + ".part"
+	tempPath := path.Join(dir, temp)
+	offered, err := wirePath(tempPath)
+	if err != nil {
+		return err
+	}
+	entries, err := c.List(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if lookup(entries, base) != nil || lookup(entries, temp) != nil {
+		return ErrExists
+	}
+	if err = c.write(ctx, Message{Kind: Offer, Size: uint32(size), Data: []byte(offered + ",")}); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w（目标 %s，可能残留临时文件 %s）", err, remote, tempPath)
+		}
+	}()
+	m, err := c.reply(ctx, Accept)
+	if err != nil {
+		return c.abort(err)
+	}
+	if m.Size != 0 {
+		return errors.New("服务器拒绝上传，请检查写权限")
+	}
+	if err = c.stream(ctx, f, size, h.Progress); err != nil {
+		return c.abort(err)
+	}
+	if h.Confirm != nil {
+		h.Confirm()
+	}
+	entries, err = c.List(ctx, dir)
+	if err != nil {
+		return err
+	}
+	part := lookup(entries, temp)
+	if part == nil || part.Dir || part.Size != size {
+		return errors.New("远端临时文件不存在或长度不符")
+	}
+	if lookup(entries, base) != nil {
+		return ErrExists
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if h.Commit != nil && !h.Commit(tempPath) {
+		return context.Canceled
+	}
+	// Never retransmit a rename that may have taken effect. next still observes
+	// the session's context and the independent reply timeout.
+	err = c.command(context.WithoutCancel(ctx), 5, 8, offered+"*"+dest)
+	if err != nil && (c.Disabled() || c.life.Err() != nil) {
+		return fmt.Errorf("%w：%w", ErrUnconfirmed, err)
+	}
+	return err
+}
+
+func (c *Client) stream(ctx context.Context, f *os.File, size int64, progress Progress) error {
+	buf := make([]byte, BlockSize)
+	if progress != nil {
+		progress(0, size)
+	}
+	for done := int64(0); done < size; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		select {
+		case m := <-c.inbox:
+			return fmt.Errorf("上传被中断，消息 %d", m.Kind)
+		default:
+		}
+		n, err := io.ReadFull(f, buf[:min(int64(len(buf)), size-done)])
+		if err != nil {
+			return fmt.Errorf("源文件读取失败：%w", err)
+		}
+		if err = c.write(ctx, Message{Kind: Block, Data: buf[:n]}); err != nil {
+			return err
+		}
+		done += int64(n)
+		// A continuously readable socket can starve x11vnc's X event loop.
+		// Leave a small gap every 128 KiB for input and framebuffer updates.
+		if done < size && done%(128<<10) == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-c.life.Done():
+				return context.Cause(c.life)
+			case <-time.After(4 * time.Millisecond):
+			}
+		}
+		if progress != nil {
+			progress(done, size)
+		}
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if stat.Size() != size {
+		return errors.New("上传期间源文件长度改变")
+	}
+	return c.write(ctx, Message{Kind: End})
+}

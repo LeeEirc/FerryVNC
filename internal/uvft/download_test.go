@@ -1,0 +1,105 @@
+package uvft
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func mockClient(t *testing.T, send func(Message) error) *Client {
+	c := NewClient(t.Context(), nil, nil)
+	c.allowed = true
+	c.send = send
+	c.timeout = 100 * time.Millisecond
+	return c
+}
+
+func TestDownload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size uint32
+		data string
+		ok   bool
+	}{
+		{"empty", 0, "", true}, {"short", 3, "ab", false}, {"extra", 2, "abc", false},
+		{"refused", Failure, "", false}, {"limit", Failure - 1, "", false}, {"ok", 2, "ab", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []Message
+			c := mockClient(t, func(m Message) error { sent = append(sent, m); return nil })
+			c.Deliver(Message{Kind: Header, Size: tc.size, Data: []byte("C:\\a,b,01/01/2025 01:00")})
+			if tc.data != "" {
+				c.Deliver(Message{Kind: Block, Data: []byte(tc.data)})
+			}
+			c.Deliver(Message{Kind: End})
+			dir := t.TempDir()
+			dst := filepath.Join(dir, "local")
+			err := c.Download(t.Context(), "/a,b", dst, nil)
+			if (err == nil) != tc.ok {
+				t.Fatal(err)
+			}
+			if tc.size != Failure && (len(sent) < 2 || sent[1].Kind != Header || sent[1].Size != tc.size || len(sent[1].Data) != 0) {
+				t.Fatal(sent)
+			}
+			entries, _ := os.ReadDir(dir)
+			if !tc.ok {
+				if len(entries) != 0 {
+					t.Fatal(entries)
+				}
+				return
+			}
+			b, err := os.ReadFile(dst)
+			if err != nil || string(b) != tc.data {
+				t.Fatal(err, string(b))
+			}
+			if !errors.Is(c.Download(t.Context(), "/a", dst, nil), ErrExists) {
+				t.Fatal("overwrite")
+			}
+		})
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, io.ErrShortWrite }
+
+func TestDiskAndTimeout(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		var aborted bool
+		c := mockClient(t, func(m Message) error { aborted = m.Kind == Abort; return nil })
+		want := io.ErrShortWrite
+		if timeout {
+			c.timeout = time.Millisecond
+			want = context.DeadlineExceeded
+		} else {
+			c.Deliver(Message{Kind: Header, Size: 3, Data: []byte("a")})
+			c.Deliver(Message{Kind: Block, Data: []byte("a")})
+		}
+		if err := c.receive(t.Context(), "a", fullDisk{}, nil); !errors.Is(err, want) || !aborted || !c.Disabled() {
+			t.Fatal(err)
+		}
+	}
+}
+func TestCommitRace(t *testing.T) {
+	c := mockClient(t, func(m Message) error { return nil })
+	c.Deliver(Message{Kind: Header, Data: []byte("C:\\a")})
+	c.Deliver(Message{Kind: End})
+	dst := filepath.Join(t.TempDir(), "a")
+	err := c.Download(t.Context(), "/a", dst, func(_, _ int64) {
+		if err := os.WriteFile(dst, []byte("before"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	b, _ := os.ReadFile(dst)
+	if !errors.Is(err, ErrExists) || !bytes.Equal(b, []byte("before")) {
+		t.Fatal(err, string(b))
+	}
+	if matchesHeader([]byte("a,b,invalid"), "a,b") || matchesHeader([]byte("a,01/31/2025 05:99"), "a") {
+		t.Fatal("bad time accepted")
+	}
+}
