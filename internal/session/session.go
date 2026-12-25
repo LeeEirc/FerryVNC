@@ -85,6 +85,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	}
 	// Drain the first frame before x11vnc blocks on a full desktop socket.
 	s.workers.Go(func() { <-s.ctx.Done(); conn.Close() })
+	s.workers.Go(conn.ClipboardWriter(s.ctx, s.cancel))
 	s.workers.Go(s.sendInput)
 	s.workers.Go(s.receive)
 	if s.files != nil && opt.SeparateDownloads {

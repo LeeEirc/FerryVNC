@@ -3,6 +3,7 @@ package rfb
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -29,6 +30,68 @@ type clipboard struct {
 	sync.Mutex
 	extended, utf8 bool
 	text           string
+	replies        chan clipboardReply // set before Receive starts
+	pendingBytes   int
+}
+
+type clipboardReply struct {
+	flags uint32
+	text  string // snapshot for Provide only
+}
+
+// ClipboardWriter enables asynchronous replies. Call once before Receive and
+// run the returned worker for the life of the connection. A single worker
+// preserves reply order without waiting for input or upload writes in Receive.
+func (c *Conn) ClipboardWriter(ctx context.Context, onError func(error)) func() {
+	replies := make(chan clipboardReply, 32)
+	c.clip.replies = replies
+	return func() {
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case reply := <-replies:
+				err := c.sendClipboardReply(reply)
+				c.clip.Lock()
+				c.clip.pendingBytes -= len(reply.text)
+				c.clip.Unlock()
+				if err != nil {
+					onError(err)
+					return
+				}
+			}
+		}
+	}
+}
+
+func (c *Conn) replyClipboard(flags uint32, text string) error {
+	reply := clipboardReply{flags: flags, text: text}
+	if c.clip.replies == nil {
+		return c.sendClipboardReply(reply)
+	}
+	// Bound both the number of messages and the text retained by pending
+	// requests. Never silently discard a reply or block the only reader.
+	c.clip.Lock()
+	defer c.clip.Unlock()
+	if c.clip.pendingBytes+len(text) <= 2*maxText {
+		select {
+		case c.clip.replies <- reply:
+			c.clip.pendingBytes += len(text)
+			return nil
+		default:
+		}
+	}
+	return errors.New("rfb: clipboard reply queue full")
+}
+
+func (c *Conn) sendClipboardReply(reply clipboardReply) error {
+	if reply.flags&clipCaps != 0 {
+		return c.clipAction(reply.flags, make([]byte, 4))
+	}
+	if reply.flags&clipProvide != 0 {
+		return c.provide(reply.text)
+	}
+	return c.clipAction(reply.flags, nil)
 }
 
 func (c *Conn) UTF8Clipboard() bool {
@@ -144,7 +207,7 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 		c.clip.Lock()
 		c.clip.extended, c.clip.utf8 = extended, extended || legacyUTF8
 		c.clip.Unlock()
-		return nil, c.clipAction(clipCaps|clipRequest|clipPeek|clipNotify|clipProvide|clipText, make([]byte, 4))
+		return nil, c.replyClipboard(clipCaps|clipRequest|clipPeek|clipNotify|clipProvide|clipText, "")
 	}
 	c.clip.Lock()
 	text := c.clip.text
@@ -152,16 +215,17 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 	switch flags >> 24 {
 	case clipPeek >> 24:
 		if text != "" {
-			return nil, c.clipAction(clipNotify|clipText, nil)
+			return nil, c.replyClipboard(clipNotify|clipText, "")
 		}
-		return nil, c.clipAction(clipNotify, nil)
+		return nil, c.replyClipboard(clipNotify, "")
 	case clipNotify >> 24:
 		if hasText {
-			return nil, c.clipAction(clipRequest|clipText, nil)
+			return nil, c.replyClipboard(clipRequest|clipText, "")
 		}
 	case clipRequest >> 24:
 		if hasText {
-			return nil, c.provide(text)
+			// Capture the text at request time and compress it on the writer.
+			return nil, c.replyClipboard(clipProvide|clipText, text)
 		}
 	case clipProvide >> 24:
 		if hasText {
