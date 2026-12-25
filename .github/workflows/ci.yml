@@ -103,7 +103,7 @@ jobs:
         run: |
           CGO_ENABLED=1 go test -race -count=1 ./...
           scripts/test-x11vnc.sh
-          xvfb-run -a dbus-run-session -- go tool nsgo test -target linux -run TestConnectRetry
+          xvfb-run -a dbus-run-session -- go tool nsgo test -target linux -run TestConnectRetry ./internal/ui/desktop
       - name: Build installers
         env:
           VERSION: ${{ needs.prepare.outputs.version }}

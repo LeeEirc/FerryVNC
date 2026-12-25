@@ -274,7 +274,7 @@ Linux amd64 客户端与 x11vnc 同机运行。远端 xterm 每 75 ms 滚动一�
 
 ```sh
 go test -v -count=3 -run '^TestInputDuringCongestedUpload$' ./internal/session
-go test -run '^$' -bench BenchmarkFrame4K -benchtime=600ms -benchmem .
+go test -run '^$' -bench BenchmarkFrame4K -benchtime=600ms -benchmem ./internal/display
 ```
 
 拥塞测试的接收端读完第一个块后暂停 80 ms，随后每 8 ms 读取一个 8 KiB 块。测试检查按键和鼠标的五个事件是否按顺序到达，并记录排在前面的文件数据量和总等待时间。下表依次为早期版本、32 KiB 缓冲和本轮 8 KiB 缓冲，每组取三次的中位数。这里测的是受控拥塞下的输入排队，实际画面回显另见 [4K 连续传输与回显](#4k-连续传输与回显)。
@@ -305,11 +305,27 @@ CGO_ENABLED=0 go test -count=1 ./internal/...
 CGO_ENABLED=1 go test -race -count=1 ./...
 ```
 
-最后一条需要原生 C 编译器。命令使用 POSIX shell 语法。未配置隔离环境时，`TestX11VNCRoundTrip` 和 `TestX11VNCDesktop` 会跳过。可单独验证连接重试、取消排队、重连核对、失焦释放和剪贴板协商。
+最后一条需要原生 C 编译器。命令使用 POSIX shell 语法。未配置隔离环境时，`TestX11VNCRoundTrip` 和 `TestX11VNCDesktop` 会跳过。
+
+桌面界面测试位于 `./internal/ui/desktop`。以下命令分别复测收藏与外观、键鼠与会话操作、协议与文件传输。
 
 ```sh
-go test -count=1 -run 'TestConnectRetry|TestAutoReconnect|TestFilePanel|ReviewAfterReconnect|TestDesktop|TestReadOnlyDesktop|TestAutomaticClipboard|TestTouchpadWheel|TestInterrupted|TestCanceledBatch|TestDeleteRefreshFailed' .
+go test -count=1 -run 'TestConnectionLibrary|TestConnectionAppearance|TestCancelEditFavorite|TestEditFavorite' ./internal/ui/desktop
+go test -count=1 -run 'TestShift|TestConnectRetry|TestAutoReconnect|TestFilePanel|ReviewAfterReconnect|TestDesktop|TestReadOnlyDesktop|TestAutomaticClipboard|TestTouchpadWheel|TestInterrupted|TestCanceledBatch|TestDeleteRefreshFailed' ./internal/ui/desktop
 go test -count=1 -run 'Clipboard|SeparateDownload|Probe|Folder|StalledDownload|CursorAlone|Backlog|UploadBatch' ./internal/session ./internal/uvft
+```
+
+在 macOS 上运行原生界面测试，可查看连接表单、收藏、身份确认和文件面板的截图。测试使用本机模拟服务器，截图中的远程画面为空白。
+
+```sh
+go tool nsgo test -target macos -screenshots .nsgo/test/screenshots/redesign ./internal/ui/desktop
+```
+
+以下命令仅检查共享逻辑能否为移动端编译，不包含手机界面或设备测试。
+
+```sh
+GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./internal/app ./internal/display
+GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./internal/app ./internal/display
 ```
 
 ### TLS 自动协商
@@ -317,8 +333,8 @@ go test -count=1 -run 'Clipboard|SeparateDownload|Probe|Folder|StalledDownload|C
 以下测试在本机模拟 VeNCrypt 服务，无需配置远端。确认受信证书可直接连接，不受信任时可取消或仅本次继续，重连会重新提示。确认后通过 [Go TLS 的 VerifyConnection](https://pkg.go.dev/crypto/tls#Config) 核对服务器证书指纹。证书被替换或只能使用明文时，重试必须失败。严格模式禁止临时信任。
 
 ```sh
-go test -count=1 -run 'TestCertificate|TestVeNCrypt|TestDialFallback|TestSeparateDownloadOption' . ./internal/rfb
-go tool nsgo test -target macos -run TestCertificateConfirmation
+go test -count=1 -run 'TestIdentityDecision|TestCertificate|TestVeNCrypt|TestDialFallback|TestSeparateDownloadOption' ./internal/app ./internal/ui/desktop ./internal/rfb
+go tool nsgo test -target macos -run TestCertificateConfirmation ./internal/ui/desktop
 ```
 
 ### 代理连接
@@ -328,8 +344,8 @@ macOS arm64 和 Linux amd64 均通过 Go 全量测试、竞态检测、静态检
 本机回环测试覆盖匿名和密码 SOCKS5、SSH 密码和加密私钥、Unix SSH Agent、取消和超时。SSH 首次连接与换钥均须在登录前确认，已确认的指纹下次直接通过。取消换钥保留原指纹，已撤销的密钥拒绝连接。界面测试检查收藏不含密码，证书确认重连仍走代理并使用 VNC 主机名。独立下载测试检查两次拨号的目标一致，失败时不会绕过代理。真实代理下的大文件传输和键鼠延迟仍待实测。
 
 ```sh
-go test -count=1 -run 'TestProxy|TestSOCKS5|TestSSH|TestSeparateDownloadDialFailure' . ./internal/proxy ./internal/session
-go tool nsgo test -target macos -run 'TestProxyForm|TestSSHHostConfirmation|TestSOCKS5CertificateConfirmation'
+go test -count=1 -run 'TestProxy|TestSOCKS5|TestSSH|TestSeparateDownloadDialFailure' ./internal/app ./internal/ui/desktop ./internal/proxy ./internal/session
+go tool nsgo test -target macos -run 'TestProxyForm|TestSSHHostConfirmation|TestSOCKS5CertificateConfirmation' ./internal/ui/desktop
 ```
 
 ### Linux 隔离测试
@@ -357,7 +373,7 @@ FERRY_TEST_REQUIRED=1 go test -v -count=1 -timeout 5m ./internal/session -run '^
 ```
 
 - 三个连接参数只设置一部分会报错。`FERRY_TEST_REQUIRED=1` 让协议用例在缺少配置时失败。查看输出，确认目标测试实际运行并通过。
-- 默认测试单连接。仅在隔离服务允许 `-shared` 时设置 `FERRY_TEST_SEPARATE_DOWNLOADS=1` 复测独立下载。协议和窗口测试均支持此开关，原生窗口命令需追加 `-env FERRY_TEST_SEPARATE_DOWNLOADS=1`。
+- 默认测试单连接。仅在隔离服务允许 `-shared` 时设置 `FERRY_TEST_SEPARATE_DOWNLOADS=1` 复测独立下载。协议和窗口测试均支持此开关，原生窗口命令需在包路径前加入 `-env FERRY_TEST_SEPARATE_DOWNLOADS=1`。
 - 直连默认测六种大小。设置 `FERRY_TEST_LARGE=1` 加测 100 MiB。设置 `FERRY_TEST_ECHO=1` 时，远端顶部 400 像素内需有聚焦且启用回显的终端。
 - 协议测试在远端新建随机子目录。仅当客户端能直接访问服务端同一路径时才设 `FERRY_TEST_SHARED=1` 自动核对三份哈希。否则在服务端对日志中列出的文件运行 `sha256sum`，与客户端结果比较。核对后清理本次测试文件。
 
@@ -367,10 +383,10 @@ FERRY_TEST_REQUIRED=1 go test -v -count=1 -timeout 5m ./internal/session -run '^
 
 ```sh
 export FERRY_UI_ADDR="$FERRY_TEST_ADDR" FERRY_UI_DIR=/tmp/ferry-ui-test
-go test -v -count=1 -run '^TestX11VNCDesktop$' .
+go test -v -count=1 -run '^TestX11VNCDesktop$' ./internal/ui/desktop
 go tool nsgo test -target macos -run TestX11VNCDesktop \
   -env FERRY_UI_ADDR="$FERRY_UI_ADDR" -env FERRY_UI_DIR="$FERRY_UI_DIR" \
-  -env FERRY_TEST_PASSWORD_FILE="$FERRY_TEST_PASSWORD_FILE"
+  -env FERRY_TEST_PASSWORD_FILE="$FERRY_TEST_PASSWORD_FILE" ./internal/ui/desktop
 ```
 
 在已登录的 Linux Wayland 会话中，保留 `WAYLAND_DISPLAY` 和 `XDG_RUNTIME_DIR`，复用上面的 `FERRY_UI_ADDR`、`FERRY_UI_DIR` 和口令文件。
@@ -379,7 +395,7 @@ go tool nsgo test -target macos -run TestX11VNCDesktop \
 env -u DISPLAY GDK_BACKEND=wayland go tool nsgo test -target linux \
   -run TestX11VNCDesktop -timeout 5m \
   -env FERRY_UI_ADDR="$FERRY_UI_ADDR" -env FERRY_UI_DIR="$FERRY_UI_DIR" \
-  -env FERRY_TEST_PASSWORD_FILE="$FERRY_TEST_PASSWORD_FILE"
+  -env FERRY_TEST_PASSWORD_FILE="$FERRY_TEST_PASSWORD_FILE" ./internal/ui/desktop
 ```
 
-原生窗口命令默认只查看目录。在命令末尾追加 `-env FERRY_UI_LARGE=1` 可测试 100 MiB 往返。请在独立远端显示的顶部 400 像素内聚焦一个回显终端，并在核对哈希后清理远端随机文件。Windows 原生界面测试应在已登录的交互桌面进行，SSH 后台会话无法可靠捕获窗口像素。
+原生窗口命令默认只查看目录。在包路径前加入 `-env FERRY_UI_LARGE=1` 可测试 100 MiB 往返。请在独立远端显示的顶部 400 像素内聚焦一个回显终端，并在核对哈希后清理远端随机文件。Windows 原生界面测试应在已登录的交互桌面进行，SSH 后台会话无法可靠捕获窗口像素。

@@ -1,0 +1,119 @@
+package desktop
+
+import (
+	"testing"
+
+	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/proxy"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+// Do not depend on (or include in test screenshots) the user's own favorites.
+func newConnectionRoot(cx *core.Scope) core.Node {
+	return connectionRoot(cx, nil, nil)
+}
+
+func TestConnectionLibrary(t *testing.T) {
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		return connectionRoot(cx, []app.Profile{
+			{Host: "studio.local", Port: "5900", User: "dev", Files: true, TLS: true},
+			{Host: "build.local", Port: "5901", User: "alex", Proxy: proxy.Config{Kind: proxy.SSH, Host: "gateway.local", Port: "22", User: "dev"}},
+			{Host: "192.0.2.38", Port: "5900", ViewOnly: true},
+			{Host: "2001:db8::18", Port: "5900", Files: true},
+		}, nil)
+	})
+	if a.Exists("id:host") || !a.Exists("role:button [2001:db8::18]:5900") {
+		t.Fatal(a.Dump())
+	}
+	if nsgotest.Target() != "" {
+		a.Screenshot("favorites")
+	}
+	a.Press("role:button studio.local:5900")
+	if !a.Exists("id:tls") || a.Find("id:user").Text != "dev" {
+		t.Fatal(a.Dump())
+	}
+	a.Type("id:password", "temporary")
+	a.Press("id:show-favorites")
+	a.Press("id:new")
+	if a.Find("id:host").Text != "" || a.Find("id:password").Text != "" || a.Exists("id:tls") {
+		t.Fatal("new connection kept settings or credentials")
+	}
+}
+
+func TestConnectionAppearance(t *testing.T) {
+	a := startUI(t, newConnectionRoot)
+	a.Resize(850, 560)
+	if nsgotest.Target() != "" {
+		a.Screenshot("connect-compact")
+	}
+	a.Type("id:host", "studio.local")
+	a.SetEnvironment(core.Environment{OS: "macos", Dark: true})
+	if nsgotest.Target() != "" {
+		a.Screenshot("connect-dark")
+	}
+	if a.Find("id:host").Text != "studio.local" || a.Find("id:connection-form").Style.Background != ferryTheme().Dark.Surface {
+		t.Fatal("theme change lost the draft or left the form in light mode")
+	}
+	if nsgotest.Target() == "" {
+		a.Resize(390, 760)
+		if a.Find("id:connection-form").Frame.Size.Width > 390 || a.Find("id:password").Parent.Frame.Origin.Y <= a.Find("id:user").Parent.Frame.Origin.Y || a.Find("id:password").Frame.Size.Height == 0 {
+			t.Fatal("narrow form did not stack", a.Dump())
+		}
+	}
+}
+
+func TestCancelEditFavorite(t *testing.T) {
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		return connectionRoot(cx, []app.Profile{{
+			Host: "studio.local", Port: "5900", User: "dev",
+			Proxy: proxy.Config{Kind: proxy.SSH, Host: "gateway.local", Port: "22", User: "dev"},
+		}}, nil)
+	})
+	a.Press("role:button 更多操作")
+	a.Press("text:编辑连接")
+	if a.Exists("id:password") || a.Exists("id:proxy-password") || a.Exists("id:connect") || !a.Exists("id:proxy-host") {
+		t.Fatal("editing should only expose saved settings", a.Dump())
+	}
+	if nsgotest.Target() != "" {
+		a.Screenshot("edit-favorite")
+	}
+	a.Clear("id:user")
+	a.Press("id:cancel-edit")
+	a.Press("role:button studio.local:5900")
+	if a.Find("id:user").Text != "dev" || !a.Exists("id:password") || !a.Exists("id:proxy-password") {
+		t.Fatal("canceling an edit changed the saved connection")
+	}
+}
+
+func TestEditFavorite(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("temporary configuration only")
+	}
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(name, t.TempDir())
+	}
+	a := startUI(t, Root)
+	a.Type("id:host", "studio.local")
+	a.Press("id:favorite")
+	a.Press("id:show-favorites")
+	a.Press("role:button 更多操作")
+	a.Press("text:编辑连接")
+	a.Type("id:user", "dev")
+	a.Submit("id:user")
+	if !a.Exists("id:favorites") || a.Exists("id:cancel") {
+		t.Fatal("submitting changes should return to the library without dialing")
+	}
+	saved, err := app.LoadProfiles()
+	if err != nil || len(saved) != 1 || saved[0].User != "dev" {
+		t.Fatal(saved, err)
+	}
+	a.Press("role:button 更多操作")
+	a.Press("text:移除收藏")
+	if a.Exists("id:favorites") || a.Find("id:host").Text != "" {
+		t.Fatal(a.Dump())
+	}
+	if saved, err = app.LoadProfiles(); err != nil || len(saved) != 0 {
+		t.Fatal(saved, err)
+	}
+}
