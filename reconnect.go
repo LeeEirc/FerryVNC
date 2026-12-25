@@ -19,10 +19,17 @@ func (p profile) reviewKey() profile {
 	return p
 }
 
-// Restrict retries to transport failures. In particular, a SOCKS login
-// rejection can also be a net.OpError, but its operation is not a TCP dial.
+// Restrict retries to transport failures.
 func networkFailure(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	// x/net wraps both gateway TCP failures and SOCKS login rejections in
+	// "socks connect". Only the underlying operation can justify a retry.
 	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "socks connect" {
+		err = op.Err
+	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) ||
 		errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) ||
