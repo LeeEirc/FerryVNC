@@ -73,6 +73,59 @@ func TestClipboardReplyOrderAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestClipboardLocalNotifyOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c := &Conn{nc: client}
+		c.clip.extended = true
+		writer := c.ClipboardWriter(ctx, func(err error) { t.Error(err) })
+		// The peer checked an empty clipboard before the local copy. Its
+		// queued reply must not supersede the new announcement on the wire.
+		if _, err := c.clipMessage(clipPeek, nil); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			err := c.SetClipboard("new")
+			if err == nil {
+				err = c.Key('v', true)
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		go writer()
+		p := testpeer.New(t, server)
+		p.Want(clipAction(clipNotify, nil))
+		p.Want(clipAction(clipNotify|clipText, nil))
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'v'})
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestClipboardCancelLocalNotify(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Conn{}
+		c.clip.extended = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		writer := c.ClipboardWriter(ctx, func(err error) { t.Error(err) })
+		done := make(chan error, 1)
+		go func() { done <- c.SetClipboard("pending") }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("pending local copy returned %v", err)
+		}
+		writer()
+	})
+}
+
 func TestClipboardReplyBacklog(t *testing.T) {
 	for _, limit := range []string{"count", "bytes", "write failure"} {
 		t.Run(limit, func(t *testing.T) {

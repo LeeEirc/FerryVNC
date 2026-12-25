@@ -28,6 +28,9 @@ const (
 
 type clipboard struct {
 	sync.Mutex
+	// Order state changes and reply snapshots through queue admission.
+	// UI capability checks take only Mutex, never this potentially slow lock.
+	order          sync.Mutex
 	extended, utf8 bool
 	text           string
 	replies        *clipboardQueue // set before Receive starts
@@ -58,9 +61,11 @@ func (clip *clipboard) fits(text string) bool {
 }
 
 func (c *Conn) SetClipboard(text string) error {
+	c.clip.order.Lock()
 	c.clip.Lock()
 	if !c.clip.fits(text) {
 		c.clip.Unlock()
+		c.clip.order.Unlock()
 		return ErrClipboardUnsupported
 	}
 	extended, unicode := c.clip.extended, c.clip.utf8
@@ -68,6 +73,18 @@ func (c *Conn) SetClipboard(text string) error {
 		c.clip.text = text
 	}
 	c.clip.Unlock()
+	if q := c.clip.replies; extended && q != nil {
+		done := make(chan error, 1)
+		err := q.enqueue(clipboardReply{flags: clipNotify | clipText, count: 1, done: done})
+		c.clip.order.Unlock()
+		if err != nil {
+			return err
+		}
+		// Keep a following paste behind this announcement, without holding
+		// up the reader while the writer drains earlier replies.
+		return <-done
+	}
+	c.clip.order.Unlock()
 	if extended {
 		return c.send(clipAction(clipNotify|clipText, nil))
 	}
@@ -132,6 +149,18 @@ func (c *Conn) cutText() (Event, error) {
 
 func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 	hasText := flags&clipText != 0
+	if flags>>24 == clipProvide>>24 {
+		if !hasText {
+			return nil, nil
+		}
+		text, err := unpackText(data)
+		if err != nil {
+			return nil, err
+		}
+		return ClipboardEvent{Text: text}, nil
+	}
+	c.clip.order.Lock()
+	defer c.clip.order.Unlock()
 	if flags&clipCaps != 0 {
 		if len(data) != 4*bits.OnesCount16(uint16(flags)) {
 			return nil, invalid("clipboard capabilities")
@@ -162,14 +191,6 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 		if hasText {
 			// Capture the text at request time and compress it on the writer.
 			return nil, c.replyClipboard(clipProvide|clipText, text)
-		}
-	case clipProvide >> 24:
-		if hasText {
-			text, err := unpackText(data)
-			if err != nil {
-				return nil, err
-			}
-			return ClipboardEvent{Text: text}, nil
 		}
 	}
 	return nil, nil
