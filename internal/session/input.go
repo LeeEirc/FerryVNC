@@ -1,0 +1,91 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"strings"
+)
+
+type input struct {
+	send    func() error
+	move    bool
+	buttons byte
+}
+
+// The UI never waits on a network write. Coalesce only adjacent moves with
+// identical button state. Preserve both edges of clicks and keystrokes.
+func (s *Session) enqueue(e input) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
+	if e.move && e.buttons != s.buttons {
+		// The first position with a new mask is a button edge, not a move.
+		s.buttons = e.buttons
+		e.move = false
+	}
+	n := len(s.input)
+	if e.move && n > 0 && s.input[n-1].move && s.input[n-1].buttons == e.buttons {
+		s.input[n-1] = e
+		return
+	}
+	s.input = append(s.input, e)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) sendInput() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.wake:
+		}
+		if s.flushInput() != nil {
+			return
+		}
+	}
+}
+
+// Both the input worker and the uploader can flush one batch. Serialize
+// them so a release cannot overtake a press. Never hold mu during I/O.
+func (s *Session) flushInput() error {
+	s.dispatch.Lock()
+	defer s.dispatch.Unlock()
+	s.mu.Lock()
+	batch := s.input
+	s.input = nil
+	s.mu.Unlock()
+	for _, e := range batch {
+		if err := e.send(); err != nil {
+			s.cancel(err)
+			return err
+		}
+	}
+	return context.Cause(s.ctx)
+}
+
+func (s *Session) Key(sym uint32, down bool) {
+	s.enqueue(input{send: func() error { return s.conn.Key(sym, down) }})
+}
+func (s *Session) Pointer(x, y int, buttons byte) {
+	s.enqueue(input{move: true, buttons: buttons, send: func() error { return s.conn.Pointer(x, y, buttons) }})
+}
+func (s *Session) SetClipboard(text string) error {
+	if len(text) > 16<<20 {
+		return errors.New("剪贴板内容过长")
+	}
+	if !s.conn.UTF8Clipboard() && strings.IndexFunc(text, func(r rune) bool { return r > 255 }) >= 0 {
+		return errors.New("当前只能发送 Latin-1，未发送剪贴板")
+	}
+	s.enqueue(input{send: func() error { return s.conn.SetClipboard(text) }})
+	return nil
+}
+
+// Disconnect closes after sending key and button releases already queued by the UI.
+func (s *Session) Disconnect() {
+	s.enqueue(input{send: func() error { s.cancel(context.Canceled); return nil }})
+}

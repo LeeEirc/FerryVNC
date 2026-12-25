@@ -1,0 +1,165 @@
+package main
+
+import (
+	"image"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+var specialKeys = map[string]uint32{
+	"backspace": 0xff08, "tab": 0xff09, "enter": 0xff0d, "return": 0xff0d, "escape": 0xff1b, "space": 0x20,
+	"home": 0xff50, "left": 0xff51, "up": 0xff52, "right": 0xff53, "down": 0xff54,
+	"pageup": 0xff55, "pagedown": 0xff56, "end": 0xff57, "insert": 0xff63, "delete": 0xffff,
+	"shift": 0xffe1, "ctrl": 0xffe3, "alt": 0xffe9, "meta": 0xffeb, "capslock": 0xffe5,
+}
+
+func keysym(e core.KeyEvent) uint32 {
+	k := strings.ToLower(e.Key)
+	if sym, ok := specialKeys[k]; ok {
+		if strings.HasSuffix(e.Code, "Right") && (k == "shift" || k == "ctrl" || k == "alt" || k == "meta") {
+			sym++
+		}
+		return sym
+	}
+	if strings.HasPrefix(k, "f") {
+		if n, err := strconv.Atoi(k[1:]); err == nil && n >= 1 && n <= 24 {
+			return 0xffbd + uint32(n)
+		}
+	}
+	if utf8.RuneCountInString(k) != 1 {
+		return 0
+	}
+	r, _ := utf8.DecodeRuneInString(k)
+	if r > 255 {
+		return 0x01000000 | uint32(r)
+	}
+	return uint32(r)
+}
+
+// geometry is expressed in NSGo points. MouseEvent.Position is already local
+// to the scrolled canvas, including on Retina displays.
+type geometry struct {
+	left, top, scale core.Points
+	width, height    int
+}
+
+func fit(area core.Size, remote image.Point, original bool) geometry {
+	if remote.X <= 0 || remote.Y <= 0 {
+		return geometry{}
+	}
+	w, h := core.Points(remote.X), core.Points(remote.Y)
+	scale := min(area.Width/w, area.Height/h)
+	if original {
+		scale = 1
+	}
+	return geometry{max(0, (area.Width-w*scale)/2), max(0, (area.Height-h*scale)/2), scale, remote.X, remote.Y}
+}
+func (g geometry) locate(p core.Point) (x, y int, inside bool) {
+	if g.scale <= 0 {
+		return 0, 0, false
+	}
+	dx, dy := (p.X-g.left)/g.scale, (p.Y-g.top)/g.scale
+	inside = dx >= 0 && dy >= 0 && dx < core.Points(g.width) && dy < core.Points(g.height)
+	return min(g.width-1, max(0, int(dx))), min(g.height-1, max(0, int(dy))), inside
+}
+
+type controls struct {
+	ref      core.Ref
+	key      func(uint32, bool)
+	pointer  func(int, int, byte)
+	geometry func() geometry
+	held     map[uint32]bool
+	buttons  byte
+	x, y     int
+	focused  bool
+}
+
+func (c *controls) release() {
+	for sym := range c.held {
+		c.key(sym, false)
+	}
+	clear(c.held)
+	if c.buttons != 0 {
+		c.buttons = 0
+		c.pointer(c.x, c.y, 0)
+	}
+	c.focused = false
+}
+
+func (c *controls) blur() { c.release(); c.ref.Blur() }
+
+func (c *controls) onKey(e core.KeyEvent, down bool) bool {
+	sym := keysym(e)
+	if sym == 0 || !c.focused {
+		return false
+	}
+	if down {
+		c.held[sym] = true
+	} else if c.held[sym] {
+		delete(c.held, sym)
+	} else {
+		return false
+	}
+	c.key(sym, down)
+	return true
+}
+func (c *controls) mouse(e core.MouseButtonEvent, down bool) {
+	x, y, inside := c.geometry().locate(e.Position)
+	var mask byte
+	switch e.Button {
+	case core.MouseButtonLeft:
+		mask = 1
+	case core.MouseButtonMiddle:
+		mask = 2
+	case core.MouseButtonRight:
+		mask = 4
+	default:
+		return
+	}
+	if down {
+		if !inside {
+			return
+		}
+		c.ref.Focus()
+		c.focused = true
+		c.buttons |= mask
+	} else {
+		if c.buttons&mask == 0 {
+			return
+		}
+		c.buttons &^= mask
+		if e.Clicks == 0 {
+			x, y = c.x, c.y
+		}
+	}
+	c.x, c.y = x, y
+	c.pointer(x, y, c.buttons)
+}
+
+func (c *controls) move(e core.MouseEvent) {
+	if !c.focused {
+		return
+	}
+	x, y, inside := c.geometry().locate(e.Position)
+	if !inside && c.buttons == 0 {
+		return
+	}
+	c.x, c.y = x, y
+	c.pointer(x, y, c.buttons)
+}
+
+func (c *controls) wheel(e core.WheelEvent) {
+	x, y, inside := c.geometry().locate(e.Position)
+	if !c.focused || !inside || e.Delta.Y == 0 {
+		return
+	}
+	mask := byte(8)
+	if e.Delta.Y > 0 {
+		mask = 16
+	}
+	c.pointer(x, y, c.buttons|mask)
+	c.pointer(x, y, c.buttons)
+}

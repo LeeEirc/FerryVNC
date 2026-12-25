@@ -1,0 +1,183 @@
+package uvft
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
+)
+
+var ErrDisabled = errors.New("文件功能已停用，请重新连接")
+
+// Client is used by one operation at a time. Deliver is called only by the
+// session's RFB reader. Once the reply boundary is lost we never reuse inbox.
+type Client struct {
+	life    context.Context
+	send    func(Message) error
+	inbox   chan Message
+	stopped chan struct{}
+	timeout time.Duration
+	allowed bool
+	failure error
+}
+
+// beforeBlock gives interactive traffic priority between upload packets.
+func NewClient(life context.Context, c *rfb.Conn, beforeBlock func() error) *Client {
+	// Writes are synchronous and there is only one file worker.
+	buf := make([]byte, 0, 12+BlockSize)
+	send := func(m Message) error {
+		if m.Kind == Block && beforeBlock != nil {
+			if err := beforeBlock(); err != nil {
+				return err
+			}
+		}
+		return m.send(c, buf)
+	}
+	return &Client{life: life, send: send, inbox: make(chan Message, 16), stopped: make(chan struct{}), timeout: 30 * time.Second}
+}
+
+func (c *Client) Deliver(m Message) {
+	select {
+	case c.inbox <- m:
+	case <-c.stopped:
+	case <-c.life.Done():
+	}
+}
+
+func (c *Client) Disabled() bool {
+	select {
+	case <-c.stopped:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) stop(err error) error {
+	if c.failure == nil {
+		c.failure = fmt.Errorf("%w（%w）", ErrDisabled, err)
+		close(c.stopped)
+	}
+	return c.failure
+}
+
+func (c *Client) write(ctx context.Context, m Message) error {
+	if c.failure != nil {
+		return c.failure
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := context.Cause(c.life); err != nil {
+		return err
+	}
+	if err := c.send(m); err != nil {
+		return c.stop(err)
+	}
+	return nil
+}
+
+func (c *Client) next(ctx context.Context) (Message, error) {
+	timer := time.NewTimer(c.timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return Message{}, c.stop(ctx.Err())
+	case <-c.life.Done():
+		return Message{}, c.stop(context.Cause(c.life))
+	case <-timer.C:
+		return Message{}, c.stop(context.DeadlineExceeded)
+	case m := <-c.inbox:
+		return m, nil
+	}
+}
+
+func (c *Client) reply(ctx context.Context, kind byte) (Message, error) {
+	m, err := c.next(ctx)
+	if err == nil && m.Kind != kind {
+		err = c.stop(fmt.Errorf("等待消息 %d，收到 %d", kind, m.Kind))
+	}
+	return m, err
+}
+
+// Open is the only place that probes the server. Session calls it on first browse.
+func (c *Client) Open(ctx context.Context) error {
+	if c.allowed {
+		return nil
+	}
+	if err := c.write(ctx, Message{Kind: Abort, Param: 3}); err != nil {
+		return err
+	}
+	m, err := c.reply(ctx, Access)
+	if err != nil {
+		return err
+	}
+	if m.Size != 1 {
+		return c.stop(errors.New("服务器拒绝文件访问"))
+	}
+	c.allowed = true
+	return nil
+}
+
+func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
+	if !c.allowed {
+		return nil, ErrDisabled
+	}
+	name, err := wirePath(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err = c.write(ctx, Message{Kind: DirectoryRequest, Param: 1, Data: []byte(name)}); err != nil {
+		return nil, err
+	}
+	echo, err := c.reply(ctx, DirectoryEntry)
+	if err != nil {
+		return nil, err
+	}
+	if len(echo.Data) == 0 {
+		return nil, errors.New("无法列出目录，请检查路径和权限")
+	}
+	if strings.TrimRight(string(echo.Data), "\x00") != name {
+		return nil, c.stop(fmt.Errorf("目录应答不匹配 %q", echo.Data))
+	}
+	var entries []Entry
+	var invalid error
+	for {
+		m, err := c.reply(ctx, DirectoryEntry)
+		if err != nil {
+			return nil, err
+		}
+		if len(m.Data) == 0 {
+			break
+		}
+		e, err := entry(m.Data)
+		if err != nil {
+			invalid = err
+			continue
+		}
+		if e.Name != "" {
+			entries = append(entries, e)
+		}
+		if len(entries) > 100000 {
+			return nil, c.stop(errors.New("目录项过多"))
+		}
+	}
+	if invalid != nil {
+		return nil, invalid
+	}
+	slices.SortFunc(entries, func(a, b Entry) int {
+		if a.Dir != b.Dir {
+			if a.Dir {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return entries, nil
+}

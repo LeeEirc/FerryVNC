@@ -1,0 +1,150 @@
+package uvft
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+var ErrExists = errors.New("已存在同名文件")
+
+const MaxSize = int64(Failure) - 1
+
+type Progress func(done, total int64)
+
+func matchesHeader(data []byte, requested string) bool {
+	name := strings.TrimRight(string(data), "\x00")
+	if name == requested {
+		return true
+	}
+	stamp, ok := strings.CutPrefix(name, requested+",")
+	if !ok {
+		return false
+	}
+	if stamp == "" {
+		return true
+	}
+	_, err := time.Parse("01/02/2006 15:04", stamp)
+	return err == nil
+}
+
+// x11vnc doesn't promise an Abort acknowledgement. Discard all subsequent
+// file replies, while the RFB loop continues to deliver frames and input.
+func (c *Client) abort(err error) error {
+	c.stop(err)
+	if c.life.Err() == nil {
+		_ = c.send(Message{Kind: Abort})
+	}
+	return c.failure
+}
+
+func (c *Client) Download(ctx context.Context, remote, local string, progress Progress) error {
+	if !c.allowed {
+		return ErrDisabled
+	}
+	name, err := wirePath(remote)
+	if err != nil {
+		return err
+	}
+	if _, err = os.Lstat(local); err == nil {
+		return ErrExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(local), ".FerryVNC-*.part")
+	if err != nil {
+		return err
+	}
+	temp := f.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			os.Remove(temp)
+		}
+	}()
+
+	err = c.receive(ctx, name, f, progress)
+	closed := f.Close()
+	if err != nil {
+		return err
+	}
+	if closed != nil {
+		return closed
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	// Link, unlike Rename, fails even when another writer wins after Lstat.
+	if err = os.Link(temp, local); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrExists
+		}
+		keep = true
+		return fmt.Errorf("无法安全保存，请手动取回 %s：%w", temp, err)
+	}
+	return nil
+}
+
+func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progress Progress) error {
+	if err := c.write(ctx, Message{Kind: Request, Data: []byte(name)}); err != nil {
+		return err
+	}
+	header, err := c.reply(ctx, Header)
+	if err != nil {
+		return c.abort(err)
+	}
+	if header.Size == Failure {
+		return errors.New("下载被拒，请检查远端文件和读取权限")
+	}
+	if !matchesHeader(header.Data, name) {
+		return c.abort(fmt.Errorf("下载文件名不符 %q", header.Data))
+	}
+	if err := c.write(ctx, Message{Kind: Header, Size: header.Size}); err != nil {
+		return c.abort(err)
+	}
+	var done int64
+	total := int64(header.Size)
+	if progress != nil {
+		progress(0, total)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return c.abort(err)
+		}
+		m, err := c.next(ctx)
+		if err != nil {
+			return c.abort(err)
+		}
+		switch m.Kind {
+		case End:
+			if done != total {
+				return fmt.Errorf("下载不完整，收到 %d / %d 字节", done, total)
+			}
+			return nil
+		case Abort:
+			return errors.New("服务器中止下载")
+		case Block:
+			if done+int64(len(m.Data)) > total {
+				return c.abort(errors.New("下载超出声明长度"))
+			}
+			n, err := dst.Write(m.Data)
+			if err != nil {
+				return c.abort(err)
+			}
+			if n != len(m.Data) {
+				return c.abort(io.ErrShortWrite)
+			}
+			done += int64(n)
+			if progress != nil {
+				progress(done, total)
+			}
+		default:
+			return c.abort(fmt.Errorf("下载期间收到意外消息 %d", m.Kind))
+		}
+	}
+}

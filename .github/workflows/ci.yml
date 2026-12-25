@@ -1,0 +1,166 @@
+name: FerryVNC
+
+on:
+  push:
+    tags: ['**']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 发布标签（从分支运行时可填，留空使用 nsgo.yaml 的版本，如 v0.1.0）
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ferryvnc-${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'default' }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || (github.ref_type == 'tag' && !github.event.deleted)
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose release tag and package version
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        shell: bash
+        run: |
+          version=$(ruby -ryaml -e 'puts YAML.load_file("nsgo.yaml").fetch("version")')
+          tag=${REQUESTED_TAG:-v$version}
+          git check-ref-format "refs/tags/$tag"
+          if [[ "$tag" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            version=${BASH_REMATCH[1]}
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+          fi
+
+          releases=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' --jq '.[].tag_name')
+          tag_in_use() {
+            # The triggering tag itself is expected on its first release.
+            if [[ "$GITHUB_REF" != "refs/tags/$1" ]] && git show-ref --verify --quiet "refs/tags/$1"; then
+              return 0
+            fi
+            grep -Fxq -- "$1" <<< "$releases"
+          }
+
+          if tag_in_use "$tag"; then
+            suffix="-build.$GITHUB_RUN_NUMBER"
+            if (( GITHUB_RUN_ATTEMPT > 1 )); then
+              suffix+=".$GITHUB_RUN_ATTEMPT"
+            fi
+            tag+="$suffix"
+            version+="$suffix"
+            if tag_in_use "$tag"; then
+              echo "::error::Build tag already exists"
+              exit 1
+            fi
+          fi
+          printf 'tag=%s\nversion=%s\nprerelease=%s\n' "$tag" "$version" "$prerelease" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos_arm64
+          - os: ubuntu-24.04
+            target: linux_x64
+          - os: ubuntu-24.04-arm
+            target: linux_arm64
+          - os: windows-latest
+            target: windows_x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-1 xvfb xauth x11vnc xterm xdotool dbus-x11 fonts-noto-cjk
+      - run: go test -count=1 ./...
+      - run: go vet ./...
+      - run: go test -count=20 ./internal/uvft
+      - run: go tool nsgo test
+      - if: runner.os == 'Linux'
+        run: |
+          CGO_ENABLED=1 go test -race -count=1 ./...
+          scripts/test-x11vnc.sh
+          xvfb-run -a dbus-run-session -- go tool nsgo test -target linux -run TestConnectRetry
+      - name: Build installers
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: go tool nsgo build -target "${{ matrix.target }}" -version "$VERSION" -build-number "$GITHUB_RUN_NUMBER"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FerryVNC-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
+          path: dist/releases/ferryvnc-*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: [prepare, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: FerryVNC-${{ needs.prepare.outputs.version }}-*
+          merge-multiple: true
+          path: packages
+      - name: Verify installers and create release
+        working-directory: packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          prefix="ferryvnc-$VERSION"
+          assets=()
+          for file in "$prefix"-macos-arm64.dmg "$prefix"-windows-x64-setup.exe \
+                      "$prefix"-linux-{x64,arm64}.{deb,pkg.tar.gz,AppImage,AppImage.zsync}; do
+            if [[ ! -s "$file" || ! -s "$file.sha256" ]]; then
+              echo "::error::Missing release file or checksum for $file"
+              exit 1
+            fi
+            sha256sum --check "$file.sha256"
+            assets+=("$file" "$file.sha256")
+          done
+
+          options=(--target "$GITHUB_SHA")
+          if [[ "$GITHUB_REF" == "refs/tags/$TAG" ]]; then
+            test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
+            options=(--verify-tag)
+          elif git show-ref --verify --quiet "refs/tags/$TAG"; then
+            echo "::error::Build tag was taken during the build"
+            exit 1
+          fi
+          if [[ "$PRERELEASE" == true ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "${options[@]}" --title "FerryVNC $TAG" --generate-notes -- "$TAG" "${assets[@]}"

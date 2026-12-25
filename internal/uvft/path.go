@@ -1,0 +1,59 @@
+package uvft
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type Entry struct {
+	Name string
+	Dir  bool
+	Size int64
+}
+
+func CheckName(name string) error {
+	if name == "" || name == "." || name == ".." || !utf8.ValidString(name) ||
+		strings.ContainsAny(name, "/\\*") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return fmt.Errorf("无效远端文件名 %q", name)
+	}
+	return nil
+}
+
+func wirePath(p string) (string, error) {
+	if !path.IsAbs(p) || path.Clean(p) != p {
+		return "", errors.New("请使用绝对路径，不含 . 或 ..")
+	}
+	if p != "/" {
+		for _, part := range strings.Split(p[1:], "/") {
+			if err := CheckName(part); err != nil {
+				return "", err
+			}
+		}
+	}
+	if len(p)+2 >= 260 {
+		return "", errors.New("远端路径须短于 260 字节（含盘符）")
+	}
+	return "C:" + strings.ReplaceAll(p, "/", "\\"), nil
+}
+
+func entry(b []byte) (Entry, error) {
+	if len(b) <= 44 {
+		return Entry{}, errors.New("目录项不完整")
+	}
+	name := string(bytes.TrimRight(b[44:], "\x00"))
+	if name == "." || name == ".." {
+		return Entry{}, nil
+	}
+	if err := CheckName(name); err != nil {
+		return Entry{}, err
+	}
+	le := binary.LittleEndian
+	size := int64(le.Uint32(b[28:]))<<32 | int64(le.Uint32(b[32:]))
+	return Entry{Name: name, Dir: le.Uint32(b)&0x10 != 0, Size: size}, nil
+}
