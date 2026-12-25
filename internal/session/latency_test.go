@@ -81,6 +81,8 @@ func TestDesktopDuringBlockedWrite(t *testing.T) {
 				}
 			} else {
 				s.TakeDamage()
+				// A clipboard Notify needs a reply behind the stalled upload.
+				p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1})
 				p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 47, 22, 33, 0})
 				waitForDamage(t, s, "blocked upload")
 				s.Frame(func(pix []byte, _, _ int) {
