@@ -9,8 +9,6 @@ FerryVNC is a cross-platform VNC client for macOS (Apple silicon), Linux (x64 an
 - **[Text clipboard](docs/GUIDE.md#文本剪贴板)**: Copy text between local and remote desktops in both directions, including Chinese characters when the remote server supports UTF-8.
 - **[Connection management](docs/GUIDE.md#连接管理)**: Save favorite connections without storing passwords. Supports TLS connections with certificate verification through VeNCrypt.
 
-The linked user guide is currently available in Chinese.
-
 ## About the Name
 
 Ferry refers to carrying people or goods between places, while VNC stands for Virtual Network Computing. FerryVNC takes its name from the idea of bridging local and remote desktops, making remote interaction and file transfer simple and seamless across platforms.
