@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 )
 
 type input struct {
@@ -28,8 +30,8 @@ func (s *Session) enqueue(e input) {
 	}
 	// x11vnc may still be measuring the auxiliary connection after a
 	// download finishes. Normal file transfers can delay scans by 500 ms.
-	if e.edge && s.answerProbe != nil && s.probeTimer == nil {
-		s.probeTimer = time.AfterFunc(650*time.Millisecond, s.answerProbe)
+	if e.edge && s.answerProbe != nil && s.probeTimer == nil && (s.downloading || time.Now().Before(s.probeUntil)) {
+		s.probeTimer = time.AfterFunc(550*time.Millisecond, s.answerProbe)
 	}
 	n := len(s.input)
 	if e.move && n > 0 && s.input[n-1].move && s.input[n-1].buttons == e.buttons {
@@ -97,7 +99,14 @@ func (s *Session) SetClipboard(text string) error {
 	if !s.conn.UTF8Clipboard() && strings.IndexFunc(text, func(r rune) bool { return r > 255 }) >= 0 {
 		return errors.New("当前只能发送 Latin-1，未发送剪贴板")
 	}
-	s.enqueue(input{send: func() error { return s.conn.SetClipboard(text) }})
+	s.enqueue(input{send: func() error {
+		err := s.conn.SetClipboard(text)
+		// The peer can change capabilities while the text is queued.
+		if errors.Is(err, rfb.ErrClipboardUnsupported) {
+			return nil
+		}
+		return err
+	}})
 	return nil
 }
 

@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/bits"
 	"strings"
 	"sync"
 	"unicode/utf8"
 )
+
+// ErrClipboardUnsupported means no bytes were sent. The connection is still usable.
+var ErrClipboardUnsupported = errors.New("rfb: clipboard text exceeds negotiated capabilities")
 
 const (
 	maxText     = 16 << 20
@@ -33,26 +37,30 @@ func (c *Conn) UTF8Clipboard() bool {
 	return c.clip.utf8
 }
 
-// Check before queueing: an extended request expands LF to CRLF, adds a
-// NUL and wraps the text in zlib, which can grow for incompressible data.
 func (c *Conn) ClipboardFits(text string) bool {
+	c.clip.Lock()
+	defer c.clip.Unlock()
+	return c.clip.fits(text)
+}
+
+// An extended request expands LF to CRLF, adds a NUL and wraps the text
+// in zlib, which can grow for incompressible data.
+func (clip *clipboard) fits(text string) bool {
 	if len(text) > maxText {
 		return false
 	}
-	c.clip.Lock()
-	extended := c.clip.extended
-	c.clip.Unlock()
-	if !extended || len(text) < maxText/3 {
+	if !clip.extended || len(text) < maxText/3 {
 		return true
 	}
 	return len(text)+strings.Count(text, "\n")-strings.Count(text, "\r\n")+1 <= maxText-(64<<10)
 }
 
 func (c *Conn) SetClipboard(text string) error {
-	if !c.ClipboardFits(text) {
-		return invalid("clipboard too large")
-	}
 	c.clip.Lock()
+	if !c.clip.fits(text) {
+		c.clip.Unlock()
+		return ErrClipboardUnsupported
+	}
 	extended, unicode := c.clip.extended, c.clip.utf8
 	if extended {
 		c.clip.text = text
@@ -68,7 +76,7 @@ func (c *Conn) SetClipboard(text string) error {
 	} else {
 		for _, ch := range text {
 			if ch > 255 {
-				ch = '?'
+				return ErrClipboardUnsupported
 			}
 			buf = append(buf, byte(ch))
 		}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
@@ -20,6 +21,9 @@ type Client struct {
 	life               context.Context
 	send               func(Message) error
 	inbox              chan Message
+	shared             bool
+	stall              <-chan time.Time // reader only
+	stopOnce           sync.Once
 	stopped            chan struct{}
 	timeout            time.Duration
 	allowed            bool
@@ -40,16 +44,44 @@ func NewClient(life context.Context, c *rfb.Conn, beforeBlock func() error) *Cli
 		}
 		return m.send(c, buf)
 	}
-	return &Client{life: life, send: send, inbox: make(chan Message, 16), stopped: make(chan struct{}), timeout: 30 * time.Second,
+	// Buffer only the message descriptors up front. A shared stream needs
+	// room for a disk stall, while an auxiliary reader can wait for disk.
+	depth := 16
+	if beforeBlock != nil {
+		depth = 1024 // 8 MiB of raw blocks, at most 9 MiB on the wire
+	}
+	return &Client{life: life, send: send, shared: beforeBlock != nil, inbox: make(chan Message, depth), stopped: make(chan struct{}), timeout: 30 * time.Second,
 		peerZlib: func() bool { return c != nil && c.ZlibEncodingSeen() }}
 }
 
-func (c *Client) Deliver(m Message) {
+// Deliver reports when the desktop reader has had to retire file transfer.
+// Never discard a block and continue the same transfer.
+func (c *Client) Deliver(m Message) bool {
+	if c.Disabled() {
+		return false
+	}
+	var limit <-chan time.Time
+	if c.shared {
+		// One grace period per backlog, not per packet. A disk that drains
+		// a single block every 90 ms must not stall the reader indefinitely.
+		if len(c.inbox) < cap(c.inbox)/2 {
+			c.stall = nil
+		} else if len(c.inbox) == cap(c.inbox) {
+			if c.stall == nil {
+				c.stall = time.After(100 * time.Millisecond)
+			}
+			limit = c.stall
+		}
+	}
 	select {
 	case c.inbox <- m:
 	case <-c.stopped:
 	case <-c.life.Done():
+	case <-limit:
+		c.stop(errors.New("文件接收积压，已停止传输以保持桌面响应"))
+		return true
 	}
+	return false
 }
 
 func (c *Client) Disabled() bool {
@@ -64,16 +96,26 @@ func (c *Client) Disabled() bool {
 }
 
 func (c *Client) stop(err error) error {
-	if c.failure == nil {
+	c.stopOnce.Do(func() {
 		c.failure = fmt.Errorf("%w（%w）", ErrDisabled, err)
 		close(c.stopped)
-	}
+		// The session may remain open long after a failed download.
+		for {
+			select {
+			case <-c.inbox:
+			default:
+				return
+			}
+		}
+	})
 	return c.failure
 }
 
 func (c *Client) write(ctx context.Context, m Message) error {
-	if c.failure != nil {
+	select {
+	case <-c.stopped:
 		return c.failure
+	default:
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -95,6 +137,8 @@ func (c *Client) next(ctx context.Context) (Message, error) {
 		return Message{}, c.stop(ctx.Err())
 	case <-c.life.Done():
 		return Message{}, c.stop(context.Cause(c.life))
+	case <-c.stopped:
+		return Message{}, c.failure
 	case <-timer.C:
 		return Message{}, c.stop(context.DeadlineExceeded)
 	case m := <-c.inbox:

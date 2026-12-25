@@ -48,6 +48,7 @@ type Session struct {
 	lastRequest          time.Time // guarded by dispatch
 	answerProbe          func()
 	probeTimer           *time.Timer
+	probeUntil           time.Time
 	slot                 chan struct{}
 	pending              []*Task
 	queued, changed      chan struct{}
@@ -175,6 +176,9 @@ func (s *Session) redraw(rects []image.Rectangle) {
 	if len(rects) > 0 && s.probeTimer != nil && s.probeTimer.Stop() {
 		s.probeTimer = nil
 	}
+	if len(rects) > 0 && !s.downloading {
+		s.answerProbe = nil
+	}
 	// Bound the backlog even if no renderer is attached.
 	if len(s.damage)+len(rects) > 256 {
 		var bounds image.Rectangle
@@ -242,8 +246,8 @@ func (s *Session) receive() {
 			s.clipboardRevision++
 			s.mu.Unlock()
 		case uvft.Message:
-			if s.files != nil {
-				s.files.Deliver(e)
+			if s.files != nil && s.files.Deliver(e) {
+				s.notify()
 			}
 		}
 	}
@@ -298,6 +302,12 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 		err = s.downloads.Download(ctx, remote, local, progress)
 		s.mu.Lock()
 		s.downloading = false
+		// A short transfer can finish before x11vnc starts its rate probe.
+		// Allow one last input until pixels resume, never after a long idle.
+		s.probeUntil = time.Now().Add(time.Second)
+		if err != nil {
+			s.answerProbe = nil
+		}
 		s.mu.Unlock()
 	}
 	if s.downloads.Disabled() {

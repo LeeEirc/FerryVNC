@@ -99,8 +99,10 @@ func TestAutomaticClipboard(t *testing.T) {
 	if a.Clipboard != "keep" {
 		t.Fatal("replaced clipboard on enable")
 	}
-	copyLocal("new")
-	p.Want([]byte{6, 0, 0, 0, 0, 0, 0, 3, 'n', 'e', 'w'})
+	for range 2 {
+		copyLocal("new")
+		p.Want([]byte{6, 0, 0, 0, 0, 0, 0, 3, 'n', 'e', 'w'})
+	}
 	copyRemote("new")
 	// x11vnc 3.6 announces UTF-8 with legacy text messages.
 	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 248, 0x17, 0, 0, 1, 0, 16, 0, 0})
@@ -118,10 +120,45 @@ func TestAutomaticClipboard(t *testing.T) {
 	if a.Clipboard != "第二次" {
 		t.Fatal("missed a repeated remote copy")
 	}
+	// The native write must not mask a subsequent user copy of the same text.
+	copyLocal("第二次")
+	p.Want(append([]byte{6, 0, 0, 0, 0, 0, 0, 9}, "第二次"...))
 	a.Press("id:auto-clipboard")
 	copyLocal("local")
 	copyRemote("off")
 	if a.Clipboard != "local" {
 		t.Fatal("clipboard sync did not stop")
+	}
+}
+
+func TestAutomaticClipboardLimit(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use only the mock clipboard")
+	}
+	a, p := mockDesktop(t)
+	a.Press("id:auto-clipboard")
+	a.Advance(time.Second)
+	large := strings.Repeat("a", (32<<10)+1)
+	a.Clipboard = large
+	a.ClipboardChangeCount++
+	a.Advance(time.Second)
+	a.WaitFor("text:本机文本超过 32 KiB，请手动发送", time.Second)
+	desktopFrame(p) // No clipboard bytes before the next frame request.
+	a.Press("id:send-text")
+	p.Want([]byte{6, 0, 0, 0, 0, 0, 128, 1})
+	if string(p.ReadN(len(large))) != large {
+		t.Fatal("manual send truncated text")
+	}
+	remote := strings.Repeat("b", len(large))
+	p.Send(append([]byte{3, 0, 0, 0, 0, 0, 128, 1}, remote...))
+	desktopFrame(p)
+	a.Advance(time.Second)
+	a.WaitFor("text:远端文本超过 32 KiB，请手动接收", time.Second)
+	if a.Clipboard != large {
+		t.Fatal("automatic receive overwrote clipboard")
+	}
+	a.Press("id:receive-text")
+	if a.Clipboard != remote {
+		t.Fatal("manual receive truncated text")
 	}
 }

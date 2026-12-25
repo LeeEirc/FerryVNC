@@ -12,8 +12,7 @@ import (
 )
 
 func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
-	key := v.profile()
-	key.AutoReconnect = false
+	key := v.profile().reviewKey()
 	size := core.NewSignal(cx, image.Point{})
 	area := core.NewSignal(cx, core.Size{})
 	frame := core.NewSignal[*screenFrame](cx, nil)
@@ -135,7 +134,13 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 	p := newPanel(cx, s, input.blur)
 	v.panel = p
 	// Show the previous destination only on a matching file-enabled reconnect.
-	if review, ok := v.reviews[key]; ok && s.FilesAvailable() {
+	review := v.reviews[key]
+	if review.target == "" && review.unfinished > 0 {
+		feedback.Set(review.message())
+		delete(v.reviews, key)
+	} else if review.target != "" && !s.FilesAvailable() {
+		feedback.Set("上次文件操作待核对，请在支持文件传输的连接中查看。")
+	} else if review.target != "" {
 		p.review = review
 		p.onReviewed = func() { delete(v.reviews, key) }
 		cx.Post(func() {

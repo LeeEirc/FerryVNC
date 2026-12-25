@@ -73,6 +73,7 @@ type controls struct {
 	geometry func() geometry
 	held     map[uint32]bool
 	buttons  byte
+	wheelY   core.Points
 	x, y     int
 	focused  bool
 }
@@ -86,6 +87,7 @@ func (c *controls) release() {
 		c.buttons = 0
 		c.pointer(c.x, c.y, 0)
 	}
+	c.wheelY = 0
 	c.focused = false
 }
 
@@ -153,13 +155,37 @@ func (c *controls) move(e core.MouseEvent) {
 
 func (c *controls) wheel(e core.WheelEvent) {
 	x, y, inside := c.geometry().locate(e.Position)
-	if !c.focused || !inside || e.Delta.Y == 0 {
+	if !c.focused || !inside || e.Phase == core.GestureCancelled {
+		c.wheelY = 0
 		return
 	}
+	dy := e.Delta.Y
+	if !e.Touchpad || e.Phase == core.GestureBegan || dy*c.wheelY < 0 {
+		c.wheelY = 0
+	}
+	steps := 1
+	if e.Touchpad {
+		// Convert continuous motion to wheel clicks, bounding a momentum burst.
+		const line = 40
+		c.wheelY += dy
+		n := int(c.wheelY / line)
+		c.wheelY -= core.Points(n) * line
+		steps = min(4, max(n, -n))
+		if e.Phase == core.GestureEnded {
+			c.wheelY = 0
+		}
+	}
+	if dy == 0 || steps == 0 {
+		return
+	}
+	// Positive NSGo deltas move content down (RFB button 4, scroll up).
 	mask := byte(8)
-	if e.Delta.Y > 0 {
+	if dy < 0 {
 		mask = 16
 	}
-	c.pointer(x, y, c.buttons|mask)
-	c.pointer(x, y, c.buttons)
+	c.x, c.y = x, y
+	for range steps {
+		c.pointer(x, y, c.buttons|mask)
+		c.pointer(x, y, c.buttons)
+	}
 }

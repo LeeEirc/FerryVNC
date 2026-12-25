@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -122,5 +123,64 @@ func TestRejectDotAndCommands(t *testing.T) {
 	}
 	if c.Mkdir(t.Context(), "/a", "../b") == nil {
 		t.Fatal("traversal")
+	}
+}
+
+func TestUploadBatchLimit(t *testing.T) {
+	if size := uploadBatchSize(99999); size != 3125 {
+		t.Fatalf("unexpected batch size for a large directory: %d", size)
+	}
+	// The source grew after the scan. Each open must update the aggregate.
+	local := filepath.Join(t.TempDir(), "src")
+	if err := os.WriteFile(local, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files := make([]UploadFile, 513)
+	for i := range files {
+		f, err := PrepareUpload(local, "/file"+strconv.Itoa(i), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[i] = f
+	}
+	var c *Client
+	var lists, offers, commits int
+	c = mockClient(t, func(m Message) error {
+		switch m.Kind {
+		case DirectoryRequest:
+			lists++
+			c.Deliver(Message{Kind: DirectoryEntry, Data: m.Data})
+			for i := range offers {
+				name := files[i].pending.Temporary
+				if i < commits {
+					name = files[i].pending.Remote
+				}
+				data := make([]byte, 44)
+				data[32] = 3
+				c.Deliver(Message{Kind: DirectoryEntry, Data: append(data, name[1:]...)})
+			}
+			c.Deliver(Message{Kind: DirectoryEntry})
+		case Offer:
+			offers++
+			if offers-commits > 512 {
+				t.Fatal("too many temporary files")
+			}
+			c.Deliver(Message{Kind: Accept})
+		case Command:
+			commits++
+			c.Deliver(Message{Kind: CommandReturn, Param: 8, Data: m.Data})
+		}
+		return nil
+	})
+	c.inbox = make(chan Message, len(files)+2)
+	var done, total int64
+	err := c.UploadBatch(t.Context(), files, UploadHooks{Progress: func(n, size int64) {
+		if n < done || n > size {
+			t.Fatal(n, size)
+		}
+		done, total = n, size
+	}})
+	if err != nil || commits != len(files) || lists != 3 || done != total || done != int64(len(files))*3 {
+		t.Fatal(err, commits, lists, done, total)
 	}
 }

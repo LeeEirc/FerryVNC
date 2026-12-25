@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
@@ -46,13 +48,7 @@ func TestX11VNCRoundTrip(t *testing.T) {
 	if os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1" && s.DownloadFallback() {
 		t.Fatal("requested independent download channel unavailable")
 	}
-	select {
-	case <-s.Frames():
-	case <-s.Done():
-		t.Fatal(s.Err())
-	case <-time.After(10 * time.Second):
-		t.Fatal("no frame")
-	}
+	waitForDamage(t, s, "connect")
 	w, h := s.conn.Size()
 	t.Logf("RFB 3.%d frame %dx%d", s.conn.AdvertisedMinor(), w, h)
 	entries, err := s.List(ctx, dir)
@@ -229,21 +225,51 @@ func checkFolderRoundTrip(t *testing.T, s *Session, dir string) {
 
 func checkDesktop(t *testing.T, s *Session, after string) {
 	t.Helper()
-	select {
-	case <-s.Frames():
-	default:
-	}
+	s.TakeDamage()
 	if err := s.Refresh(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-s.Frames():
-		t.Log("frame after", after)
-	case <-s.Done():
-		t.Fatal(s.Err())
-	case <-time.After(10 * time.Second):
-		t.Fatal("no frame after", after)
+	waitForDamage(t, s, after)
+	t.Log("frame after", after)
+}
+
+// The session test is the sole consumer of damage. A notification alone
+// may be a cursor change or an already consumed, coalesced update.
+func waitForDamage(t *testing.T, s *Session, after string) {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case <-s.Frames():
+			if len(s.TakeDamage()) > 0 {
+				return
+			}
+		case <-s.Done():
+			t.Fatal(s.Err())
+		case <-timeout:
+			t.Fatal("no frame after", after)
+		}
 	}
+}
+
+func TestCursorAloneDoesNotPassDesktopCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Session{ctx: t.Context(), frames: make(chan struct{}, 1)}
+		s.redraw(nil)
+		ready := make(chan struct{})
+		go func() {
+			waitForDamage(t, s, "cursor")
+			close(ready)
+		}()
+		synctest.Wait()
+		select {
+		case <-ready:
+			t.Fatal("accepted a cursor as a desktop update")
+		default:
+		}
+		s.redraw([]image.Rectangle{image.Rect(0, 0, 1, 1)})
+		<-ready
+	})
 }
 
 func hashFile(t *testing.T, name string) [32]byte {
@@ -274,10 +300,7 @@ func probe(t *testing.T, s *Session, direction string) uvft.Progress {
 			return
 		}
 		if sent.IsZero() {
-			select {
-			case <-s.Frames():
-			default:
-			}
+			s.TakeDamage()
 			if echo {
 				before = snapshot()
 			}
@@ -298,7 +321,7 @@ func probe(t *testing.T, s *Session, direction string) uvft.Progress {
 		}
 		select {
 		case <-s.Frames():
-			if !echo || snapshot() != before {
+			if len(s.TakeDamage()) > 0 && (!echo || snapshot() != before) {
 				t.Logf("%s frame after input in %s at %d/%d", direction, time.Since(sent), done, total)
 				received = true
 			}

@@ -36,6 +36,8 @@ type Status struct {
 	Done          int64
 	Err           error
 	Temporary     string
+	Pending       []uvft.PendingUpload // read-only snapshot of unconfirmed uploads
+	Interrupted   bool
 	Ignored       int // hidden files, links and special files excluded from an upload tree
 	CanCancel     bool
 	FolderCreated bool // preserve partial trees, never retry into them
@@ -50,7 +52,15 @@ type Task struct {
 	session *Session
 }
 
-func (t *Task) Status() Status { t.mu.Lock(); defer t.mu.Unlock(); return t.status }
+func (t *Task) Status() Status {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.status
+	// Published entries are immutable. Limit capacity so appending to a
+	// snapshot never overwrites a later Offer on the worker.
+	st.Pending = slices.Clip(st.Pending)
+	return st
+}
 
 // Cancel reports whether the task was still queued and can be removed
 // from the UI. A running transfer keeps its status until cleanup finishes.
@@ -96,6 +106,7 @@ func (s *Session) Enqueue(file File) *Task {
 	s.mu.Lock()
 	if !s.FilesAvailable() {
 		t.status.State = Paused
+		t.status.Interrupted = s.ctx.Err() != nil
 		t.status.CanCancel = false
 		t.status.Err = uvft.ErrDisabled
 		cancel()
@@ -146,6 +157,7 @@ func (t *Task) run() {
 	}
 	if !s.FilesAvailable() {
 		t.status.State = Paused
+		t.status.Interrupted = s.ctx.Err() != nil
 		t.status.Err = uvft.ErrDisabled
 		t.status.CanCancel = false
 		t.mu.Unlock()
@@ -176,6 +188,7 @@ func (t *Task) run() {
 	defer t.mu.Unlock()
 	t.status.CanCancel = false
 	t.status.Err = err
+	t.status.Interrupted = err != nil && s.ctx.Err() != nil
 	switch {
 	case err == nil:
 		t.status.State = Completed
@@ -198,32 +211,55 @@ func (t *Task) copyFile(file File, progress uvft.Progress) error {
 	if !file.Upload {
 		return s.Download(t.ctx, file.Remote, file.Local, progress)
 	}
-	err := s.Upload(t.ctx, file.Local, file.Remote, uvft.UploadHooks{
+	return s.Upload(t.ctx, file.Local, file.Remote, t.uploadHooks(progress))
+}
+
+func (t *Task) uploadHooks(progress uvft.Progress) uvft.UploadHooks {
+	s := t.session
+	root := t.Status().Remote
+	return uvft.UploadHooks{
 		Progress: progress,
+		Offered: func(file uvft.PendingUpload) {
+			t.mu.Lock()
+			t.status.Pending = append(t.status.Pending, file)
+			t.status.Remote, t.status.Temporary = file.Remote, file.Temporary
+			t.mu.Unlock()
+		},
 		Confirm: func() {
 			t.mu.Lock()
 			t.status.State = Confirming
+			file := t.status.Pending[0]
+			t.status.Remote, t.status.Temporary = file.Remote, file.Temporary
 			t.mu.Unlock()
 			s.notify()
 		},
-		Commit: func(tempPath string) bool {
+		Commit: func(string) bool {
 			t.mu.Lock()
 			defer t.mu.Unlock()
-			t.status.Temporary = tempPath
-			t.status.CanCancel = false
-			s.notify()
+			// A cancellation during an earlier rename stops the next one.
+			// The in-flight command always waits for its own reply.
+			if len(t.status.Pending) == 1 {
+				t.status.CanCancel = false
+				s.notify()
+			}
 			return t.ctx.Err() == nil
 		},
-	})
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if errors.Is(err, uvft.ErrUnconfirmed) {
-		// A directory task must retain the exact child pending review.
-		t.status.Remote = file.Remote
-	} else if err == nil && t.status.Dir {
-		t.status.State = Running
-		t.status.CanCancel = true
-		t.status.Temporary = ""
+		Committed: func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			t.status.Pending = t.status.Pending[1:]
+			if len(t.status.Pending) > 0 {
+				file := t.status.Pending[0]
+				t.status.Remote, t.status.Temporary = file.Remote, file.Temporary
+				return
+			}
+			t.status.Pending = nil
+			t.status.Remote, t.status.Temporary = root, ""
+			if t.status.Dir {
+				t.status.State = Running
+				t.status.CanCancel = t.ctx.Err() == nil
+				s.notify()
+			}
+		},
 	}
-	return err
 }

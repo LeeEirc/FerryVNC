@@ -38,7 +38,13 @@ func (t *Task) copyFolder(root File, progress uvft.Progress) error {
 		return err
 	}
 
-	items := []File{root}
+	type item struct {
+		File
+		uploads []uvft.UploadFile
+	}
+	root.Size = 0 // For directories, Size tracks the sum of direct uploads.
+	items := []item{{File: root}}
+	count := 1
 	var total int64
 	var skipped int
 	for i := 0; i < len(items); i++ {
@@ -60,7 +66,8 @@ func (t *Task) copyFolder(root File, progress uvft.Progress) error {
 		}
 		// A server can expose a link as a directory. Bound both total
 		// work and depth (CheckPath enforces the wire path length).
-		if len(items)+len(children) > 100000 {
+		count += len(children)
+		if count > 100000 {
 			return errors.New("文件夹项目超过 100000 项，请分批传输")
 		}
 		for _, e := range children {
@@ -71,17 +78,26 @@ func (t *Task) copyFolder(root File, progress uvft.Progress) error {
 				return fmt.Errorf("本机不支持文件名 %q", e.Name)
 			}
 			f := File{Upload: root.Upload, Dir: e.Dir, Local: filepath.Join(dir.Local, e.Name), Remote: path.Join(dir.Remote, e.Name)}
-			if err := uvft.CheckPath(f.Remote); err != nil {
-				return fmt.Errorf("%s：%w", f.Remote, err)
-			}
 			if !f.Dir {
 				if e.Size < 0 || e.Size > uvft.MaxSize {
 					return fmt.Errorf("%s 文件长度超出支持范围", f.Remote)
 				}
 				f.Size = e.Size
 				total += f.Size
+				if f.Upload {
+					file, err := uvft.PrepareUpload(f.Local, f.Remote, f.Size)
+					if err != nil {
+						return fmt.Errorf("%s：%w", f.Remote, err)
+					}
+					items[i].uploads = append(items[i].uploads, file)
+					items[i].Size += f.Size
+					continue
+				}
 			}
-			items = append(items, f)
+			if err := uvft.CheckPath(f.Remote); err != nil {
+				return fmt.Errorf("%s：%w", f.Remote, err)
+			}
+			items = append(items, item{File: f})
 		}
 	}
 	t.mu.Lock()
@@ -99,26 +115,41 @@ func (t *Task) copyFolder(root File, progress uvft.Progress) error {
 			err = s.Mkdir(t.ctx, path.Dir(f.Remote), path.Base(f.Remote))
 		case f.Dir:
 			err = os.Mkdir(f.Local, 0700)
-		default:
+		}
+		if i == 0 && err == nil {
+			t.mu.Lock()
+			t.status.FolderCreated = true
+			t.mu.Unlock()
+		}
+		if err == nil && (!f.Dir || len(f.uploads) > 0) {
 			// Source lengths can change between the listing and the open.
 			total -= f.Size
-			err = t.copyFile(f, func(n, size int64) {
+			report := func(n, size int64) {
 				progress(done+n, total+size)
 				f.Size = size
-			})
+			}
+			if f.Upload {
+				err = t.uploadBatch(f.uploads, report)
+			} else {
+				err = t.copyFile(f.File, report)
+			}
 			done += f.Size
 			total += f.Size
 		}
 		if err != nil {
 			return fmt.Errorf("文件夹传输中止，已写入的项目保留。%s：%w", f.Remote, err)
 		}
-		if i == 0 {
-			t.mu.Lock()
-			t.status.FolderCreated = true
-			t.mu.Unlock()
-		}
 	}
 	return nil
+}
+
+func (t *Task) uploadBatch(files []uvft.UploadFile, progress uvft.Progress) error {
+	s := t.session
+	if err := s.acquire(t.ctx); err != nil {
+		return err
+	}
+	defer s.release()
+	return s.files.UploadBatch(t.ctx, files, t.uploadHooks(progress))
 }
 
 func localChildren(ctx context.Context, dir string) ([]uvft.Entry, int, error) {

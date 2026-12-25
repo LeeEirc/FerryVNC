@@ -188,3 +188,136 @@ func TestFolderConflictAfterCreation(t *testing.T) {
 	}
 	p.frame(s)
 }
+
+func TestFolderUploadBatch(t *testing.T) {
+	for _, scenario := range []string{"ok", "conflict", "interrupted", "cancel", "lost reply"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, p := connect(t, true, 6)
+			browse(t, s, p)
+			src := t.TempDir()
+			names := []string{"a", "c", "中文"}
+			for _, name := range names {
+				if err := os.WriteFile(filepath.Join(src, name), []byte("abc"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(filepath.Join(src, "b"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			job := s.Enqueue(File{Dir: true, Upload: true, Local: src, Remote: "/tree"})
+			p.listDir("C:\\")
+			if dir := p.Request(10); dir != "C:\\tree" {
+				t.Fatal(dir)
+			}
+			p.FT(11, 4, 0, "C:\\tree")
+
+			// All siblings share one initial listing and one confirmation.
+			p.listDir("C:\\tree")
+			var parts []string
+			for i, name := range names {
+				part := strings.TrimSuffix(strings.TrimPrefix(p.Request(8), "C:\\tree\\"), ",")
+				p.ReadN(4)
+				parts = append(parts, part)
+				st := job.Status()
+				if st.Remote != "/tree/"+name || st.Temporary != "/tree/"+part || len(st.Pending) != i+1 {
+					t.Fatal(st)
+				}
+				if i == 1 {
+					p.frame(s)
+					if scenario == "interrupted" {
+						p.Close()
+						s.Close()
+						st = job.Status()
+						if !st.Interrupted || len(st.Pending) != 2 || st.Pending[0].Remote != "/tree/a" || st.Temporary != "/tree/"+part {
+							t.Fatal(st)
+						}
+						return
+					}
+				}
+				p.FT(9, 0, 0, "")
+				if data := p.Request(5); data != "abc" {
+					t.Fatal(data)
+				}
+				p.Request(6)
+			}
+			if scenario == "conflict" {
+				p.listDir("C:\\tree", append(parts, "中文")...)
+				st := folderStatus(t, job, Failed)
+				if len(st.Pending) != len(names) || !strings.Contains(st.Err.Error(), "/tree/中文") {
+					t.Fatal(st)
+				}
+				p.frame(s)
+				return
+			}
+			p.listDir("C:\\tree", parts...)
+			for i, name := range names {
+				cmd := p.Request(10)
+				if cmd != "C:\\tree\\"+parts[i]+"*C:\\tree\\"+name {
+					t.Fatal(cmd)
+				}
+				st := job.Status()
+				if st.CanCancel != (i < len(names)-1) || st.State != Confirming || st.Remote != "/tree/"+name {
+					t.Fatal(st)
+				}
+				if scenario == "lost reply" && i == 1 {
+					p.Close()
+					st = folderStatus(t, job, Unknown)
+					if st.Remote != "/tree/c" || len(st.Pending) != 2 || st.Temporary != st.Pending[0].Temporary {
+						t.Fatal(st)
+					}
+					return
+				}
+				if scenario == "cancel" {
+					job.Cancel()
+					p.FT(11, 8, 0, cmd)
+					st = folderStatus(t, job, Canceled)
+					if !s.FilesAvailable() || len(st.Pending) != 2 || st.Remote != "/tree/c" || st.Interrupted {
+						t.Fatal(st)
+					}
+					p.frame(s)
+					return
+				}
+				if i == len(names)-1 {
+					select {
+					case <-s.Changes():
+					default:
+					}
+				}
+				p.FT(11, 8, 0, cmd)
+			}
+			if dir := p.Request(10); dir != "C:\\tree\\b" {
+				t.Fatal(dir)
+			}
+			select {
+			case <-s.Changes():
+			case <-time.After(time.Second):
+				t.Fatal("no notification restoring cancellation")
+			}
+			if st := job.Status(); !st.CanCancel || st.State != Running || len(st.Pending) != 0 || st.Remote != "/tree" {
+				t.Fatal(st)
+			}
+			p.FT(11, 4, 0, "C:\\tree\\b")
+			st := folderStatus(t, job, Completed)
+			if st.Size != 9 || st.Done != 9 || st.Temporary != "" {
+				t.Fatal(st)
+			}
+			p.frame(s)
+		})
+	}
+}
+
+func TestFolderPreflightTemporaryPath(t *testing.T) {
+	s, p := connect(t, true, 6)
+	browse(t, s, p)
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "a"), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	job := s.Enqueue(File{Dir: true, Upload: true, Local: src, Remote: "/" + strings.Repeat("x", 230)})
+	p.listDir("C:\\")
+	st := folderStatus(t, job, Failed)
+	if st.FolderCreated || !strings.Contains(st.Err.Error(), "临时文件路径") {
+		t.Fatal(st)
+	}
+	p.frame(s)
+}

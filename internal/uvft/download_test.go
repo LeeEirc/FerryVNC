@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -17,6 +18,44 @@ func mockClient(t *testing.T, send func(Message) error) *Client {
 	c.send = send
 	c.timeout = 100 * time.Millisecond
 	return c
+}
+
+func TestBacklogBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := NewClient(t.Context(), nil, func() error { return nil })
+		packet := Message{Kind: Block, Data: []byte("x")}
+		fill := func() {
+			for range cap(c.inbox) {
+				if c.Deliver(packet) {
+					t.Fatal("premature overflow")
+				}
+			}
+		}
+		fill()
+		// A short burst recovers. The next burst gets a fresh budget.
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			<-c.inbox
+		}()
+		if c.Deliver(packet) {
+			t.Fatal("short stall disabled transfer")
+		}
+		for range cap(c.inbox) {
+			<-c.inbox
+		}
+		fill()
+		start := time.Now()
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			<-c.inbox
+		}()
+		if c.Deliver(packet) || !c.Deliver(packet) || time.Since(start) != 100*time.Millisecond {
+			t.Fatal("full queue must share one grace period")
+		}
+		if !c.Disabled() || len(c.inbox) != 0 {
+			t.Fatal("failed transfer retained the backlog")
+		}
+	})
 }
 
 func TestDownload(t *testing.T) {

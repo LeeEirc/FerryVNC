@@ -13,6 +13,11 @@ import (
 
 const maxReconnects = 3
 
+func (p profile) reviewKey() profile {
+	p.AutoReconnect = false
+	return p
+}
+
 // Restrict retries to transport failures. In particular, a SOCKS login
 // rejection can also be a net.OpError, but its operation is not a TCP dial.
 func networkFailure(err error) bool {
@@ -27,8 +32,12 @@ func (v *viewer) startSession(p profile, address string, opt session.Options, re
 	v.cancel = cancel
 	v.busy.Set(true)
 	v.msg.Set("")
+	reminder := v.reviews[p.reviewKey()].message()
+	if reminder != "" {
+		reminder = "\n" + reminder
+	}
 	if retry > 0 {
-		v.msg.Set(fmt.Sprintf("连接中断，正在自动重连（%d/%d）", retry, maxReconnects))
+		v.msg.Set(fmt.Sprintf("连接中断，正在自动重连（%d/%d）", retry, maxReconnects) + reminder)
 	}
 	go func() {
 		if retry > 0 {
@@ -54,7 +63,7 @@ func (v *viewer) startSession(p profile, address string, opt session.Options, re
 					return
 				}
 				v.busy.Set(false)
-				v.msg.Set("连接失败，" + err.Error())
+				v.msg.Set("连接失败，" + err.Error() + reminder)
 				return
 			}
 			v.busy.Set(false)
@@ -102,22 +111,34 @@ func (v *viewer) finishFiles(p profile) {
 	if panel == nil {
 		return
 	}
-	p.AutoReconnect = false
+	p = p.reviewKey()
+	review := v.reviews[p]
 	if target, note := panel.s.EditReview(); target != "" {
-		v.reviews[p] = fileReview{target: target, note: note}
-		v.msg.Set(note)
-		return
+		review = fileReview{target: target, note: note}
 	}
 	for _, task := range panel.tasks {
 		st := task.Status()
-		if st.State == session.Unknown {
-			note := "上次上传结果待确认，请核对后再操作。\n目标 " + st.Remote + "\n临时文件 " + st.Temporary
-			v.reviews[p] = fileReview{target: st.Remote, note: note}
-			v.msg.Set(st.Err.Error())
-			return
+		// A failed write can precede cancellation by the receive loop.
+		writeFailed := len(st.Pending) > 0 && networkFailure(st.Err)
+		if !st.Interrupted && !writeFailed && st.State != session.Unknown && st.State != session.Paused {
+			continue
 		}
-		if st.Upload && st.Err != nil && st.State != session.Skipped && st.State != session.Paused {
-			v.msg.Set(fileError(st.Err))
+		review.unfinished++
+		for _, part := range st.Pending {
+			if part.Temporary != st.Temporary {
+				review.others = append(review.others, part)
+				continue
+			}
+			review.target = part.Remote
+			review.note = uploadNote(part, st.State == session.Unknown)
 		}
+	}
+	if review.unfinished != 0 || review.target != "" {
+		v.reviews[p] = review
+		msg := review.message()
+		if cause := v.msg.Get(); cause != "" {
+			msg = cause + "\n" + msg
+		}
+		v.msg.Set(msg)
 	}
 }
