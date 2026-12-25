@@ -74,6 +74,9 @@ func (v *viewer) clipboardButtons(cx *core.Scope, s *session.Session, blur func(
 		}
 		return button("receive-text", "接收文本", lucide.ClipboardCopy(), func() {
 			blur()
+			if v.disconnecting || s.Err() != nil {
+				return
+			}
 			value, revision := s.ClipboardSnapshot()
 			switch {
 			case value != "":
@@ -121,7 +124,7 @@ func (v *viewer) clipboardButtons(cx *core.Scope, s *session.Session, blur func(
 		if enabled.Get() {
 			// A manual copy already transferred this change. Reset both baselines.
 			manualCopies.Get()
-			syncClipboard(cx, s, feedback)
+			v.syncClipboard(cx, s, feedback)
 		}
 	})
 	return send, receive, b
@@ -172,8 +175,12 @@ func (v *viewer) waitForClipboard(cx *core.Scope, s *session.Session, deadline t
 
 // Establish both baselines on opt-in. Poll serially so a slow native clipboard
 // never queues up reads. Local changes win if both sides copy at once.
-func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[string]) {
+func (v *viewer) syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[string]) {
 	ctx := cx.Context()
+	// The session can still be draining input after the disconnect click.
+	active := func() bool {
+		return ctx.Err() == nil && s.Err() == nil && !v.disconnecting
+	}
 	var local string
 	var sequence int64
 	var remoteRevision uint64
@@ -184,7 +191,7 @@ func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[str
 		cx.AfterFunc(500*time.Millisecond, poll)
 	}
 	update := func(value string, n int64) {
-		if ctx.Err() != nil || s.Err() != nil {
+		if !active() {
 			return
 		}
 		remote, revision := s.ClipboardSnapshot()
@@ -217,7 +224,7 @@ func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[str
 	}
 	poll = func() {
 		cx.ClipboardChangeCount(func(n int64) {
-			if ctx.Err() != nil || s.Err() != nil {
+			if !active() {
 				return
 			}
 			if ready && n >= 0 && n == sequence {
