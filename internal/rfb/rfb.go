@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -84,10 +85,11 @@ type ClipboardEvent struct {
 
 // Conn is a connection to a VNC server.
 type Conn struct {
-	serverMinor int
-	extension   func(byte, io.Reader) (Event, error)
-	nc          net.Conn
-	r           *bufio.Reader
+	serverMinor      int
+	zlibEncodingSeen atomic.Bool
+	extension        func(byte, io.Reader) (Event, error)
+	nc               net.Conn
+	r                *bufio.Reader
 
 	write sync.Mutex
 
@@ -176,6 +178,11 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 
 	return c, nil
 }
+
+// ZlibEncodingSeen reports whether this peer has sent a valid Tight or ZRLE
+// rectangle. LibVNCServer enables both encodings and UVFT block compression
+// with the same zlib build option. An unconfirmed peer must receive raw files.
+func (c *Conn) ZlibEncodingSeen() bool { return c.zlibEncodingSeen.Load() }
 
 // Secure reports whether the connection is encrypted with TLS.
 func (c *Conn) Secure() bool { return c.secure }
