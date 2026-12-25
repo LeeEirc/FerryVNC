@@ -8,9 +8,9 @@ import (
 )
 
 type input struct {
-	send    func() error
-	move    bool
-	buttons byte
+	send       func() error
+	move, edge bool
+	buttons    byte
 }
 
 // The UI never waits on a network write. Coalesce only adjacent moves with
@@ -24,7 +24,12 @@ func (s *Session) enqueue(e input) {
 	if e.move && e.buttons != s.buttons {
 		// The first position with a new mask is a button edge, not a move.
 		s.buttons = e.buttons
-		e.move = false
+		e.move, e.edge = false, true
+	}
+	// x11vnc may still be measuring the auxiliary connection after a
+	// download finishes. Normal file transfers can delay scans by 500 ms.
+	if e.edge && s.answerProbe != nil && s.probeTimer == nil {
+		s.probeTimer = time.AfterFunc(650*time.Millisecond, s.answerProbe)
 	}
 	n := len(s.input)
 	if e.move && n > 0 && s.input[n-1].move && s.input[n-1].buttons == e.buttons {
@@ -59,6 +64,7 @@ func (s *Session) flushInput() error {
 	s.mu.Lock()
 	batch := s.input
 	s.input = nil
+	request := len(batch) != 0 && s.downloading && time.Since(s.lastRequest) >= 100*time.Millisecond
 	s.mu.Unlock()
 	for _, e := range batch {
 		if err := e.send(); err != nil {
@@ -68,7 +74,7 @@ func (s *Session) flushInput() error {
 	}
 	// During a separate download the last frame may still be in flight.
 	// Ask for changes after input without waiting for that round trip.
-	if len(batch) != 0 && s.downloading.Load() && time.Since(s.lastRequest) >= 100*time.Millisecond {
+	if request {
 		if err := s.conn.RequestChanges(); err != nil {
 			s.cancel(err)
 			return err
@@ -79,13 +85,13 @@ func (s *Session) flushInput() error {
 }
 
 func (s *Session) Key(sym uint32, down bool) {
-	s.enqueue(input{send: func() error { return s.conn.Key(sym, down) }})
+	s.enqueue(input{edge: true, send: func() error { return s.conn.Key(sym, down) }})
 }
 func (s *Session) Pointer(x, y int, buttons byte) {
 	s.enqueue(input{move: true, buttons: buttons, send: func() error { return s.conn.Pointer(x, y, buttons) }})
 }
 func (s *Session) SetClipboard(text string) error {
-	if len(text) > 16<<20 {
+	if !s.conn.ClipboardFits(text) {
 		return errors.New("剪贴板内容过长")
 	}
 	if !s.conn.UTF8Clipboard() && strings.IndexFunc(text, func(r rune) bool { return r > 255 }) >= 0 {

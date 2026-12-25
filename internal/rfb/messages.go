@@ -24,7 +24,7 @@ func (c *Conn) Receive() (Event, error) {
 		}
 		switch kind {
 		case 0:
-			if c.filesOnly {
+			if c.filesOnly && c.probeUpdates.Load() == 0 {
 				return nil, invalid("unexpected frame on file channel")
 			}
 			if err := c.update(); err != nil {
@@ -110,6 +110,7 @@ func (c *Conn) update() error {
 		return err
 	}
 	var damage []image.Rectangle
+	resized := false
 	for left := u16(header[1:]); left > 0; left-- {
 		if _, err := io.ReadFull(c.r, header[:]); err != nil {
 			return err
@@ -117,6 +118,12 @@ func (c *Conn) update() error {
 		x, y := u16(header[:]), u16(header[2:])
 		w, h := u16(header[4:]), u16(header[6:])
 		code := int32(binary.BigEndian.Uint32(header[8:]))
+		if c.filesOnly {
+			if err := c.skipProbeRect(code, w, h); err != nil {
+				return err
+			}
+			continue
+		}
 		if code == -224 {
 			break
 		} // LastRect
@@ -142,6 +149,7 @@ func (c *Conn) update() error {
 					return err
 				}
 				damage = nil
+				resized = true
 				c.events = append(c.events, ResizeEvent{Width: w, Height: h})
 			}
 		default:
@@ -165,8 +173,15 @@ func (c *Conn) update() error {
 			damage = append(damage, image.Rect(x, y, x+w, y+h))
 		}
 	}
+	if c.filesOnly && c.probeUpdates.Add(-1) == 0 {
+		return nil
+	}
 	if len(damage) > 0 {
 		c.events = append(c.events, UpdateEvent{Rects: damage})
+	}
+	// A new framebuffer has no valid base for incremental updates.
+	if resized {
+		return c.Refresh()
 	}
 	return c.RequestChanges()
 }

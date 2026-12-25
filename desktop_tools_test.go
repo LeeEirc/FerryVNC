@@ -1,0 +1,127 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func desktopFrame(p testpeer.Peer) {
+	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0})
+	p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+}
+
+func TestDesktopShortcutsAndRefresh(t *testing.T) {
+	a, p := mockDesktop(t)
+	a.Resize(850, 560)
+	a.Press("id:refresh-screen")
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	a.Press("id:shortcuts")
+	a.Press("text:Ctrl+Alt+Delete")
+	p.Want([]byte{
+		4, 1, 0, 0, 0, 0, 0xff, 0xe3,
+		4, 1, 0, 0, 0, 0, 0xff, 0xe9,
+		4, 1, 0, 0, 0, 0, 0xff, 0xff,
+		4, 0, 0, 0, 0, 0, 0xff, 0xff,
+		4, 0, 0, 0, 0, 0, 0xff, 0xe9,
+		4, 0, 0, 0, 0, 0, 0xff, 0xe3,
+	})
+}
+
+func TestDesktopCursorOnlyUpdate(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("inspect the simulated cursor")
+	}
+	a, p := mockDesktop(t)
+	desktopFrame(p)
+	a.WaitUntil(time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	a.Hover("id:canvas")
+	p.Send([]byte{0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 0, 1, 255, 255, 255, 17, 1, 2, 3, 0, 4, 5, 6, 0, 0x40})
+	p.ReadN(10)
+	a.WaitUntil(time.Second, func() bool { return a.ActiveCursor().Custom != nil })
+	c := a.ActiveCursor()
+	if c.Hotspot != (core.Point{X: 1}) || !bytes.Equal(c.Source.Pixels.Pix, []byte{0, 0, 0, 0, 6, 5, 4, 255}) {
+		t.Fatal("wrong cursor mask, color or hotspot")
+	}
+	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 17})
+	p.ReadN(10)
+	a.WaitUntil(time.Second, func() bool { return a.ActiveCursor().Custom == nil })
+}
+
+func TestReadOnlyDesktop(t *testing.T) {
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:view-only")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:files", 3*time.Second)
+	if !a.Find("id:files").Props.Disabled || !a.Find("id:send-text").Props.Disabled || a.Exists("id:auto-clipboard") || a.Exists("id:shortcuts") {
+		t.Fatal("unexpected write controls on read-only desktop")
+	}
+	desktopFrame(p)
+	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	a.MouseDown("id:canvas", core.MouseButtonLeft)
+	a.MouseUp("id:canvas", core.MouseButtonLeft)
+	a.KeyDown("a")
+	a.KeyUp("a")
+	a.Press("id:disconnect")
+	if _, err := p.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("read-only session sent input or remained open: %v", err)
+	}
+}
+
+func TestAutomaticClipboard(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use only the mock clipboard")
+	}
+	a, p := mockDesktop(t)
+	copyLocal := func(value string) {
+		a.Clipboard = value
+		a.ClipboardChangeCount++
+		a.Advance(time.Second)
+	}
+	copyRemote := func(value string) {
+		p.Send(append([]byte{3, 0, 0, 0, 0, 0, 0, byte(len(value))}, value...))
+		desktopFrame(p)
+		a.Advance(time.Second)
+	}
+	copyLocal("keep")
+	copyRemote("old")
+	a.Press("id:auto-clipboard")
+	a.Advance(time.Second)
+	if a.Clipboard != "keep" {
+		t.Fatal("replaced clipboard on enable")
+	}
+	copyLocal("new")
+	p.Want([]byte{6, 0, 0, 0, 0, 0, 0, 3, 'n', 'e', 'w'})
+	copyRemote("new")
+	// x11vnc 3.6 announces UTF-8 with legacy text messages.
+	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 248, 0x17, 0, 0, 1, 0, 16, 0, 0})
+	p.Want([]byte{6, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0})
+	copyRemote("第二次")
+	if a.Clipboard != "第二次" {
+		t.Fatal("did not receive remote clipboard")
+	}
+	// Do not echo the peer's change. It can copy the same text again
+	// without ever sending the intermediate local copy back to us.
+	a.Advance(time.Second)
+	copyLocal("本地")
+	p.Want(append([]byte{6, 0, 0, 0, 0, 0, 0, 6}, "本地"...))
+	copyRemote("第二次")
+	if a.Clipboard != "第二次" {
+		t.Fatal("missed a repeated remote copy")
+	}
+	a.Press("id:auto-clipboard")
+	copyLocal("local")
+	copyRemote("off")
+	if a.Clipboard != "local" {
+		t.Fatal("clipboard sync did not stop")
+	}
+}

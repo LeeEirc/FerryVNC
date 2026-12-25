@@ -11,7 +11,7 @@ import (
 )
 
 type File struct {
-	Upload        bool
+	Upload, Dir   bool
 	Local, Remote string
 	Size          int64
 }
@@ -32,11 +32,13 @@ const (
 
 type Status struct {
 	File
-	State     State
-	Done      int64
-	Err       error
-	Temporary string
-	CanCancel bool
+	State         State
+	Done          int64
+	Err           error
+	Temporary     string
+	Ignored       int // hidden files, links and special files excluded from an upload tree
+	CanCancel     bool
+	FolderCreated bool // preserve partial trees, never retry into them
 }
 
 // A Task retains its final status even while the file panel is hidden.
@@ -164,29 +166,12 @@ func (t *Task) run() {
 		}
 	}
 	var err error
-	if file.Size < 0 || file.Size > uvft.MaxSize {
-		err = errors.New("文件长度超出支持范围（0 到 4,294,967,294 字节）")
-	} else if file.Upload {
-		err = s.Upload(t.ctx, file.Local, file.Remote, uvft.UploadHooks{
-			Progress: progress,
-			Confirm: func() {
-				t.mu.Lock()
-				t.status.State = Confirming
-				t.mu.Unlock()
-				s.notify()
-			},
-			Commit: func(tempPath string) bool {
-				t.mu.Lock()
-				defer t.mu.Unlock()
-				t.status.Temporary = tempPath
-				t.status.CanCancel = false
-				s.notify()
-				return t.ctx.Err() == nil
-			},
-		})
+	if file.Dir {
+		err = t.copyFolder(file, progress)
 	} else {
-		err = s.Download(t.ctx, file.Remote, file.Local, progress)
+		err = t.copyFile(file, progress)
 	}
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.status.CanCancel = false
@@ -196,11 +181,49 @@ func (t *Task) run() {
 		t.status.State = Completed
 	case errors.Is(err, uvft.ErrUnconfirmed):
 		t.status.State = Unknown
-	case errors.Is(err, uvft.ErrExists):
+	case errors.Is(err, uvft.ErrExists) && !t.status.FolderCreated:
 		t.status.State = Skipped
 	case errors.Is(err, context.Canceled):
 		t.status.State = Canceled
 	default:
 		t.status.State = Failed
 	}
+}
+
+func (t *Task) copyFile(file File, progress uvft.Progress) error {
+	if file.Size < 0 || file.Size > uvft.MaxSize {
+		return errors.New("文件长度超出支持范围（0 到 4,294,967,294 字节）")
+	}
+	s := t.session
+	if !file.Upload {
+		return s.Download(t.ctx, file.Remote, file.Local, progress)
+	}
+	err := s.Upload(t.ctx, file.Local, file.Remote, uvft.UploadHooks{
+		Progress: progress,
+		Confirm: func() {
+			t.mu.Lock()
+			t.status.State = Confirming
+			t.mu.Unlock()
+			s.notify()
+		},
+		Commit: func(tempPath string) bool {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			t.status.Temporary = tempPath
+			t.status.CanCancel = false
+			s.notify()
+			return t.ctx.Err() == nil
+		},
+	})
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if errors.Is(err, uvft.ErrUnconfirmed) {
+		// A directory task must retain the exact child pending review.
+		t.status.Remote = file.Remote
+	} else if err == nil && t.status.Dir {
+		t.status.State = Running
+		t.status.CanCancel = true
+		t.status.Temporary = ""
+	}
+	return err
 }

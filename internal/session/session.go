@@ -8,7 +8,6 @@ import (
 	"image"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
@@ -25,28 +24,33 @@ type Options struct {
 }
 
 type Session struct {
-	ctx             context.Context
-	cancel          context.CancelCauseFunc
-	conn            *rfb.Conn
-	temporaryTrust  bool
-	workers         sync.WaitGroup
-	frames          chan struct{}
-	damage          []image.Rectangle
-	mu              sync.Mutex
-	clipboard       string
-	cursor          rfb.CursorEvent
-	input           []input
-	dispatch        sync.Mutex
-	buttons         byte
-	wake            chan struct{}
-	files           *uvft.Client
-	downloads       *uvft.Client
-	stopDownloads   context.CancelCauseFunc
-	downloading     atomic.Bool
-	lastRequest     time.Time // guarded by dispatch
-	slot            chan struct{}
-	pending         []*Task
-	queued, changed chan struct{}
+	ctx                  context.Context
+	cancel               context.CancelCauseFunc
+	conn                 *rfb.Conn
+	temporaryTrust       bool
+	workers              sync.WaitGroup
+	frames               chan struct{}
+	damage               []image.Rectangle
+	mu                   sync.Mutex
+	clipboard            string
+	clipboardRevision    uint64
+	cursor               rfb.CursorEvent
+	input                []input
+	dispatch             sync.Mutex
+	buttons              byte
+	wake                 chan struct{}
+	files                *uvft.Client
+	editTarget, editNote string
+	separate             bool
+	downloads            *uvft.Client
+	stopDownloads        context.CancelCauseFunc
+	downloading          bool
+	lastRequest          time.Time // guarded by dispatch
+	answerProbe          func()
+	probeTimer           *time.Timer
+	slot                 chan struct{}
+	pending              []*Task
+	queued, changed      chan struct{}
 }
 
 func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
@@ -71,17 +75,19 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	}
 	if opt.Files && conn.AdvertisedMinor() == 6 {
 		// Limit the amount of file data already queued ahead of a click.
-		conn.SetWriteBuffer(32 << 10)
+		conn.SetWriteBuffer(uvft.BlockSize)
 		s.files = uvft.NewClient(life, conn, s.flushInput)
 	}
 	// Drain the first frame before x11vnc blocks on a full desktop socket.
 	s.workers.Go(func() { <-life.Done(); conn.Close() })
 	s.workers.Go(s.receive)
 	if s.files != nil && opt.SeparateDownloads {
-		if err := s.openDownloads(dial, address, cfg); err != nil {
-			s.Close()
-			return nil, fmt.Errorf("独立下载连接失败，请检查服务端 -shared 设置或关闭独立下载：%w", err)
-		}
+		// An optional channel must never take down a working desktop. Keep
+		// the original authenticated connection if the second dial fails.
+		s.separate = true
+		aux, cancelAux := context.WithTimeout(dial, 5*time.Second)
+		s.openDownloads(aux, address, cfg)
+		cancelAux()
 		if err := s.Err(); err != nil {
 			s.Close()
 			return nil, fmt.Errorf("建立独立下载连接时桌面已断开，请检查服务端 -shared 设置：%w", err)
@@ -94,20 +100,28 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 
 // x11vnc streams the whole file after a single acknowledgement. Keep that
 // backlog off the desktop socket, without retaining credentials for redials.
-func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Config) error {
+func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Config) {
 	cfg.NoFramebuffer = true
 	cfg.RequireTLS = cfg.RequireTLS || s.conn.Secure()
 	conn, err := rfb.Dial(ctx, address, &cfg)
 	if err != nil {
-		return err
+		return
 	}
 	if conn.AdvertisedMinor() != 6 || conn.Name() != s.conn.Name() {
 		conn.Close()
-		return errors.New("两次连接的 RFB 版本或桌面名不匹配")
+		return
 	}
 	life, stop := context.WithCancelCause(s.ctx)
 	s.stopDownloads = stop
 	s.downloads = uvft.NewClient(life, conn, nil)
+	answer := func() {
+		if life.Err() != nil {
+			return
+		}
+		if err := conn.AnswerRateProbe(); err != nil {
+			stop(err)
+		}
+	}
 	s.workers.Go(func() { <-life.Done(); conn.Close() })
 	s.workers.Go(func() {
 		for {
@@ -118,11 +132,15 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 				return
 			}
 			if msg, ok := event.(uvft.Message); ok {
+				if msg.Kind == uvft.Header && msg.Size != uvft.Failure {
+					s.mu.Lock()
+					s.answerProbe = answer
+					s.mu.Unlock()
+				}
 				s.downloads.Deliver(msg)
 			}
 		}
 	})
-	return nil
 }
 
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
@@ -137,6 +155,7 @@ func (s *Session) Close() {
 func (s *Session) Secure() bool                   { return s.conn.Secure() }
 func (s *Session) TemporaryTrust() bool           { return s.temporaryTrust }
 func (s *Session) Frames() <-chan struct{}        { return s.frames }
+func (s *Session) Refresh() error                 { return s.conn.Refresh() }
 func (s *Session) Frame(f func([]byte, int, int)) { s.conn.Frame(f) }
 
 // TakeDamage returns all changes since the renderer's last snapshot.
@@ -152,6 +171,10 @@ func (s *Session) TakeDamage() []image.Rectangle {
 
 func (s *Session) redraw(rects []image.Rectangle) {
 	s.mu.Lock()
+	// Keep a fired timer in place so we probe at most once per connection.
+	if len(rects) > 0 && s.probeTimer != nil && s.probeTimer.Stop() {
+		s.probeTimer = nil
+	}
 	// Bound the backlog even if no renderer is attached.
 	if len(s.damage)+len(rects) > 256 {
 		var bounds image.Rectangle
@@ -178,12 +201,22 @@ func (s *Session) Cursor() rfb.CursorEvent {
 	return s.cursor
 }
 func (s *Session) Clipboard() string {
+	text, _ := s.ClipboardSnapshot()
+	return text
+}
+func (s *Session) ClipboardSnapshot() (string, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.clipboard
+	return s.clipboard, s.clipboardRevision
 }
 func (s *Session) FilesAvailable() bool {
-	return s.files != nil && !s.files.Disabled() && (s.downloads == nil || !s.downloads.Disabled())
+	return s.files != nil && !s.files.Disabled()
+}
+
+// DownloadFallback reports a failed or retired auxiliary channel. Subsequent
+// downloads use the desktop stream. Never replay an interrupted transfer.
+func (s *Session) DownloadFallback() bool {
+	return s.separate && (s.downloads == nil || s.downloads.Disabled())
 }
 
 func (s *Session) receive() {
@@ -202,9 +235,11 @@ func (s *Session) receive() {
 			s.mu.Lock()
 			s.cursor = e
 			s.mu.Unlock()
+			s.redraw(nil)
 		case rfb.ClipboardEvent:
 			s.mu.Lock()
 			s.clipboard = e.Text
+			s.clipboardRevision++
 			s.mu.Unlock()
 		case uvft.Message:
 			if s.files != nil {
@@ -249,7 +284,7 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 		return err
 	}
 	defer s.release()
-	if s.downloads == nil {
+	if s.downloads == nil || s.downloads.Disabled() {
 		return s.files.Download(ctx, remote, local, progress)
 	}
 	if !s.files.Allowed() {
@@ -257,12 +292,19 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 	}
 	err := s.downloads.Open(ctx)
 	if err == nil {
-		s.downloading.Store(true)
+		s.mu.Lock()
+		s.downloading = true
+		s.mu.Unlock()
 		err = s.downloads.Download(ctx, remote, local, progress)
-		s.downloading.Store(false)
+		s.mu.Lock()
+		s.downloading = false
+		s.mu.Unlock()
 	}
 	if s.downloads.Disabled() {
 		s.stopDownloads(err)
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			return ctx.Err()
+		}
 	}
 	return err
 }

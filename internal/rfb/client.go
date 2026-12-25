@@ -42,7 +42,7 @@ type Config struct {
 	CertificatePin *[32]byte // Confirmed leaf, valid only for this connection.
 
 	Exclusive     bool
-	NoFramebuffer bool // Auxiliary file channel. Never allocate or request pixels.
+	NoFramebuffer bool // Auxiliary channel. No backing pixels or regular updates.
 	JPEG          JPEGDecoder
 	// Called after the message type has been consumed. Read exactly one body.
 	ReadExtension func(byte, io.Reader) (Event, error)
@@ -79,6 +79,7 @@ type Conn struct {
 	layout        *screen
 	clip          clipboard
 	compression   atomic.Bool
+	probeUpdates  atomic.Int32
 
 	// Only the reader touches these.
 	decoder pixelDecoder
