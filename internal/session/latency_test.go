@@ -181,3 +181,38 @@ func TestInputDuringCongestedUpload(t *testing.T) {
 		t.Fatal("interrupted upload succeeded")
 	}
 }
+
+func TestDisconnectDuringBlockedInput(t *testing.T) {
+	s, p := connect(t, true, 6)
+	s.Key('a', true)
+	s.Pointer(1, 1, 1)
+	p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a', 5, 1, 0, 1, 0, 1})
+
+	// The old canvas can still receive events while the writer is busy.
+	func() {
+		s.dispatch.Lock()
+		defer s.dispatch.Unlock()
+		s.Pointer(1, 1, 0)
+		s.Key('a', false)
+		s.queueUpdate(true)
+		s.Disconnect()
+		s.Pointer(0, 0, 0)
+		s.Pointer(0, 0, 1)
+		s.Pointer(0, 0, 0)
+		s.Pointer(0, 0, 8)
+		s.Pointer(0, 0, 0)
+		s.Key('b', true)
+		s.Key('b', false)
+		if err := s.SetClipboard("late"); err == nil {
+			t.Error("accepted text after disconnect")
+		}
+		s.Disconnect()
+	}()
+	p.Want([]byte{5, 0, 0, 1, 0, 1, 4, 0, 0, 0, 0, 0, 0, 'a'})
+	if extra, err := io.ReadAll(p); err != nil || len(extra) != 0 {
+		t.Fatalf("expected EOF after releases, got %x, %v", extra, err)
+	}
+	if !errors.Is(s.Err(), context.Canceled) {
+		t.Fatalf("disconnect cause: %v", s.Err())
+	}
+}

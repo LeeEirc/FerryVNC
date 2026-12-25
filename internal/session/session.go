@@ -36,6 +36,7 @@ type Session struct {
 	clipboardRevision    uint64
 	cursor               rfb.CursorEvent
 	input                []input
+	inputClosed          bool // no new input while the writer drains the final batch
 	wantUpdate, wantFull bool
 	dispatch             sync.Mutex
 	buttons              byte
