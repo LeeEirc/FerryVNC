@@ -123,8 +123,10 @@ func TestRejectDotAndCommands(t *testing.T) {
 	if c.Upload(t.Context(), "ignored", "/.a", UploadHooks{}) == nil {
 		t.Fatal("dot file")
 	}
-	if c.Mkdir(t.Context(), "/a", "../b") == nil {
-		t.Fatal("traversal")
+	for _, name := range []string{"../b", ".hidden", "..backup", ".中文"} {
+		if c.Mkdir(t.Context(), "/a", name) == nil {
+			t.Errorf("created %q", name)
+		}
 	}
 }
 

@@ -19,7 +19,7 @@ func (c *Client) Mkdir(ctx context.Context, dir, child string) error {
 	if !c.allowed {
 		return ErrDisabled
 	}
-	if err := CheckName(child); err != nil {
+	if err := CheckNewName(child); err != nil {
 		return err
 	}
 	if _, err := wirePath(dir); err != nil {

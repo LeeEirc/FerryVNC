@@ -314,7 +314,7 @@ func (p *filePanel) editName(item uvft.Entry) core.Node {
 	in.Style.FlexBasis = core.Pt(0)
 	submit := func() {
 		name := p.child.Get()
-		if err := uvft.CheckName(name); err != nil {
+		if err := uvft.CheckNewName(name); err != nil {
 			p.problem.Set(fileError(err))
 			return
 		}

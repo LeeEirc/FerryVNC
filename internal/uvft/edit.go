@@ -37,11 +37,8 @@ func (c *Client) editTarget(ctx context.Context, dir string, selected Entry) (st
 }
 
 func (c *Client) Rename(ctx context.Context, dir string, selected Entry, newName string) error {
-	if err := CheckName(newName); err != nil {
+	if err := CheckNewName(newName); err != nil {
 		return err
-	}
-	if strings.HasPrefix(newName, ".") {
-		return errors.New("不能改为隐藏名称")
 	}
 	dst, err := wirePath(path.Join(dir, newName))
 	if err != nil {

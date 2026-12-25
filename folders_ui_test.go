@@ -10,6 +10,46 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func TestFilePanelRejectsHiddenName(t *testing.T) {
+	a, p := selectReport(t)
+	for _, action := range []string{"rename", "mkdir"} {
+		a.Press("id:" + action)
+		a.Clear("id:child")
+		a.Type("id:child", ".hidden")
+		if action == "rename" {
+			a.Press("id:confirm-rename")
+		} else {
+			a.Press("id:create")
+		}
+		a.WaitFor("text:名称不能以点号开头，x11vnc 不显示隐藏项", 3*time.Second)
+		if !a.Exists("id:child") {
+			t.Fatal("expected local validation without closing the editor", a.Dump())
+		}
+		if action == "rename" {
+			a.Press("id:cancel-edit")
+		}
+	}
+	// Only the corrected name should reach the server.
+	a.Clear("id:child")
+	a.Type("id:child", "release.1")
+	a.Press("id:create")
+	if cmd := p.Request(10); cmd != "C:\\release.1" {
+		t.Fatalf("unexpected command %q", cmd)
+	} else {
+		p.FT(11, 4, 0, cmd)
+	}
+	p.Request(1)
+	p.FT(2, 1, 0, "C:\\")
+	meta := make([]byte, 44)
+	meta[0] = 16
+	p.FT(2, 1, 0, string(meta)+"release.1")
+	p.FT(2, 0, 0, "")
+	a.WaitFor("role:button 选择 release.1", 3*time.Second)
+	if a.Exists("id:file-error") {
+		t.Fatal(a.Dump())
+	}
+}
+
 func TestFilePanelFoldersAndEdits(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("uses the headless folder picker")

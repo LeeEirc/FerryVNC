@@ -17,7 +17,11 @@ func TestPaths(t *testing.T) {
 			t.Fatal(p)
 		}
 	}
-	for p, want := range map[string]string{"/": "C:\\", "/tmp/中文, 测试": "C:\\tmp\\中文, 测试"} {
+	for p, want := range map[string]string{
+		"/":            "C:\\",
+		"/tmp/中文, 测试":  "C:\\tmp\\中文, 测试",
+		"/.cache/data": "C:\\.cache\\data",
+	} {
 		if got, err := wirePath(p); err != nil || got != want {
 			t.Fatal(got, err)
 		}
