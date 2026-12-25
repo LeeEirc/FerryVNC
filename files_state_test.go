@@ -97,6 +97,46 @@ func TestChangedEntryInvalidatesSelection(t *testing.T) {
 	}
 }
 
+func TestFilePanelUnsupportedNames(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses the headless save dialog")
+	}
+	a, p := mockDesktop(t)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	p.Request(1)
+	p.FT(2, 1, 0, "C:\\")
+	for _, name := range []string{"first", "a*b", "c\\d", "e\nf", "\xff", "last"} {
+		p.FT(2, 1, 0, string(make([]byte, 44))+name)
+	}
+	p.FT(2, 0, 0, "")
+	const warning = "text:已隐藏 4 个名称不受支持的项目"
+	a.WaitFor(warning, 3*time.Second)
+	if a.Exists("id:file-error") || a.Find("id:count").Text != "2 项 · 已选 0" ||
+		!a.Exists("role:button first") || a.Find("id:upload").Props.Disabled {
+		t.Fatal(a.Dump())
+	}
+	dst := filepath.Join(t.TempDir(), "last")
+	a.SaveFile = func(nsgotest.FileSave) string { return dst }
+	a.Press("role:button last")
+	a.Press("id:download")
+	if name := p.Request(3); name != "C:\\last" {
+		t.Fatal(name)
+	}
+	p.FT(4, 0, 0, "C:\\last")
+	p.Send([]byte{0, 0, 0, 0})
+	p.Request(4)
+	p.FT(6, 0, 0, "")
+	a.WaitFor("text:已完成", 3*time.Second)
+	if _, err := os.Stat(dst); err != nil {
+		t.Fatal(err)
+	}
+	a.Press("id:refresh")
+	emptyDirectory(t, p, "C:\\")
+	a.WaitUntil(3*time.Second, func() bool { return !a.Exists(warning) && !a.Find("id:upload").Props.Disabled })
+}
+
 func TestCanceledUploadReviewAfterReconnect(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("uses the headless file picker")

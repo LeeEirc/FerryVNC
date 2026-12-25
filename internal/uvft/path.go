@@ -57,8 +57,10 @@ func entry(b []byte) (Entry, error) {
 	if name == "." || name == ".." {
 		return Entry{}, nil
 	}
-	if err := CheckName(name); err != nil {
-		return Entry{}, err
+	// Preserve all real directory entries for collision and emptiness checks,
+	// including names that cannot be used in a file transfer command.
+	if name == "" || strings.ContainsAny(name, "/\x00") {
+		return Entry{}, fmt.Errorf("无效远端文件名 %q", name)
 	}
 	le := binary.LittleEndian
 	size := int64(le.Uint32(b[28:]))<<32 | int64(le.Uint32(b[32:]))

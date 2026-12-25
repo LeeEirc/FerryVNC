@@ -55,7 +55,7 @@ type filePanel struct {
 	dir, draft, child, problem, action *core.Signal[string]
 	entries                            *core.Signal[[]uvft.Entry]
 	selected                           map[string]bool
-	selection, revision                *core.Signal[int]
+	selection, revision, unsupported   *core.Signal[int]
 	tasks                              []*session.Task
 	details                            *core.Signal[*session.Task]
 	listed                             bool
@@ -66,7 +66,7 @@ func newPanel(cx *core.Scope, s *session.Session, blur func()) *filePanel {
 		open: core.NewSignal(cx, false), busy: core.NewSignal(cx, false), editing: core.NewSignal(cx, false), action: core.NewSignal(cx, ""),
 		dir: core.NewSignal(cx, "/"), draft: core.NewSignal(cx, "/"), child: core.NewSignal(cx, ""), problem: core.NewSignal(cx, ""),
 		entries: core.NewSignalFunc[[]uvft.Entry](cx, nil, nil), selected: make(map[string]bool),
-		selection: core.NewSignal(cx, 0), revision: core.NewSignal(cx, 0),
+		selection: core.NewSignal(cx, 0), revision: core.NewSignal(cx, 0), unsupported: core.NewSignal(cx, 0),
 		details: core.NewSignal[*session.Task](cx, nil),
 	}
 	go func() {
@@ -111,8 +111,12 @@ func (p *filePanel) load(dir string, change func() error) {
 		}
 		applied := change != nil && err == nil
 		var entries []uvft.Entry
+		var unsupported int
 		if err == nil {
 			entries, err = p.s.List(p.ctx, dir)
+			total := len(entries)
+			entries = slices.DeleteFunc(entries, func(e uvft.Entry) bool { return uvft.CheckName(e.Name) != nil })
+			unsupported = total - len(entries)
 		}
 		p.cx.Post(func() {
 			defer p.busy.Set(false)
@@ -130,6 +134,7 @@ func (p *filePanel) load(dir string, change func() error) {
 			}
 			p.listed = err == nil
 			p.dir.Set(dir)
+			p.unsupported.Set(unsupported)
 			p.entries.Set(entries)
 			p.editing.Set(false)
 			p.child.Set("")
@@ -424,6 +429,12 @@ func (p *filePanel) view(cx *core.Scope) core.Node {
 	errorView := core.Show{When: func() bool { return p.problem.Get() != "" }, Then: func(*core.Scope) core.Node {
 		return core.Text{TestID: "file-error", ContentFunc: p.problem.Get, Style: core.Style{FontSize: 12, Color: danger}}
 	}}
+	unsupported := core.Dynamic(func(*core.Scope) core.Node {
+		if n := p.unsupported.Get(); n > 0 {
+			return text(fmt.Sprintf("已隐藏 %d 个名称不受支持的项目", n), 12, muted)
+		}
+		return nil
+	})
 	fallback := core.Dynamic(func(*core.Scope) core.Node {
 		_ = p.revision.Get()
 		switch {
@@ -442,7 +453,7 @@ func (p *filePanel) view(cx *core.Scope) core.Node {
 			}}
 	})
 	return core.View{TestID: "panel", OnMouseDown: func(core.MouseButtonEvent) { p.blur() }, Style: core.Style{Width: core.Pt(370), Padding: core.All(16), Background: white, Gap: 10},
-		Children: []core.Node{row(8, title, count), p.location(), p.controls(cx), fallback, errorView, list, p.taskView()}}
+		Children: []core.Node{row(8, title, count), p.location(), p.controls(cx), fallback, errorView, unsupported, list, p.taskView()}}
 }
 
 func byteSize(n int64) string {

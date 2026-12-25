@@ -176,6 +176,8 @@ func (c *Client) Open(ctx context.Context) error {
 	return nil
 }
 
+// List includes names unsupported by file commands. Use CheckName before
+// presenting an entry as selectable, and CheckPath before transferring it.
 func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 	if !c.allowed {
 		return nil, ErrDisabled
