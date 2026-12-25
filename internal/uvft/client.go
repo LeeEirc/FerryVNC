@@ -15,6 +15,8 @@ import (
 
 var ErrDisabled = errors.New("当前文件传输通道已停用")
 
+const maxDirectoryEntries = 100_000
+
 // Client is used by one operation at a time. Deliver is called only by the
 // session's RFB reader. Once the reply boundary is lost we never reuse inbox.
 type Client struct {
@@ -200,7 +202,6 @@ func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 		return nil, c.stop(fmt.Errorf("目录应答不匹配 %q", echo.Data))
 	}
 	var entries []Entry
-	var invalid error
 	for {
 		m, err := c.reply(ctx, DirectoryEntry)
 		if err != nil {
@@ -211,18 +212,16 @@ func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 		}
 		e, err := entry(m.Data)
 		if err != nil {
-			invalid = err
+			return nil, c.drainDirectory(ctx, err)
+		}
+		if e.Name == "" {
 			continue
 		}
-		if e.Name != "" {
-			entries = append(entries, e)
+		if len(entries) == maxDirectoryEntries {
+			err := fmt.Errorf("目录 %s 超过 %d 项，请直接输入其他目录的路径", dir, maxDirectoryEntries)
+			return nil, c.drainDirectory(ctx, err)
 		}
-		if len(entries) > 100000 {
-			return nil, c.stop(errors.New("目录项过多"))
-		}
-	}
-	if invalid != nil {
-		return nil, invalid
+		entries = append(entries, e)
 	}
 	slices.SortFunc(entries, func(a, b Entry) int {
 		if a.Dir != b.Dir {
@@ -234,4 +233,21 @@ func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return entries, nil
+}
+
+// A partial listing cannot be used for collision or emptiness checks.
+// Discard the rest up to the terminator, with one timeout for the whole
+// drain. Only a complete response lets the next operation reuse the channel.
+func (c *Client) drainDirectory(ctx context.Context, cause error) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	for {
+		m, err := c.reply(ctx, DirectoryEntry)
+		if err != nil {
+			return err
+		}
+		if len(m.Data) == 0 {
+			return cause
+		}
+	}
 }
