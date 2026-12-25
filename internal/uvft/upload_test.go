@@ -186,6 +186,56 @@ func TestUploadRejectsSameSizeChanges(t *testing.T) {
 	}
 }
 
+func TestUploadDirectoryCapacity(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(local, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var files []UploadFile
+	for _, name := range []string{"/a", "/b"} {
+		f, err := PrepareUpload(local, name, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	var c *Client
+	var offers, commits int
+	c = mockClient(t, func(m Message) error {
+		switch m.Kind {
+		case DirectoryRequest:
+			c.Deliver(Message{Kind: DirectoryEntry, Data: m.Data})
+			entry := func(name string) {
+				c.Deliver(Message{Kind: DirectoryEntry, Data: append(make([]byte, 44), name...)})
+			}
+			for i := range maxDirectoryEntries - 2 {
+				entry(strconv.Itoa(i))
+			}
+			entry("unsupported*") // Hidden from the UI, still counts toward the limit.
+			for i := range offers {
+				entry(files[i].pending.Temporary[1:])
+			}
+			c.Deliver(Message{Kind: DirectoryEntry})
+		case Offer:
+			offers++
+			c.Deliver(Message{Kind: Accept})
+		case Command:
+			commits++
+			c.Deliver(Message{Kind: CommandReturn, Param: 8, Data: m.Data})
+		}
+		return nil
+	})
+	c.inbox = make(chan Message, maxDirectoryEntries+3)
+	err := c.UploadBatch(t.Context(), files, UploadHooks{})
+	if err == nil || !strings.Contains(err.Error(), "100000") || offers != 0 || !c.Allowed() {
+		t.Fatalf("over limit: offers=%d, err=%v", offers, err)
+	}
+	// The temporary and final names occupy only one slot, even at the limit.
+	if err := c.UploadBatch(t.Context(), files[:1], UploadHooks{}); err != nil || offers != 1 || commits != 1 {
+		t.Fatalf("at limit: offers=%d, commits=%d, err=%v", offers, commits, err)
+	}
+}
+
 func TestUploadBatchLimit(t *testing.T) {
 	if size := uploadBatchSize(99999); size != 3125 {
 		t.Fatalf("unexpected batch size for a large directory: %d", size)

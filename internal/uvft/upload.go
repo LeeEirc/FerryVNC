@@ -123,10 +123,11 @@ func (c *Client) UploadBatch(ctx context.Context, files []UploadFile, h UploadHo
 		return nil
 	}
 	dir := path.Dir(files[0].pending.Remote)
-	index, err := c.uploadIndex(ctx, dir)
+	entries, err := c.List(ctx, dir)
 	if err != nil {
 		return err
 	}
+	index := uploadIndex(entries)
 	var done, total int64
 	for _, file := range files {
 		if path.Dir(file.pending.Remote) != dir {
@@ -139,6 +140,11 @@ func (c *Client) UploadBatch(ctx context.Context, files []UploadFile, h UploadHo
 			index[name] = Entry{} // reserve against collisions within this batch
 		}
 		total += file.size
+	}
+	// Confirmation must still be able to list the whole directory. A
+	// temporary file is renamed in place, so each upload adds one entry.
+	if len(files) > maxDirectoryEntries-len(entries) {
+		return fmt.Errorf("上传后目录 %s 将超过 %d 项，请选择其他目录", dir, maxDirectoryEntries)
 	}
 
 	if progress := h.Progress; progress != nil {
@@ -162,16 +168,12 @@ func (c *Client) UploadBatch(ctx context.Context, files []UploadFile, h UploadHo
 	return nil
 }
 
-func (c *Client) uploadIndex(ctx context.Context, dir string) (map[string]Entry, error) {
-	entries, err := c.List(ctx, dir)
-	if err != nil {
-		return nil, err
-	}
+func uploadIndex(entries []Entry) map[string]Entry {
 	index := make(map[string]Entry, len(entries))
 	for _, e := range entries {
 		index[e.Name] = e
 	}
-	return index, nil
+	return index
 }
 
 func (f UploadFile) failed(err error) error {
@@ -182,10 +184,11 @@ func (c *Client) confirmUploads(ctx context.Context, dir string, files []UploadF
 	if h.Confirm != nil {
 		h.Confirm()
 	}
-	index, err := c.uploadIndex(ctx, dir)
+	entries, err := c.List(ctx, dir)
 	if err != nil {
 		return files[0].failed(err)
 	}
+	index := uploadIndex(entries)
 	for _, file := range files {
 		part, exists := index[path.Base(file.pending.Temporary)]
 		if !exists || part.Dir || part.Size != file.size {
