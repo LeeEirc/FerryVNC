@@ -1,0 +1,299 @@
+// Package rfb implements the client side of RFB 3.x (RFC 6143).
+package rfb
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	ErrProtocol           = errors.New("rfb: invalid message")
+	ErrSecurity           = errors.New("rfb: no supported security type")
+	ErrAuth               = errors.New("rfb: login failed")
+	ErrTLS                = errors.New("rfb: TLS negotiation failed")
+	ErrCertificateChanged = errors.New("rfb: different server certificate")
+	ErrResize             = errors.New("rfb: desktop resize unavailable")
+	errRetryPlain         = fmt.Errorf("%w: no compatible VeNCrypt subtype", ErrSecurity)
+)
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrProtocol, fmt.Sprintf(format, args...))
+}
+
+type JPEGDecoder func([]byte) (image.Image, error)
+
+type Config struct {
+	User     string
+	Password func() (string, error)
+	Dial     func(context.Context, string, string) (net.Conn, error)
+
+	TLS            *tls.Config
+	RequireTLS     bool
+	CertificatePin *[32]byte // Confirmed leaf, valid only for this connection.
+
+	Exclusive     bool
+	NoFramebuffer bool // Auxiliary file channel. Never allocate or request pixels.
+	JPEG          JPEGDecoder
+	// Called after the message type has been consumed. Read exactly one body.
+	ReadExtension func(byte, io.Reader) (Event, error)
+}
+
+func (cfg *Config) tlsOnly() bool {
+	return cfg.RequireTLS || cfg.CertificatePin != nil
+}
+
+type Event any
+type UpdateEvent struct{ Rects []image.Rectangle }
+type ResizeEvent struct{ Width, Height int }
+type CursorEvent struct {
+	Width, Height, HotX, HotY int
+	Pix                       []byte // BGRA, with the mask expanded to alpha.
+}
+type ClipboardEvent struct{ Text string }
+type BellEvent struct{}
+
+// A Conn has one Receive loop. Input and snapshots may run concurrently.
+type Conn struct {
+	nc        net.Conn
+	r         *bufio.Reader
+	tx        sync.Mutex
+	name      string
+	minor     int
+	encrypted bool
+	filesOnly bool
+	extension func(byte, io.Reader) (Event, error)
+
+	display       sync.RWMutex
+	width, height int
+	frame         []byte
+	layout        *screen
+	clip          clipboard
+	compression   atomic.Bool
+
+	// Only the reader touches these.
+	decoder pixelDecoder
+	jpeg    JPEGDecoder
+	events  []Event
+}
+
+func (c *Conn) Name() string         { return c.name }
+func (c *Conn) Secure() bool         { return c.encrypted }
+func (c *Conn) AdvertisedMinor() int { return c.minor }
+func (c *Conn) Close() error         { return c.nc.Close() }
+
+// x11vnc can use zlib for file transfers once it has advertised its
+// compression support by sending a Tight or ZRLE rectangle.
+func (c *Conn) ZlibEncodingSeen() bool { return c.compression.Load() }
+
+func (c *Conn) SetWriteBuffer(n int) {
+	if socket, ok := c.nc.(interface{ SetWriteBuffer(int) error }); ok {
+		_ = socket.SetWriteBuffer(n)
+	}
+}
+
+func (c *Conn) Size() (int, int) {
+	c.display.RLock()
+	defer c.display.RUnlock()
+	return c.width, c.height
+}
+
+// Frame borrows the BGRX pixels for the duration of visit. Do not reenter Conn.
+func (c *Conn) Frame(visit func([]byte, int, int)) {
+	c.display.RLock()
+	defer c.display.RUnlock()
+	visit(c.frame, c.width, c.height)
+}
+
+// Dial owns the socket. Only a subtype negotiation failure can cause a
+// second attempt. Both attempts take the same route and use the same host.
+func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	open := cfg.Dial
+	if open == nil {
+		open = (&net.Dialer{}).DialContext
+	}
+	host, _, _ := net.SplitHostPort(address)
+	for retry := false; ; retry = true {
+		socket, err := open(ctx, "tcp", address)
+		if err != nil {
+			return nil, err
+		}
+		h := handshake{ctx: ctx, conn: socket, host: host, cfg: cfg, retry: retry}
+		c, err := h.start()
+		if err == nil {
+			return c, nil
+		}
+		socket.Close()
+		if retry || cfg.tlsOnly() || !errors.Is(err, errRetryPlain) {
+			return nil, err
+		}
+	}
+}
+
+// NewConn negotiates an existing stream. The caller closes it on failure.
+func NewConn(ctx context.Context, socket net.Conn, cfg *Config) (*Conn, error) {
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	h := handshake{ctx: ctx, conn: socket, cfg: cfg}
+	return h.start()
+}
+
+// Keep credentials and the dial context out of the long-lived Conn.
+type handshake struct {
+	ctx            context.Context
+	conn           net.Conn
+	cfg            *Config
+	host           string
+	version, minor int
+	retry, secure  bool
+}
+
+func (h *handshake) deadline() error {
+	limit := time.Now().Add(30 * time.Second)
+	if end, ok := h.ctx.Deadline(); ok && end.Before(limit) {
+		limit = end
+	}
+	if err := h.conn.SetDeadline(limit); err != nil {
+		return err
+	}
+	// Check after arming the socket: cancellation may have already fired.
+	return h.ctx.Err()
+}
+
+func (h *handshake) password() (string, error) {
+	if h.cfg.Password == nil {
+		return "", ErrAuth
+	}
+	password, err := h.cfg.Password()
+	if e := h.deadline(); e != nil {
+		return "", e
+	}
+	return password, err
+}
+
+func (h *handshake) reason() string {
+	var size [4]byte
+	if _, err := io.ReadFull(h.conn, size[:]); err != nil {
+		return ""
+	}
+	s, _ := readString(h.conn, binary.BigEndian.Uint32(size[:]))
+	return s
+}
+
+func readString(r io.Reader, n uint32) (string, error) {
+	if n > 1<<20 {
+		return "", invalid("string length %d", n)
+	}
+	b := make([]byte, n)
+	_, err := io.ReadFull(r, b)
+	return string(b), err
+}
+
+func (h *handshake) start() (*Conn, error) {
+	if err := h.deadline(); err != nil {
+		return nil, err
+	}
+	raw := h.conn // authentication may replace h.conn with a TLS stream
+	stop := context.AfterFunc(h.ctx, func() { raw.SetDeadline(time.Now()) })
+	c, err := h.negotiate()
+	if !stop() || h.ctx.Err() != nil {
+		return nil, h.ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := raw.SetDeadline(time.Time{}); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (h *handshake) negotiate() (*Conn, error) {
+	var greeting [12]byte
+	if _, err := io.ReadFull(h.conn, greeting[:]); err != nil {
+		return nil, err
+	}
+	if string(greeting[:8]) != "RFB 003." || greeting[11] != '\n' {
+		return nil, invalid("expected RFB 3.x")
+	}
+	for _, ch := range greeting[8:11] {
+		if ch < '0' || ch > '9' {
+			return nil, invalid("non-numeric version")
+		}
+		h.minor = h.minor*10 + int(ch-'0')
+	}
+	switch {
+	case h.minor >= 8:
+		h.version = 8
+	case h.minor == 7:
+		h.version = 7
+	case h.minor >= 3:
+		h.version = 3 // Includes x11vnc's UltraVNC-compatible 3.6 banner.
+	default:
+		return nil, invalid("unsupported version 3.%d", h.minor)
+	}
+	if _, err := fmt.Fprintf(h.conn, "RFB 003.%03d\n", h.version); err != nil {
+		return nil, err
+	}
+	if err := h.authenticate(); err != nil {
+		return nil, err
+	}
+	shared := byte(1)
+	if h.cfg.Exclusive {
+		shared = 0
+	}
+	if _, err := h.conn.Write([]byte{shared}); err != nil {
+		return nil, err
+	}
+
+	var init [24]byte
+	if _, err := io.ReadFull(h.conn, init[:]); err != nil {
+		return nil, err
+	}
+	name, err := readString(h.conn, binary.BigEndian.Uint32(init[20:]))
+	if err != nil {
+		return nil, err
+	}
+	c := &Conn{
+		nc: h.conn, r: bufio.NewReaderSize(h.conn, 64<<10), name: name,
+		minor: h.minor, encrypted: h.secure, filesOnly: h.cfg.NoFramebuffer,
+		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG,
+	}
+	// Some servers start with no active screen and announce its size later.
+	if w, h := u16(init[:]), u16(init[2:]); w != 0 || h != 0 {
+		if err := c.resize(w, h); err != nil {
+			return nil, err
+		}
+	}
+	if !c.filesOnly {
+		// Choose 32-bit little-endian true colour, 8 bits per component.
+		format := []byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}
+		// Tight, ZRLE, Hextile, CopyRect, RRE, Raw. Request lossless
+		// compression level 6 without advertising a JPEG quality level.
+		prefs := []int32{7, 16, 5, 1, 2, 0, -239, -223, -308, -1063131698, -224, -250}
+		setup := append(format, 2, 0, 0, byte(len(prefs)))
+		for _, id := range prefs {
+			setup = binary.BigEndian.AppendUint32(setup, uint32(id))
+		}
+		if _, err := h.conn.Write(setup); err != nil {
+			return nil, err
+		}
+		if _, err := h.conn.Write(c.updateRequest(false)); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}

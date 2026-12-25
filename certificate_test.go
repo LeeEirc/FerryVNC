@@ -1,0 +1,145 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func TestCertificateConfirmation(t *testing.T) {
+	testCertificateConfirmation(t, false)
+}
+
+func TestSOCKS5CertificateConfirmation(t *testing.T) {
+	testCertificateConfirmation(t, true)
+}
+
+func testCertificateConfirmation(t *testing.T, viaProxy bool) {
+	// Reuse the standard library's self-signed loopback certificate.
+	cert := httptest.NewTLSServer(nil)
+	defer cert.Close()
+	sum := sha256.Sum256(cert.Certificate().Raw)
+	fingerprint := fmt.Sprintf("%x\n%x", sum[:16], sum[16:])
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	const timeout = 5 * time.Second
+	accept := func(confirmed bool) {
+		t.Helper()
+		ln.SetDeadline(time.Now().Add(timeout))
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(time.Now().Add(timeout))
+		exchange := func(send, want []byte) {
+			t.Helper()
+			p := testpeer.New(t, conn)
+			p.Send(send)
+			p.Want(want)
+		}
+		if viaProxy {
+			// Both handshakes must reach the same proxy, authenticate again and
+			// ask it to resolve the VNC host (desktop.invalid:5900).
+			exchange(nil, []byte{5, 2, 0, 2})
+			exchange([]byte{5, 2}, []byte("\x01\x04user\x04pass"))
+			exchange([]byte{1, 0}, []byte("\x05\x01\x00\x03\x0fdesktop.invalid\x17\x0c"))
+			exchange([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}, nil)
+		}
+		version := []byte("RFB 003.008\n")
+		exchange(version, version)
+		exchange([]byte{2, 1, 19}, []byte{19}) // VeNCrypt even when None is offered.
+		exchange([]byte{0, 2}, []byte{0, 2})
+		exchange([]byte{0, 1, 0, 0, 1, 4}, []byte{0, 0, 1, 4}) // X509None
+		exchange([]byte{1}, nil)
+		secure := tls.Server(conn, cert.TLS)
+		if err := secure.Handshake(); (err == nil) != confirmed {
+			t.Fatalf("TLS handshake with confirmed=%t: %v", confirmed, err)
+		}
+		if confirmed {
+			if viaProxy && secure.ConnectionState().ServerName != "desktop.invalid" {
+				t.Fatal("TLS did not use the VNC hostname")
+			}
+			conn = secure
+			exchange([]byte{0, 0, 0, 0}, []byte{1})
+			exchange(append([]byte{0, 2, 0, 2}, make([]byte, 20)...), nil)
+		}
+	}
+
+	a := startUI(t, Root)
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	if viaProxy {
+		a.Type("id:host", "desktop.invalid")
+		a.Press("id:advanced")
+		a.Press("id:proxy-socks5")
+		a.Type("id:proxy-host", host)
+		a.Clear("id:proxy-port")
+		a.Type("id:proxy-port", port)
+		a.Type("id:proxy-user", "user")
+		a.Type("id:proxy-password", "pass")
+		a.Press("id:advanced")
+		a.Press("id:connect")
+		accept(false)
+		a.WaitFor("id:certificate-warning", timeout)
+		a.Press("id:certificate-continue")
+		accept(true)
+		a.WaitFor("text:已连接 · SOCKS5 · TLS 已加密（仅本次信任）", timeout)
+		a.Press("id:disconnect")
+		a.WaitFor("id:connect", timeout)
+		a.Press("id:advanced")
+		if a.Find("id:proxy-password").Text != "" {
+			t.Fatal("proxy password retained after login")
+		}
+		return
+	}
+	a.Type("id:host", host)
+	a.Clear("id:port")
+	a.Type("id:port", port)
+	if nsgotest.Target() != "" {
+		a.Screenshot("tls-auto")
+	}
+	warn := func() {
+		t.Helper()
+		a.Press("id:connect")
+		accept(false)
+		a.WaitFor("id:certificate-warning", timeout)
+		if got := a.Find("id:certificate-fingerprint").Text; got != fingerprint {
+			t.Fatalf("fingerprint %q, want %q", got, fingerprint)
+		}
+	}
+	warn()
+	if nsgotest.Target() != "" {
+		a.Screenshot("certificate-warning")
+	}
+	a.Press("id:certificate-cancel")
+	a.WaitFor("id:connect", timeout)
+	warn()
+	a.Press("id:certificate-continue")
+	accept(true)
+	a.WaitFor("id:disconnect", timeout)
+	a.WaitFor("text:已连接 · TLS 已加密（仅本次信任）", timeout)
+	a.Press("id:disconnect")
+	a.WaitFor("id:connect", timeout)
+	warn() // Trust only applies to the confirmed connection.
+	a.Press("id:certificate-cancel")
+	a.WaitFor("id:connect", timeout)
+
+	a.Press("id:advanced")
+	a.Press("id:tls")
+	a.Press("id:connect")
+	accept(false)
+	a.WaitFor("id:error", timeout)
+	if a.Exists("id:certificate-continue") {
+		t.Fatal("strict TLS allowed a certificate exception")
+	}
+}

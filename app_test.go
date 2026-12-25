@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/config"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -122,6 +123,75 @@ func TestProfile(t *testing.T) {
 	}
 }
 
+func TestSeparateDownloadOption(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use a temporary favorites folder in the headless process")
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(key, dir)
+	}
+	a := startUI(t, Root)
+	const option = "id:separate-downloads"
+	checkDefaults := func() {
+		t.Helper()
+		if !a.Exists("role:button 高级选项") || a.Exists(option) || a.Exists("id:tls") {
+			t.Fatal("expected file transfer on and independent downloads off")
+		}
+	}
+	checkDefaults()
+	a.Type("id:host", "localhost")
+	a.Type("id:password", "test-only")
+	a.Press("id:advanced")
+	a.Press(option)
+	a.Press("id:advanced")
+	if a.Exists(option) || !a.Exists("role:button 高级选项 · 独立下载已开启") {
+		t.Fatal("hiding settings silently hid the second login")
+	}
+	a.Press("id:favorite")
+	saved, err := loadProfiles()
+	if err != nil || len(saved) != 1 || !saved[0].Files || !saved[0].SeparateDownloads {
+		t.Fatal(saved, err)
+	}
+	name, err := config.Path(favoritesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || bytes.Contains(data, []byte("test-only")) {
+		t.Fatal("password in favorites or unreadable file", err)
+	}
+	a.Press("id:new")
+	checkDefaults()
+	a.Press("role:button localhost:5900")
+	if !a.Exists(option) {
+		t.Fatal("favorite hid the second login")
+	}
+	a.Press("id:favorite") // The same profile removes the existing favorite.
+	if saved, err := loadProfiles(); err != nil || len(saved) != 0 {
+		t.Fatal("favorite did not restore both options", err)
+	}
+	a.Press("id:enable-files")
+	// Strict TLS must remain available and survive saving a desktop-only profile.
+	a.Press("id:tls")
+	a.Press("id:favorite")
+	a.Press("id:new")
+	checkDefaults()
+	a.Press("role:button localhost:5900")
+	if !a.Exists("id:tls") || a.Exists(option) || !a.Exists("text:严格模式下只连接证书受信任的 TLS 服务器。") {
+		t.Fatal("desktop-only favorite lost its strict TLS settings")
+	}
+	a.Press("id:favorite")
+	a.Press("id:tls")
+	a.Press("id:advanced")
+	a.Press("id:enable-files")
+	checkDefaults()
+	a.Press("id:favorite")
+	if saved, err := loadProfiles(); err != nil || len(saved) != 1 || !saved[0].Files || saved[0].SeparateDownloads || saved[0].TLS {
+		t.Fatal("re-enabling file transfer should use one connection", err)
+	}
+}
+
 func TestX11VNCDesktop(t *testing.T) {
 	addr := os.Getenv("FERRY_UI_ADDR")
 	if addr == "" {
@@ -131,7 +201,10 @@ func TestX11VNCDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := session.Dial(t.Context(), addr, session.Options{Files: true, Password: strings.TrimRight(string(pw), "\n\r")})
+	s, err := session.Dial(t.Context(), addr, session.Options{
+		Files: true, Password: strings.TrimRight(string(pw), "\n\r"),
+		SeparateDownloads: os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

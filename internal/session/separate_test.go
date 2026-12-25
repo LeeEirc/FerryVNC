@@ -1,0 +1,237 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/LeeEirc/FerryVNC/internal/uvft"
+)
+
+func dialSeparate(t *testing.T, name string) (*Session, peer, testpeer.Peer, error) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ln.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	var s *Session
+	done := make(chan struct{})
+	go func() {
+		s, err = Dial(ctx, ln.Addr().String(), Options{Files: true, SeparateDownloads: true})
+		close(done)
+	}()
+	desktop := peer{testpeer.Accept(t, ln, 6), t}
+	files := testpeer.AcceptInit(t, ln, 6, name)
+	<-done
+	if s != nil {
+		t.Cleanup(s.Close)
+	}
+	return s, desktop, files, err
+}
+
+func wantClosed(t *testing.T, p testpeer.Peer) {
+	t.Helper()
+	if n, err := p.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		t.Fatalf("expected EOF, read %d bytes, err=%v", n, err)
+	}
+}
+
+func TestSeparateDownloadDialFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ln.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+	target := ln.Addr().String()
+	denied := errors.New("dial denied")
+	for _, failAt := range []int{1, 2} {
+		calls := 0
+		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			calls++
+			if network != "tcp" || address != target {
+				t.Errorf("dial %d got %s %s, want tcp %s", calls, network, address, target)
+			}
+			if calls >= failAt {
+				return nil, denied
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, target)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		done := make(chan error, 1)
+		go func() {
+			s, err := Dial(ctx, target, Options{Files: true, SeparateDownloads: true, Dial: dial})
+			if s != nil {
+				s.Close()
+			}
+			done <- err
+		}()
+		if failAt == 2 {
+			desktop := testpeer.Accept(t, ln, 6)
+			wantClosed(t, desktop)
+		}
+		err := <-done
+		cancel()
+		if !errors.Is(err, denied) || calls != failAt {
+			t.Fatalf("failed dial %d: got %d calls, err=%v", failAt, calls, err)
+		}
+	}
+}
+
+func TestSeparateDownloadWrongDesktop(t *testing.T) {
+	s, desktop, files, err := dialSeparate(t, "another desktop")
+	if err == nil || s != nil {
+		t.Fatal("accepted a different desktop")
+	}
+	wantClosed(t, desktop.Peer)
+	wantClosed(t, files)
+}
+
+func beginDownload(t *testing.T, p testpeer.Peer, size uint32) {
+	t.Helper()
+	// The first bytes after ServerInit must be the UVFT permission probe.
+	p.Want([]byte{7, uvft.Abort, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	p.FT(uvft.Access, 0, 1, "")
+	if got := p.Request(uvft.Request); got != "C:\\a" {
+		t.Fatal(got)
+	}
+	p.FT(uvft.Header, 0, size, "C:\\a")
+	p.Send([]byte{0, 0, 0, 0})
+	p.Request(uvft.Header)
+}
+
+func TestSeparateDownloads(t *testing.T) {
+	s, desktop, files, err := dialSeparate(t, testpeer.DesktopName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "a")
+	if err := s.Download(t.Context(), "/a", dst, nil); !errors.Is(err, uvft.ErrDisabled) {
+		t.Fatal("download before first browse", err)
+	}
+	browse(t, s, desktop)
+	done := make(chan error, 1)
+	// Stall the disk consumer and send more blocks than fit in the UVFT inbox.
+	blocked, resume := make(chan struct{}), make(chan struct{})
+	go func() {
+		done <- s.Download(t.Context(), "/a", dst, func(n, _ int64) {
+			if n == 1 {
+				close(blocked)
+				select {
+				case <-resume:
+				case <-s.Done():
+				}
+			}
+		})
+	}()
+	beginDownload(t, files, 32)
+	for range 32 {
+		files.FT(uvft.Block, 0, 0, "x")
+	}
+	files.FT(uvft.End, 0, 0, "")
+	select {
+	case <-blocked:
+	case <-time.After(time.Second):
+		t.Fatal("download stalled before first block")
+	}
+	// Queue one batch so the incremental request must follow all four edges.
+	s.dispatch.Lock()
+	s.Key('z', true)
+	s.Key('z', false)
+	s.Pointer(1, 1, 1)
+	s.Pointer(1, 1, 0)
+	s.dispatch.Unlock()
+	desktop.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'z', 4, 0, 0, 0, 0, 0, 0, 'z'})
+	desktop.Want([]byte{5, 1, 0, 1, 0, 1, 5, 0, 0, 1, 0, 1})
+	desktop.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+	desktop.frame(s)
+	close(resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dst); err != nil || string(b) != strings.Repeat("x", 32) {
+		t.Fatal("download mismatch", b, err)
+	}
+
+	// Reuse the authorized file connection. A rejected request is recoverable.
+	go func() { done <- s.Download(t.Context(), "/b", dst+"b", nil) }()
+	if got := files.Request(uvft.Request); got != "C:\\b" {
+		t.Fatal(got)
+	}
+	files.FT(uvft.Header, 0, uvft.Failure, "C:\\b")
+	if err := <-done; err == nil || !s.FilesAvailable() {
+		t.Fatal("download rejection", err)
+	}
+	go func() { done <- s.Mkdir(t.Context(), "/", "dir") }()
+	desktop.Request(uvft.Command)
+	desktop.FT(uvft.CommandReturn, 4, 0, "C:\\dir")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- s.Upload(t.Context(), dst, "/upload", uvft.UploadHooks{}) }()
+	desktop.Request(uvft.DirectoryRequest)
+	desktop.FT(uvft.DirectoryEntry, 1, 0, "C:\\")
+	desktop.FT(uvft.DirectoryEntry, 0, 0, "")
+	desktop.Request(uvft.Offer)
+	desktop.ReadN(4)
+	desktop.FT(uvft.Accept, 0, uvft.Failure, "")
+	if err := <-done; err == nil || !s.FilesAvailable() {
+		t.Fatal("upload rejection", err)
+	}
+	s.Close()
+	wantClosed(t, desktop.Peer)
+	wantClosed(t, files)
+}
+
+func TestSeparateDownloadInterrupted(t *testing.T) {
+	for _, action := range []string{"cancel", "disconnect", "unsolicited frame", "close"} {
+		t.Run(action, func(t *testing.T) {
+			s, desktop, files, err := dialSeparate(t, testpeer.DesktopName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			browse(t, s, desktop)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dir := t.TempDir()
+			done := make(chan error, 1)
+			go func() { done <- s.Download(ctx, "/a", filepath.Join(dir, "a"), nil) }()
+			beginDownload(t, files, 2)
+			files.FT(uvft.Block, 0, 0, "x")
+			switch action {
+			case "cancel":
+				cancel()
+				files.Request(uvft.Abort)
+			case "disconnect":
+				files.Close()
+			case "unsolicited frame":
+				files.Send([]byte{0, 0, 0, 0})
+			case "close":
+				s.Close()
+			}
+			if err := <-done; err == nil || action == "cancel" && !errors.Is(err, context.Canceled) {
+				t.Fatal("unexpected download result", err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatal("incomplete download left behind", entries, err)
+			}
+			if s.FilesAvailable() {
+				t.Fatal("lost file reply boundary")
+			}
+			if action != "close" {
+				desktop.frame(s)
+			}
+		})
+	}
+}

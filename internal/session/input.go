@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 )
 
 type input struct {
@@ -64,6 +65,15 @@ func (s *Session) flushInput() error {
 			s.cancel(err)
 			return err
 		}
+	}
+	// During a separate download the last frame may still be in flight.
+	// Ask for changes after input without waiting for that round trip.
+	if len(batch) != 0 && s.downloading.Load() && time.Since(s.lastRequest) >= 100*time.Millisecond {
+		if err := s.conn.RequestChanges(); err != nil {
+			s.cancel(err)
+			return err
+		}
+		s.lastRequest = time.Now()
 	}
 	return context.Cause(s.ctx)
 }

@@ -59,10 +59,19 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 			g := input.geometry()
 			return core.Style{Height: core.Pt(max(area.Get().Height, core.Points(g.height)*g.scale))}
 		}, Children: []core.Node{canvas}}}}
-	address, _ := v.profile().address()
+	key := v.profile()
+	address, _ := key.address()
 	security := "未加密"
-	if s.Secure() {
+	if s.TemporaryTrust() {
+		security = "TLS 已加密（仅本次信任）"
+	} else if s.Secure() {
 		security = "TLS 已加密"
+	}
+	if key.Proxy.Kind != "" {
+		if !s.Secure() {
+			security = "VNC 未加密"
+		}
+		security = proxyName(key.Proxy.Kind) + " · " + security
 	}
 	host := core.Text{TestID: "address", Content: address, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, Color: ink}}
 	identity := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 3}, Children: []core.Node{host, text("已连接 · "+security, 11, muted)}}
@@ -99,7 +108,6 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 	p := newPanel(cx, s, input.blur)
 	v.panel = p
 	// Show the previous destination only on a matching file-enabled reconnect.
-	key := v.profile()
 	if review, ok := v.reviews[key]; ok && s.FilesAvailable() {
 		p.review = review
 		cx.Post(func() {

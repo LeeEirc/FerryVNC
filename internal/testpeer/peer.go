@@ -16,6 +16,8 @@ type Peer struct {
 	t *testing.T
 }
 
+func New(t *testing.T, conn net.Conn) Peer { return Peer{conn, t} }
+
 func (p Peer) Send(b []byte) {
 	p.t.Helper()
 	if _, err := p.Write(b); err != nil {
@@ -52,20 +54,31 @@ func (p Peer) Request(k byte) string {
 }
 func Accept(t *testing.T, ln net.Listener, minor int) Peer {
 	t.Helper()
+	p := AcceptInit(t, ln, minor, DesktopName)
+	p.ReadN(20)
+	p.ReadN(int(binary.BigEndian.Uint16(p.ReadN(4)[2:])) * 4)
+	p.ReadN(10)
+	return p
+}
+
+const DesktopName = "test desktop"
+
+// AcceptInit stops after ServerInit. A file-only client sends no frame request.
+func AcceptInit(t *testing.T, ln net.Listener, minor int, name string) Peer {
+	t.Helper()
 	nc, err := ln.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { nc.Close() })
 	nc.SetDeadline(time.Now().Add(5 * time.Second))
-	p := Peer{nc, t}
+	p := New(t, nc)
 	p.Send([]byte(fmt.Sprintf("RFB 003.%03d\n", minor)))
 	p.Want([]byte("RFB 003.003\n"))
 	p.Send([]byte{0, 0, 0, 1})
 	p.Want([]byte{1})
-	p.Send(append([]byte{0, 2, 0, 2}, make([]byte, 20)...))
-	p.ReadN(20)
-	p.ReadN(int(binary.BigEndian.Uint16(p.ReadN(4)[2:])) * 4)
-	p.ReadN(10)
+	init := append([]byte{0, 2, 0, 2}, make([]byte, 16)...)
+	init = binary.BigEndian.AppendUint32(init, uint32(len(name)))
+	p.Send(append(init, name...))
 	return p
 }
