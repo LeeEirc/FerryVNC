@@ -25,6 +25,18 @@ func CheckName(name string) error {
 	return nil
 }
 
+// CheckNewName keeps created and renamed entries visible in x11vnc listings.
+// An explicit path may still refer to an existing hidden directory.
+func CheckNewName(name string) error {
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	if strings.HasPrefix(name, ".") {
+		return errors.New("名称不能以点号开头，x11vnc 不显示隐藏项")
+	}
+	return nil
+}
+
 func CheckPath(p string) error {
 	if !path.IsAbs(p) || path.Clean(p) != p {
 		return errors.New("请使用绝对路径，不含 . 或 ..")
