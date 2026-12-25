@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -273,5 +276,75 @@ func TestAutomaticClipboardLimit(t *testing.T) {
 	a.Press("id:receive-text")
 	if a.Clipboard != remote {
 		t.Fatal("manual receive truncated text")
+	}
+}
+
+type pendingKeyConn struct {
+	net.Conn
+	began, resume chan struct{}
+}
+
+func (c *pendingKeyConn) Write(b []byte) (int, error) {
+	if len(b) == 8 && b[0] == 4 && b[1] == 1 {
+		close(c.began)
+		<-c.resume
+	}
+	return c.Conn.Write(b)
+}
+
+func TestClipboardDuringDisconnect(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use only the mock clipboard")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ln.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+	c := &pendingKeyConn{began: make(chan struct{}), resume: make(chan struct{})}
+	opts := session.Options{Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var err error
+		c.Conn, err = (&net.Dialer{}).DialContext(ctx, network, addr)
+		return c, err
+	}}
+	var s *session.Session
+	ready := make(chan struct{})
+	go func() {
+		defer close(ready)
+		s, err = session.Dial(t.Context(), ln.Addr().String(), opts)
+	}()
+	p := testpeer.Accept(t, ln, 6)
+	<-ready
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer close(c.resume)
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		v := &viewer{cx: cx, life: cx.Context(), host: core.NewSignal(cx, "localhost"), port: core.NewSignal(cx, "5900"), user: core.NewSignal(cx, ""), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, false)}
+		return v.desktop(cx, s)
+	})
+	a.Clipboard = "local"
+	a.ClipboardChangeCount++
+	a.Press("id:auto-clipboard")
+	a.Advance(time.Second)
+	s.Key('a', true)
+	select {
+	case <-c.began:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing key")
+	}
+	a.Press("id:disconnect")
+	// The session is still alive until the pending key write completes.
+	p.Send(append([]byte{3, 0, 0, 0, 0, 0, 0, 6}, "remote"...))
+	a.WaitUntil(time.Second, func() bool { return s.Clipboard() == "remote" })
+	a.Advance(time.Second)
+	if a.Clipboard != "local" {
+		t.Fatalf("copied %q to local after disconnect", a.Clipboard)
+	}
+	a.Press("id:receive-text")
+	if a.Clipboard != "local" {
+		t.Fatal("manual receive remained active during disconnect")
 	}
 }
