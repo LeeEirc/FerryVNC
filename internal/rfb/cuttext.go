@@ -33,13 +33,30 @@ func (c *Conn) UTF8Clipboard() bool {
 	return c.clip.utf8
 }
 
-func (c *Conn) SetClipboard(text string) error {
+// Check before queueing: an extended request expands LF to CRLF, adds a
+// NUL and wraps the text in zlib, which can grow for incompressible data.
+func (c *Conn) ClipboardFits(text string) bool {
 	if len(text) > maxText {
+		return false
+	}
+	c.clip.Lock()
+	extended := c.clip.extended
+	c.clip.Unlock()
+	if !extended || len(text) < maxText/3 {
+		return true
+	}
+	return len(text)+strings.Count(text, "\n")-strings.Count(text, "\r\n")+1 <= maxText-(64<<10)
+}
+
+func (c *Conn) SetClipboard(text string) error {
+	if !c.ClipboardFits(text) {
 		return invalid("clipboard too large")
 	}
 	c.clip.Lock()
 	extended, unicode := c.clip.extended, c.clip.utf8
-	c.clip.text = text
+	if extended {
+		c.clip.text = text
+	}
 	c.clip.Unlock()
 	if extended {
 		return c.clipAction(clipNotify|clipText, nil)
@@ -144,9 +161,6 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 			if err != nil {
 				return nil, err
 			}
-			c.clip.Lock()
-			c.clip.text = text
-			c.clip.Unlock()
 			return ClipboardEvent{Text: text}, nil
 		}
 	}

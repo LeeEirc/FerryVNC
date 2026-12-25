@@ -25,19 +25,26 @@ func CheckName(name string) error {
 	return nil
 }
 
-func wirePath(p string) (string, error) {
+func CheckPath(p string) error {
 	if !path.IsAbs(p) || path.Clean(p) != p {
-		return "", errors.New("请使用绝对路径，不含 . 或 ..")
+		return errors.New("请使用绝对路径，不含 . 或 ..")
 	}
 	if p != "/" {
 		for _, part := range strings.Split(p[1:], "/") {
 			if err := CheckName(part); err != nil {
-				return "", err
+				return err
 			}
 		}
 	}
 	if len(p)+2 >= 260 {
-		return "", errors.New("远端路径须短于 260 字节（含盘符）")
+		return errors.New("远端路径须短于 260 字节（含盘符）")
+	}
+	return nil
+}
+
+func wirePath(p string) (string, error) {
+	if err := CheckPath(p); err != nil {
+		return "", err
 	}
 	return "C:" + strings.ReplaceAll(p, "/", "\\"), nil
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 )
 
-var ErrDisabled = errors.New("文件功能已停用，请重新连接")
+var ErrDisabled = errors.New("当前文件传输通道已停用")
 
 // Client is used by one operation at a time. Deliver is called only by the
 // session's RFB reader. Once the reply boundary is lost we never reuse inbox.

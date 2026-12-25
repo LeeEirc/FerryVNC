@@ -382,9 +382,78 @@ func TestReviewAfterReconnect(t *testing.T) {
 	if !strings.Contains(note, "/docs/"+name) || !strings.Contains(note, "/docs/"+tempName) || a.Find("id:tasks").Text != "传输任务  0" {
 		t.Fatal("lost paths or resubmitted upload", note)
 	}
+	// Reopening a directory is not confirmation. A second disconnect must
+	// preserve the same paths, even if the user changes the retry policy.
+	retry.Close()
+	a.WaitFor("id:connect", 3*time.Second)
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	retry = connect()
+	a.WaitFor("id:upload-review", 3*time.Second)
+	if a.Find("id:upload-review").Text != note {
+		t.Fatal("upload review changed before acknowledgement")
+	}
+	retry.Request(7)
+	retry.FT(14, 0, 1, "")
+	list(retry, "C:\\docs", name)
+	a.WaitFor("role:button "+name, 3*time.Second)
 	a.Press("id:dismiss-review")
 	a.Press("id:refresh")
 	list(retry, "C:\\docs", name)
 	a.Press("id:disconnect")
 	a.WaitFor("id:connect", 3*time.Second)
+	connect()
+	if a.Exists("id:panel") {
+		t.Fatal("acknowledged upload reopened")
+	}
+	a.Press("id:disconnect")
+	a.WaitFor("id:connect", 3*time.Second)
+}
+
+func TestDeleteReviewAfterReconnect(t *testing.T) {
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	connect := func() testpeer.Peer {
+		a.Press("id:connect")
+		p := testpeer.Accept(t, ln, 6)
+		a.WaitFor("id:files", 3*time.Second)
+		return p
+	}
+	list := func(p testpeer.Peer, visible bool) {
+		t.Helper()
+		if p.Request(1) != "C:\\" {
+			t.Fatal("expected listing, not an edit")
+		}
+		p.FT(2, 1, 0, "C:\\")
+		if visible {
+			p.FT(2, 1, 0, string(make([]byte, 44))+"report")
+		}
+		p.FT(2, 0, 0, "")
+	}
+	p := connect()
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	list(p, true)
+	a.WaitFor("role:button report", 3*time.Second)
+	a.Press("role:button report")
+	a.Press("id:delete")
+	a.Press("id:confirm-delete")
+	list(p, true)
+	if p.Request(10) != "C:\\report" {
+		t.Fatal("wrong deletion")
+	}
+	p.Close()
+	a.WaitFor("id:connect", 3*time.Second)
+	p = connect()
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	list(p, false)
+	a.WaitFor("id:upload-review", 3*time.Second)
+	note := a.Find("id:upload-review").Text
+	if !strings.Contains(note, "删除结果待确认") || !strings.Contains(note, "/report") {
+		t.Fatal(note)
+	}
+	a.Press("id:dismiss-review")
+	a.Press("id:disconnect")
 }

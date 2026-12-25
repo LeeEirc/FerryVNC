@@ -181,7 +181,7 @@ func TestDesktopSize(t *testing.T) {
 	}
 	done := receive(c, rfb.ResizeEvent{Width: 4, Height: 2})
 	p.Send(update(rect(-223, 0, 0, 4, 2)))
-	p.Want(incremental(4, 2))
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 4, 0, 2})
 	check(t, <-done)
 }
 
@@ -203,7 +203,7 @@ func TestExtendedDesktopSize(t *testing.T) {
 	check(t, <-done)
 	done = receive(c, rfb.ResizeEvent{Width: 5, Height: 6})
 	p.Send(update(layout(1, 5, 6)))
-	p.Want(incremental(5, 6))
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 5, 0, 6})
 	check(t, <-done)
 	if w, h := c.Size(); w != 5 || h != 6 {
 		t.Fatalf("size = %dx%d", w, h)

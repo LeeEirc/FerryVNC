@@ -43,6 +43,9 @@ func TestX11VNCRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1" && s.DownloadFallback() {
+		t.Fatal("requested independent download channel unavailable")
+	}
 	select {
 	case <-s.Frames():
 	case <-s.Done():
@@ -135,6 +138,7 @@ func TestX11VNCRoundTrip(t *testing.T) {
 	}
 	checkDesktop(t, s, "compressed file round trip")
 
+	checkFolderRoundTrip(t, s, dir)
 	// Abort has no reliable acknowledgement. Exercise it last on this connection.
 	canceled, cancelDownload := context.WithCancel(ctx)
 	defer cancelDownload()
@@ -144,7 +148,8 @@ func TestX11VNCRoundTrip(t *testing.T) {
 			cancelDownload()
 		}
 	})
-	if !errors.Is(err, context.Canceled) || s.FilesAvailable() {
+	separate := os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1"
+	if !errors.Is(err, context.Canceled) || s.FilesAvailable() != separate {
 		t.Fatalf("cancel: %v", err)
 	}
 	files, err := os.ReadDir(local)
@@ -152,6 +157,74 @@ func TestX11VNCRoundTrip(t *testing.T) {
 		t.Fatal("left local data after cancellation", files, err)
 	}
 	checkDesktop(t, s, "canceled download")
+	if separate {
+		if !s.DownloadFallback() {
+			t.Fatal("failed auxiliary channel still active")
+		}
+		if _, err := s.List(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Download(ctx, remote, filepath.Join(local, "retry"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if hashFile(t, filepath.Join(local, "retry")) != hashFile(t, src) {
+			t.Fatal("single-channel retry mismatch")
+		}
+		t.Log("desktop channel usable after auxiliary cancellation")
+	}
+}
+
+// Only mutate entries created in this test's random directory.
+func checkFolderRoundTrip(t *testing.T, s *Session, dir string) {
+	t.Helper()
+	ctx := t.Context()
+	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "copy")
+	const name = "中文,report.txt"
+	if err := os.MkdirAll(filepath.Join(src, "sub", "empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(src, "sub", name)
+	if err := os.WriteFile(file, []byte("FerryVNC 中文"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote := path.Join(dir, "测试 folder")
+	up := File{Dir: true, Upload: true, Local: src, Remote: remote}
+	folderStatus(t, s.Enqueue(up), Completed)
+	folderStatus(t, s.Enqueue(up), Skipped)
+	child := path.Join(remote, "sub")
+	selected := func(remote string) uvft.Entry {
+		t.Helper()
+		entries, err := s.List(ctx, path.Dir(remote))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Name == path.Base(remote) {
+				return e
+			}
+		}
+		t.Fatalf("missing entry %s", remote)
+		return uvft.Entry{}
+	}
+	if err := s.Rename(ctx, child, selected(path.Join(child, name)), "renamed.txt"); err != nil {
+		t.Fatal(err)
+	}
+	folderStatus(t, s.Enqueue(File{Dir: true, Local: dst, Remote: remote}), Completed)
+	if hashFile(t, file) != hashFile(t, filepath.Join(dst, "sub", "renamed.txt")) {
+		t.Fatal("folder file mismatch")
+	}
+	if list, err := os.ReadDir(filepath.Join(dst, "sub", "empty")); err != nil || len(list) != 0 {
+		t.Fatal("empty folder", err)
+	}
+	if err := s.Delete(ctx, remote, selected(child)); err == nil {
+		t.Fatal("deleted nonempty directory")
+	}
+	for _, item := range []string{path.Join(child, "renamed.txt"), path.Join(child, "empty"), child, remote} {
+		if err := s.Delete(ctx, path.Dir(item), selected(item)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Log("folder round trip, collisions, rename and delete passed")
 }
 
 func checkDesktop(t *testing.T, s *Session, after string) {
@@ -160,7 +233,7 @@ func checkDesktop(t *testing.T, s *Session, after string) {
 	case <-s.Frames():
 	default:
 	}
-	if err := s.conn.Refresh(); err != nil {
+	if err := s.Refresh(); err != nil {
 		t.Fatal(err)
 	}
 	select {

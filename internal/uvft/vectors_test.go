@@ -91,7 +91,11 @@ func TestCommandVectors(t *testing.T) {
 	if m.Kind != CommandReturn || m.Param != 8 || m.Size != 0 || string(m.Data) != "a*b" {
 		t.Fatal(m)
 	}
-	if _, err = (Message{Kind: Command, Param: 4, Data: []byte("a")}).MarshalClient(); err == nil {
-		t.Fatal("delete accepted")
+	b, err = (Message{Kind: Command, Param: 4, Data: []byte("C:\\a")}).MarshalClient()
+	if err != nil || !bytes.Equal(b, []byte{7, 10, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 'C', ':', 92, 'a'}) {
+		t.Fatal(b, err)
+	}
+	if _, err = (Message{Kind: Command, Param: 6, Data: []byte("a")}).MarshalClient(); err == nil {
+		t.Fatal("unsupported command accepted")
 	}
 }

@@ -11,6 +11,8 @@ const favoritesFile = "favorites.json"
 type profile struct {
 	Host, Port, User  string
 	TLS, Files        bool
+	ViewOnly          bool         `json:",omitempty"`
+	AutoReconnect     bool         `json:",omitempty"`
 	SeparateDownloads bool         `json:",omitempty"`
 	Proxy             proxy.Config `json:",omitzero"`
 }

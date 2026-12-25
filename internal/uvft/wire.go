@@ -103,7 +103,7 @@ func (m Message) marshal(buf []byte) ([]byte, error) {
 			return nil, fmt.Errorf("uvft: invalid compression flag")
 		}
 	case Command:
-		if (m.Param != 1 && m.Param != 5) || n == 0 || n > maxMetadata || m.Size != 0 {
+		if (m.Param != 1 && m.Param != 4 && m.Param != 5) || n == 0 || n > maxMetadata || m.Size != 0 {
 			return nil, fmt.Errorf("uvft: invalid command")
 		}
 	case DirectoryRequest:

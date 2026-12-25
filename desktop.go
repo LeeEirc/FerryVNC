@@ -12,17 +12,21 @@ import (
 )
 
 func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
+	key := v.profile()
+	key.AutoReconnect = false
 	size := core.NewSignal(cx, image.Point{})
 	area := core.NewSignal(cx, core.Size{})
 	frame := core.NewSignal[*screenFrame](cx, nil)
+	cursor := core.NewSignal[*core.CustomCursor](cx, nil)
 	original := core.NewSignal(cx, false)
 	feedback := core.NewSignal(cx, "")
 	scrollX := core.NewSignal(cx, core.Points(0))
 	scrollY := core.NewSignal(cx, core.Points(0))
 	rescale := make(chan renderView, 1)
-	go renderFrames(cx, s, rescale, func(img *screenFrame) {
+	go renderFrames(cx, s, rescale, func(img *screenFrame, shape *core.CustomCursor) {
 		size.Set(img.size)
 		frame.Set(img)
+		cursor.Set(shape)
 	})
 	input := &controls{key: s.Key, pointer: s.Pointer, held: make(map[uint32]bool),
 		geometry: func() geometry { return fit(area.Get(), size.Get(), original.Get()) }}
@@ -37,21 +41,28 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		rescale <- view
 	})
 	cx.Cleanup(input.release)
-	canvas := core.View{TestID: "canvas", Ref: &input.ref, Focusable: func() bool { return true },
-		OnFocus: func() { input.focused = true }, OnBlur: input.release,
-		OnKeyDown:   func(e core.KeyEvent) bool { return input.onKey(e, true) },
-		OnKeyUp:     func(e core.KeyEvent) { input.onKey(e, false) },
-		OnMouseDown: func(e core.MouseButtonEvent) { input.mouse(e, true) },
-		OnMouseUp:   func(e core.MouseButtonEvent) { input.mouse(e, false) },
-		OnMouseMove: input.move, OnWheel: input.wheel,
+	canvas := core.View{TestID: "canvas", Ref: &input.ref,
 		StyleFunc: func() core.Style {
 			g := input.geometry()
-			return core.Style{Width: core.Pt(max(area.Get().Width, core.Points(g.width)*g.scale)),
-				Height: core.Pt(max(area.Get().Height, core.Points(g.height)*g.scale)), Cursor: core.CursorCrosshair}
+			style := core.Style{Width: core.Pt(max(area.Get().Width, core.Points(g.width)*g.scale)),
+				Height: core.Pt(max(area.Get().Height, core.Points(g.height)*g.scale))}
+			if !key.ViewOnly {
+				style.Cursor, style.CursorImage = core.CursorCrosshair, cursor.Get()
+			}
+			return style
 		},
 		Children: []core.Node{core.Dynamic(func(*core.Scope) core.Node {
 			return tileViews(size.Get(), frame.Get, input.geometry, cx.Env().PixelRatio())
 		})},
+	}
+	if !key.ViewOnly {
+		canvas.Focusable = func() bool { return true }
+		canvas.OnFocus, canvas.OnBlur = func() { input.focused = true }, input.release
+		canvas.OnKeyDown = func(e core.KeyEvent) bool { return input.onKey(e, true) }
+		canvas.OnKeyUp = func(e core.KeyEvent) { input.onKey(e, false) }
+		canvas.OnMouseDown = func(e core.MouseButtonEvent) { input.mouse(e, true) }
+		canvas.OnMouseUp = func(e core.MouseButtonEvent) { input.mouse(e, false) }
+		canvas.OnMouseMove, canvas.OnWheel = input.move, input.wheel
 	}
 	viewport := core.Scroll{TestID: "viewport-y", Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Background: core.RGB(0x101921)}, OnLayout: func(b core.Bounds) { area.Set(b.Size) },
 		OnScroll: func(e core.ScrollEvent) { scrollY.Set(e.Offset.Y) },
@@ -59,7 +70,6 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 			g := input.geometry()
 			return core.Style{Height: core.Pt(max(area.Get().Height, core.Points(g.height)*g.scale))}
 		}, Children: []core.Node{canvas}}}}
-	key := v.profile()
 	address, _ := key.address()
 	security := "未加密"
 	if s.TemporaryTrust() {
@@ -83,6 +93,23 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		return button("zoom", label, lucide.Scaling(), func() { input.blur(); original.Set(!original.Get()) })
 	})
 	full := button("fullscreen", "全屏", lucide.Maximize(), func() { input.blur(); desktop.ToggleFullScreen(cx) })
+	refreshing := core.NewSignal(cx, false)
+	refresh := button("refresh-screen", "刷新", lucide.RefreshCw(), func() {
+		input.blur()
+		refreshing.Set(true)
+		go func() {
+			err := s.Refresh()
+			cx.Post(func() {
+				refreshing.Set(false)
+				if err != nil {
+					feedback.Set(err.Error())
+				} else {
+					feedback.Set("已请求刷新完整画面")
+				}
+			})
+		}()
+	})
+	refresh.Disabled = refreshing.Get
 	send := button("send-text", "发送文本", lucide.ClipboardPaste(), func() {
 		input.blur()
 		cx.ReadClipboard(func(value string) {
@@ -103,18 +130,18 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		cx.SetClipboard(value)
 		feedback.Set("已复制到本机剪贴板")
 	})
-	disconnect := button("disconnect", "断开", lucide.Unplug(), func() { input.blur(); s.Disconnect() })
+	disconnect := button("disconnect", "断开", lucide.Unplug(), func() { input.blur(); v.disconnect(s) })
 	disconnect.Style.Color = danger
 	p := newPanel(cx, s, input.blur)
 	v.panel = p
 	// Show the previous destination only on a matching file-enabled reconnect.
 	if review, ok := v.reviews[key]; ok && s.FilesAvailable() {
 		p.review = review
+		p.onReviewed = func() { delete(v.reviews, key) }
 		cx.Post(func() {
 			p.dir.Set(path.Dir(review.target))
 			p.open.Set(true)
-			p.load(p.dir.Get(), "")
-			delete(v.reviews, key)
+			p.load(p.dir.Get(), nil)
 		})
 	}
 	files := button("files", "文件", lucide.PanelRight(), func() { input.blur(); p.toggle() })
@@ -124,7 +151,17 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		files.Disabled = func() bool { return true }
 		files.Tooltip = text("请启用文件传输并连接 RFB 3.6 的 x11vnc", 13, ink)
 	}
-	toolbar := row(8, icon(lucide.Monitor(), 21, teal), identity, zoom, full, send, receive, files, disconnect)
+	var keys, syncText core.Group
+	if key.ViewOnly {
+		send.Disabled = func() bool { return true }
+		files.Disabled = send.Disabled
+		files.Tooltip = text("只读模式下无法使用文件传输", 13, ink)
+		syncText = core.Group{text("只读模式 · 键鼠、发送文本和文件传输已停用", 12, muted)}
+	} else {
+		keys = core.Group{shortcutMenu(input)}
+		syncText = core.Group{clipboardToggle(cx, s, input.blur, feedback)}
+	}
+	toolbar := row(6, icon(lucide.Monitor(), 21, teal), identity, zoom, full, refresh, keys, send, receive, files, disconnect)
 	toolbar.Style.Padding = core.Symmetric(11, 16)
 	status := row(14, core.Text{TestID: "dimensions", Style: core.Style{FontSize: 12, Color: muted}, ContentFunc: func() string {
 		p := size.Get()
@@ -132,12 +169,12 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 			return "等待首帧"
 		}
 		return fmt.Sprintf("%d × %d   ·   %.0f%%", p.X, p.Y, input.geometry().scale*100)
-	}}, core.Text{Style: core.Style{FontSize: 12, Color: teal}, ContentFunc: func() string {
-		if feedback.Get() != "" {
+	}}, core.Text{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), FontSize: 12, Color: teal}, ContentFunc: func() string {
+		if key.ViewOnly || feedback.Get() != "" {
 			return feedback.Get()
 		}
 		return "点击画面操作远程桌面"
-	}})
+	}}, syncText)
 	status.Style.Padding = core.Symmetric(7, 16)
 	content := core.View{Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0)}, Children: []core.Node{viewport, core.Show{When: p.open.Get, Then: p.view}}}
 	return core.View{Style: core.Style{FlexGrow: 1, Background: white}, Children: []core.Node{toolbar, content, status}}

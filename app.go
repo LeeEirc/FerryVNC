@@ -4,7 +4,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
 
 	"github.com/LeeEirc/FerryVNC/internal/session"
@@ -21,24 +20,26 @@ func main() {
 type viewer struct {
 	panel                           *filePanel
 	proxy                           proxyForm
-	reviews                         map[profile]uploadReview
+	reviews                         map[profile]fileReview
 	cx                              *core.Scope
 	life                            context.Context
 	host, port, user, password, msg *core.Signal[string]
 	tls, files, busy                *core.Signal[bool]
+	viewOnly, autoReconnect         *core.Signal[bool]
 	advanced, separateDownloads     *core.Signal[bool]
 	active                          *core.Signal[*session.Session]
 	warning                         *core.Signal[*identityWarning]
 	favorites                       *core.Signal[[]profile]
 	cancel                          context.CancelFunc
-	attempt                         int
+	disconnecting                   bool
 }
 
 func Root(cx *core.Scope) core.Node {
 	desktop.SetTitle(cx, "FerryVNC")
-	v := &viewer{cx: cx, life: cx.Context(), reviews: make(map[profile]uploadReview), proxy: newProxyForm(cx),
+	v := &viewer{cx: cx, life: cx.Context(), reviews: make(map[profile]fileReview), proxy: newProxyForm(cx),
 		host: core.NewSignal(cx, ""), port: core.NewSignal(cx, ""), user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
 		msg: core.NewSignal(cx, ""), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, false), busy: core.NewSignal(cx, false),
+		viewOnly: core.NewSignal(cx, false), autoReconnect: core.NewSignal(cx, false),
 		advanced: core.NewSignal(cx, false), separateDownloads: core.NewSignal(cx, false),
 		active: core.NewSignal[*session.Session](cx, nil), warning: core.NewSignal[*identityWarning](cx, nil),
 		favorites: core.NewSignalFunc[[]profile](cx, nil, nil),
@@ -67,10 +68,13 @@ func Root(cx *core.Scope) core.Node {
 }
 
 func (v *viewer) profile() profile {
+	readOnly := v.viewOnly != nil && v.viewOnly.Get()
+	files := v.files.Get() && !readOnly
 	return profile{
-		Host: v.host.Get(), Port: v.port.Get(), User: v.user.Get(), TLS: v.tls.Get(), Files: v.files.Get(),
+		Host: v.host.Get(), Port: v.port.Get(), User: v.user.Get(), TLS: v.tls.Get(), Files: files,
+		ViewOnly: readOnly, AutoReconnect: v.autoReconnect != nil && v.autoReconnect.Get(),
 		Proxy:             v.proxy.config(),
-		SeparateDownloads: v.files.Get() && v.separateDownloads != nil && v.separateDownloads.Get(),
+		SeparateDownloads: files && v.separateDownloads != nil && v.separateDownloads.Get(),
 	}
 }
 func (v *viewer) newConnection() {
@@ -81,9 +85,11 @@ func (v *viewer) choose(p profile) {
 	v.port.Set(p.Port)
 	v.user.Set(p.User)
 	v.tls.Set(p.TLS)
+	v.viewOnly.Set(p.ViewOnly)
+	v.autoReconnect.Set(p.AutoReconnect)
 	v.files.Set(p.Files)
 	v.proxy.load(p.Proxy)
-	v.advanced.Set(p.Proxy.Kind != "" || p.TLS || (p.Files && p.SeparateDownloads))
+	v.advanced.Set(p.Proxy.Kind != "" || p.TLS || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
 	v.separateDownloads.Set(p.Files && p.SeparateDownloads)
 	v.password.Set("")
 	v.msg.Set("")
@@ -133,62 +139,13 @@ func (v *viewer) connect() {
 	}
 	v.password.Set("")
 	v.proxy.password.Set("")
-	v.busy.Set(true)
-	v.msg.Set("")
-	v.attempt++
-	attempt := v.attempt
-	ctx, cancel := context.WithCancel(v.life)
-	v.cancel = cancel
-	go func() {
-		s, err := v.dial(ctx, address, options)
-		v.cx.Post(func() {
-			if attempt != v.attempt {
-				return
-			}
-			v.busy.Set(false)
-			if err != nil {
-				cancel()
-				v.msg.Set("连接失败，" + err.Error())
-				return
-			}
-			v.active.Set(s)
-		})
-		if err != nil {
-			return
-		}
-		<-s.Done()
-		s.Close()
-		v.cx.Post(func() {
-			if v.active.Get() != s {
-				return
-			}
-			v.active.Set(nil)
-			cancel()
-			if s.Err() != context.Canceled {
-				v.msg.Set(fmt.Sprintf("已断开，%v", s.Err()))
-			}
-			if v.panel != nil {
-				for _, task := range v.panel.tasks {
-					st := task.Status()
-					if st.State == session.Unknown {
-						v.reviews[p] = uploadReview{target: st.Remote, temporary: st.Temporary}
-						v.msg.Set(st.Err.Error())
-						break
-					}
-					if st.Upload && st.Err != nil && st.State != session.Skipped && st.State != session.Paused {
-						v.msg.Set(fileError(st.Err))
-					}
-				}
-				v.panel = nil
-			}
-		})
-	}()
+	v.startSession(p, address, options, 0)
 }
 
 func (v *viewer) cancelDial() {
-	v.attempt++
 	v.cancel()
 	v.warning.Set(nil)
+	v.msg.Set("")
 	v.busy.Set(false)
 }
 
@@ -231,7 +188,7 @@ func (v *viewer) login() core.Node {
 		row(14, labeled("主机", host), portField),
 		row(14, labeled("用户名", user), labeled("密码", pass)),
 		core.View{Style: core.Style{Gap: 9}, Children: []core.Node{
-			row(10, toggle("enable-files", "x11vnc 文件传输", v.files, v.busy.Get), core.Dynamic(v.advancedButton)),
+			row(10, core.Dynamic(v.fileOption), core.Dynamic(v.advancedButton)),
 			core.Text{Style: core.Style{FontSize: 13, Color: muted}, ContentFunc: func() string {
 				if v.tls.Get() {
 					return "严格模式下只连接证书受信任的 TLS 服务器。"
@@ -244,7 +201,7 @@ func (v *viewer) login() core.Node {
 		core.Show{When: func() bool { return v.msg.Get() != "" }, Then: func(*core.Scope) core.Node {
 			return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
 				core.Text{TestID: "error", ContentFunc: v.msg.Get, Style: core.Style{Color: danger, FontSize: 13}},
-				core.Show{When: v.files.Get, Then: func(*core.Scope) core.Node {
+				core.Show{When: func() bool { return v.files.Get() && !v.viewOnly.Get() && !v.busy.Get() }, Then: func(*core.Scope) core.Node {
 					return button("desktop-only", "仅连接桌面", lucide.Monitor(), func() { v.files.Set(false); v.connect() })
 				}},
 			}}
@@ -255,17 +212,29 @@ func (v *viewer) login() core.Node {
 	}}
 }
 
+func (v *viewer) fileOption(*core.Scope) core.Node {
+	if !v.viewOnly.Get() {
+		return toggle("enable-files", "x11vnc 文件传输", v.files, v.busy.Get)
+	}
+	b := button("enable-files", "只读查看 · 文件传输已停用", lucide.Eye(), func() {})
+	b.Disabled = func() bool { return true }
+	return b
+}
+
 func (v *viewer) advancedButton(*core.Scope) core.Node {
 	label, chevron := "高级选项", lucide.ChevronRight()
 	if v.advanced.Get() {
 		chevron = lucide.ChevronDown()
 	} else if kind := v.proxy.kind.Get(); kind != "" {
 		label += " · " + proxyName(kind)
-		if v.separateDownloads.Get() {
+		if !v.viewOnly.Get() && v.separateDownloads.Get() {
 			label += " · 独立下载"
 		}
-	} else if v.separateDownloads.Get() {
+	} else if !v.viewOnly.Get() && v.separateDownloads.Get() {
 		label += " · 独立下载已开启"
+	}
+	if !v.advanced.Get() && v.autoReconnect.Get() {
+		label += " · 自动重连"
 	}
 	show := button("advanced", label, chevron, func() { v.advanced.Set(!v.advanced.Get()) })
 	show.Disabled = v.busy.Get
@@ -278,7 +247,12 @@ func (v *viewer) advancedOptions(*core.Scope) core.Node {
 	return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
 		core.Dynamic(v.proxyOptions),
 		toggle("tls", "仅允许受信任的 TLS 连接", v.tls, v.busy.Get),
-		core.Show{When: v.files.Get, Then: func(*core.Scope) core.Node {
+		row(8, toggle("view-only", "只读查看", v.viewOnly, v.busy.Get),
+			toggle("auto-reconnect", "自动重连", v.autoReconnect, v.busy.Get)),
+		core.Show{When: v.autoReconnect.Get, Then: func(*core.Scope) core.Node {
+			return text("仅在本次会话中保留凭据。断线后每隔 2 秒重试，最多 3 次。\n不自动恢复文件任务，临时信任证书时需手动重连。", 13, muted)
+		}},
+		core.Show{When: func() bool { return v.files.Get() && !v.viewOnly.Get() }, Then: func(*core.Scope) core.Node {
 			return core.View{Style: core.Style{Gap: 9}, Children: []core.Node{
 				toggle("separate-downloads", "独立下载连接（需 x11vnc -shared）", v.separateDownloads, v.busy.Get),
 				core.Show{When: v.separateDownloads.Get, Then: func(*core.Scope) core.Node {

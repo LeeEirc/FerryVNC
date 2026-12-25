@@ -70,31 +70,33 @@ func TestSeparateDownloadDialFailure(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		done := make(chan error, 1)
+		var live *Session
 		go func() {
 			s, err := Dial(ctx, target, Options{Files: true, SeparateDownloads: true, Dial: dial})
-			if s != nil {
-				s.Close()
-			}
+			live = s
 			done <- err
 		}()
 		if failAt == 2 {
-			desktop := testpeer.Accept(t, ln, 6)
-			wantClosed(t, desktop)
+			desktop := peer{testpeer.Accept(t, ln, 6), t}
+			if err := <-done; err != nil || calls != 2 || live == nil || !live.DownloadFallback() {
+				t.Fatalf("expected fallback, calls=%d, err=%v", calls, err)
+			}
+			desktop.frame(live)
+			browse(t, live, desktop)
+			live.Close()
+		} else if err := <-done; !errors.Is(err, denied) || calls != 1 || live != nil {
+			t.Fatalf("failed first dial: got %d calls, err=%v", calls, err)
 		}
-		err := <-done
 		cancel()
-		if !errors.Is(err, denied) || calls != failAt {
-			t.Fatalf("failed dial %d: got %d calls, err=%v", failAt, calls, err)
-		}
 	}
 }
 
 func TestSeparateDownloadWrongDesktop(t *testing.T) {
 	s, desktop, files, err := dialSeparate(t, "another desktop")
-	if err == nil || s != nil {
-		t.Fatal("accepted a different desktop")
+	if err != nil || s == nil || !s.DownloadFallback() {
+		t.Fatal("did not discard a different desktop", err)
 	}
-	wantClosed(t, desktop.Peer)
+	desktop.frame(s)
 	wantClosed(t, files)
 }
 
@@ -226,12 +228,67 @@ func TestSeparateDownloadInterrupted(t *testing.T) {
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 				t.Fatal("incomplete download left behind", entries, err)
 			}
-			if s.FilesAvailable() {
-				t.Fatal("lost file reply boundary")
-			}
 			if action != "close" {
+				if !s.FilesAvailable() || !s.DownloadFallback() {
+					t.Fatal("healthy desktop channel not available")
+				}
 				desktop.frame(s)
+				go func() { done <- s.Download(t.Context(), "/b", filepath.Join(dir, "b"), nil) }()
+				if got := desktop.Request(uvft.Request); got != "C:\\b" {
+					t.Fatal(got)
+				}
+				desktop.FT(uvft.Header, 0, 0, "C:\\b")
+				desktop.Send([]byte{0, 0, 0, 0})
+				desktop.Request(uvft.Header)
+				desktop.FT(uvft.End, 0, 0, "")
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
+}
+
+func TestDownloadRateProbe(t *testing.T) {
+	s, desktop, files, err := dialSeparate(t, testpeer.DesktopName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browse(t, s, desktop)
+	dst := filepath.Join(t.TempDir(), "a")
+	done := make(chan error, 1)
+	go func() { done <- s.Download(t.Context(), "/a", dst, nil) }()
+	beginDownload(t, files, 2)
+	s.Key('z', true)
+	desktop.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'z'})
+	desktop.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+	files.FT(uvft.Block, 0, 0, "x")
+	files.Want([]byte{0, 0, 0, 0, 8, 8, 0, 1, 0, 7, 0, 7, 0, 3, 5, 2, 0, 0, 0, 0})
+	files.Want([]byte{2, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 0})
+	files.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	// Eight responses, then a file block and no further screen requests.
+	for i := range 8 {
+		files.Send([]byte{0, 0, 0, 2,
+			0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0xff,
+			0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 16, 0, 0, 0, 2, 1, 2})
+		if i < 7 {
+			files.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		}
+	}
+	files.FT(uvft.Block, 0, 0, "y")
+	files.FT(uvft.End, 0, 0, "")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dst); string(b) != "xy" || err != nil {
+		t.Fatal(b, err)
+	}
+	select {
+	case <-s.Frames():
+		t.Fatal("auxiliary pixels leaked into desktop")
+	default:
+	}
+	desktop.frame(s)
+	s.Close()
+	wantClosed(t, files)
 }

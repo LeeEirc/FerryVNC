@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -358,4 +359,18 @@ func TestCoalescedFrames(t *testing.T) {
 	if len(next) > 256 || !a.In(next[0]) || !b.In(next[0]) {
 		t.Fatal("failed to compact pending changes")
 	}
+}
+
+func TestOversizedExtendedClipboardKeepsDesktop(t *testing.T) {
+	s, p := connect(t, false, 3)
+	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0})
+	p.Want([]byte{6, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0})
+	if s.SetClipboard(strings.Repeat("\n", 8<<20)) == nil {
+		t.Fatal("sent clipboard that expands beyond the protocol limit")
+	}
+	if err := s.SetClipboard("中文"); err != nil {
+		t.Fatal(err)
+	}
+	p.Want([]byte{6, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1})
+	p.frame(s)
 }

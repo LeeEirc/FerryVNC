@@ -43,6 +43,9 @@ func (c *Client) command(ctx context.Context, action, reply byte, payload string
 		return c.stop(fmt.Errorf("命令回执不符 %d %q", m.Param, m.Data))
 	}
 	if m.Size != 0 {
+		if action == 4 {
+			return errors.New("远端删除失败，请检查写权限和目录是否为空")
+		}
 		return errors.New("远端操作失败，请检查目录权限和重名文件")
 	}
 	return nil
