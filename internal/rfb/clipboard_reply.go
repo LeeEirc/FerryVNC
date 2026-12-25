@@ -11,6 +11,7 @@ type clipboardReply struct {
 	flags uint32
 	text  string // snapshot for Provide only
 	count uint64
+	done  chan error // local announcement, ordered before subsequent input
 }
 
 type clipboardQueue struct {
@@ -74,6 +75,9 @@ func (q *clipboardQueue) sent() bool {
 	if q.pending[0].count != 0 {
 		return false
 	}
+	if done := q.pending[0].done; done != nil {
+		done <- nil
+	}
 	q.pendingBytes -= len(q.pending[0].text)
 	q.pending[0] = clipboardReply{}
 	q.pending = q.pending[1:]
@@ -84,6 +88,11 @@ func (q *clipboardQueue) sent() bool {
 func (q *clipboardQueue) close() {
 	q.mu.Lock()
 	q.closed = true
+	for _, reply := range q.pending {
+		if reply.done != nil {
+			reply.done <- context.Canceled
+		}
+	}
 	q.pending = nil
 	q.pendingBytes = 0
 	q.changed.Broadcast()
@@ -92,15 +101,17 @@ func (q *clipboardQueue) close() {
 
 func (c *Conn) replyClipboard(flags uint32, text string) error {
 	reply := clipboardReply{flags: flags, text: text, count: 1}
-	q := c.clip.replies
-	if q == nil {
-		msg, err := reply.encode()
-		if err != nil {
-			return err
-		}
-		return c.send(msg)
+	if q := c.clip.replies; q != nil {
+		return q.enqueue(reply)
 	}
+	msg, err := reply.encode()
+	if err != nil {
+		return err
+	}
+	return c.send(msg)
+}
 
+func (q *clipboardQueue) enqueue(reply clipboardReply) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for !q.closed {
@@ -108,14 +119,14 @@ func (c *Conn) replyClipboard(flags uint32, text string) error {
 		// response and its position relative to Peek and capability changes.
 		if n := len(q.pending); n != 0 {
 			last := &q.pending[n-1]
-			if last.flags == flags && last.text == text {
+			if last.done == nil && reply.done == nil && last.flags == reply.flags && last.text == reply.text {
 				last.count++
 				return nil
 			}
 		}
-		if len(q.pending) < maxClipboardReplies && q.pendingBytes+len(text) <= 2*maxText {
+		if len(q.pending) < maxClipboardReplies && q.pendingBytes+len(reply.text) <= 2*maxText {
 			q.pending = append(q.pending, reply)
-			q.pendingBytes += len(text)
+			q.pendingBytes += len(reply.text)
 			q.changed.Signal()
 			return nil
 		}
