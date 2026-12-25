@@ -1,8 +1,10 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,12 +15,15 @@ type stalledClipboard struct {
 	net.Conn
 	started, resume chan struct{}
 	unblock         func()
+	first           sync.Once
 }
 
 func (c *stalledClipboard) Write(b []byte) (int, error) {
 	if len(b) >= 12 && b[0] == 6 && b[8] == 16 { // Extended Clipboard Provide
-		close(c.started)
-		<-c.resume
+		c.first.Do(func() {
+			close(c.started)
+			<-c.resume
+		})
 	}
 	return c.Conn.Write(b)
 }
@@ -42,18 +47,21 @@ func TestDesktopDuringClipboardReply(t *testing.T) {
 	s.TakeDamage()
 	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0})
 	p.Want([]byte{6, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0})
-	if err := s.SetClipboard("local text"); err != nil {
+	if err := s.SetClipboard(strings.Repeat("x", 12<<20)); err != nil {
 		t.Fatal(err)
 	}
 	p.Want([]byte{6, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1})
-	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 252, 2, 0, 0, 1})
+	request := []byte{3, 0, 0, 0, 255, 255, 255, 252, 2, 0, 0, 1}
+	p.Send(request)
 	select {
 	case <-c.started:
-	case <-time.After(time.Second):
+	case <-time.After(4 * time.Second):
 		t.Fatal("missing clipboard reply")
 	}
-	// All three actions need a reply but none may stall the next frame.
-	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1})
+	// Three requests for the same 12 MiB snapshot and 34 notifications
+	// used to disconnect on the byte and message limits respectively.
+	p.Send(bytes.Repeat(request, 2))
+	p.Send(bytes.Repeat([]byte{3, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1}, 34))
 	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 252, 4, 0, 0, 0})
 	p.Send([]byte{3, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0})
 	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 47, 22, 33, 0})
@@ -64,6 +72,8 @@ func TestDesktopDuringClipboardReply(t *testing.T) {
 				t.Error("stale frame")
 			}
 		})
+	case <-s.Done():
+		t.Fatal(s.Err())
 	case <-time.After(time.Second):
 		t.Fatal("clipboard reply blocked incoming frame")
 	}

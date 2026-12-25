@@ -1,9 +1,9 @@
 package rfb
 
 import (
+	"bufio"
 	"bytes"
 	"compress/zlib"
-	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -30,68 +30,7 @@ type clipboard struct {
 	sync.Mutex
 	extended, utf8 bool
 	text           string
-	replies        chan clipboardReply // set before Receive starts
-	pendingBytes   int
-}
-
-type clipboardReply struct {
-	flags uint32
-	text  string // snapshot for Provide only
-}
-
-// ClipboardWriter enables asynchronous replies. Call once before Receive and
-// run the returned worker for the life of the connection. A single worker
-// preserves reply order without waiting for input or upload writes in Receive.
-func (c *Conn) ClipboardWriter(ctx context.Context, onError func(error)) func() {
-	replies := make(chan clipboardReply, 32)
-	c.clip.replies = replies
-	return func() {
-		for ctx.Err() == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case reply := <-replies:
-				err := c.sendClipboardReply(reply)
-				c.clip.Lock()
-				c.clip.pendingBytes -= len(reply.text)
-				c.clip.Unlock()
-				if err != nil {
-					onError(err)
-					return
-				}
-			}
-		}
-	}
-}
-
-func (c *Conn) replyClipboard(flags uint32, text string) error {
-	reply := clipboardReply{flags: flags, text: text}
-	if c.clip.replies == nil {
-		return c.sendClipboardReply(reply)
-	}
-	// Bound both the number of messages and the text retained by pending
-	// requests. Never silently discard a reply or block the only reader.
-	c.clip.Lock()
-	defer c.clip.Unlock()
-	if c.clip.pendingBytes+len(text) <= 2*maxText {
-		select {
-		case c.clip.replies <- reply:
-			c.clip.pendingBytes += len(text)
-			return nil
-		default:
-		}
-	}
-	return errors.New("rfb: clipboard reply queue full")
-}
-
-func (c *Conn) sendClipboardReply(reply clipboardReply) error {
-	if reply.flags&clipCaps != 0 {
-		return c.clipAction(reply.flags, make([]byte, 4))
-	}
-	if reply.flags&clipProvide != 0 {
-		return c.provide(reply.text)
-	}
-	return c.clipAction(reply.flags, nil)
+	replies        *clipboardQueue // set before Receive starts
 }
 
 func (c *Conn) UTF8Clipboard() bool {
@@ -130,7 +69,7 @@ func (c *Conn) SetClipboard(text string) error {
 	}
 	c.clip.Unlock()
 	if extended {
-		return c.clipAction(clipNotify|clipText, nil)
+		return c.send(clipAction(clipNotify|clipText, nil))
 	}
 	buf := make([]byte, 8, len(text)+8)
 	buf[0] = 6
@@ -150,13 +89,10 @@ func (c *Conn) SetClipboard(text string) error {
 
 // Negative lengths select the Extended Clipboard wire format. The length
 // counts the four bytes of flags as well as any action payload.
-func (c *Conn) clipAction(flags uint32, data []byte) error {
-	if len(data) > maxText-4 {
-		return invalid("extended clipboard too large")
-	}
+func clipAction(flags uint32, data []byte) []byte {
 	b := binary.BigEndian.AppendUint32([]byte{6, 0, 0, 0}, uint32(-4-len(data)))
 	b = binary.BigEndian.AppendUint32(b, flags)
-	return c.send(append(b, data...))
+	return append(b, data...)
 }
 
 func (c *Conn) cutText() (Event, error) {
@@ -239,31 +175,48 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 	return nil, nil
 }
 
-func (c *Conn) provide(text string) error {
+func (r clipboardReply) encode() ([]byte, error) {
+	if r.flags&clipCaps != 0 {
+		return clipAction(r.flags, make([]byte, 4)), nil
+	}
+	if r.flags&clipProvide == 0 {
+		return clipAction(r.flags, nil), nil
+	}
+	text := r.text
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\n", "\r\n") + "\x00"
 	if len(text) > maxText {
-		return invalid("clipboard text too large")
+		return nil, invalid("clipboard text too large")
 	}
 	var b bytes.Buffer
 	z := zlib.NewWriter(&b)
 	binary.Write(z, binary.BigEndian, uint32(len(text)))
 	io.WriteString(z, text)
 	if err := z.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return c.clipAction(clipProvide|clipText, b.Bytes())
+	if b.Len() > maxText-4 {
+		return nil, invalid("extended clipboard too large")
+	}
+	return clipAction(r.flags, b.Bytes()), nil
 }
 
 func unpackText(data []byte) (string, error) {
-	z, err := zlib.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return "", invalid("clipboard compression: %v", err)
-	}
-	defer z.Close()
-	raw, err := io.ReadAll(io.LimitReader(z, maxText+5))
-	if err != nil || len(raw) < 4 || len(raw) > maxText+4 {
+	// TigerVNC flushes each Provide without closing the zlib stream. Use
+	// a fresh inflater per message so a real end still verifies Adler-32.
+	var inflater blockInflater
+	var stream zStream
+	var raw []byte
+	err := inflater.block(bufio.NewReader(bytes.NewReader(data)), len(data), &stream, func(src *bufio.Reader) (err error) {
+		// block rejects any decompressed bytes left beyond this limit.
+		raw, err = io.ReadAll(io.LimitReader(src, maxText+4))
+		return err
+	})
+	if err != nil || len(raw) < 4 {
 		return "", invalid("clipboard payload")
+	}
+	if !stream.ended && !bytes.HasSuffix(data, []byte{0, 0, 0xff, 0xff}) {
+		return "", invalid("missing clipboard sync flush")
 	}
 	// Text is the first format. Other formats, if present, follow it.
 	n := binary.BigEndian.Uint32(raw)
