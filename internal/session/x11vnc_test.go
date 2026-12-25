@@ -35,7 +35,10 @@ func TestX11VNCRoundTrip(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	s, err := Dial(ctx, addr, Options{Files: true, Password: strings.TrimRight(string(secret), "\r\n")})
+	s, err := Dial(ctx, addr, Options{
+		Files: true, Password: strings.TrimRight(string(secret), "\r\n"),
+		SeparateDownloads: os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

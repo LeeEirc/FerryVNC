@@ -42,8 +42,48 @@ func mockLogin(t *testing.T) (*nsgotest.App, net.Listener) {
 	a.Type("id:host", host)
 	a.Clear("id:port")
 	a.Type("id:port", port)
-	a.Press("id:enable-files")
 	return a, ln
+}
+
+func TestDefaultConnectionWithoutFileAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		minor int
+	}{{"unsupported", 3}, {"denied", 6}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, ln := mockLogin(t)
+			defer ln.Close()
+			a.Press("id:connect")
+			p := testpeer.Accept(t, ln, tc.minor)
+			a.WaitFor("id:files", 3*time.Second)
+			// The first frame must be acknowledged without a file probe.
+			frame := func() {
+				p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0})
+				p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+			}
+			frame()
+			if tc.minor == 6 {
+				a.Press("id:files")
+				p.Request(7)
+				frame() // Still receiving updates while the permission check is pending.
+				p.FT(14, 0, 0, "")
+				a.WaitFor("id:file-error", 3*time.Second)
+				a.Press("id:files")
+			} else if !a.Find("id:files").Props.Disabled {
+				t.Fatal("file transfer available on an unsupported server")
+			}
+			frame()
+			a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+			a.MouseDown("id:canvas", core.MouseButtonLeft)
+			a.MouseUp("id:canvas", core.MouseButtonLeft)
+			if b := p.ReadN(12); b[0] != 5 || b[1] != 1 || b[6] != 5 || b[7] != 0 {
+				t.Fatalf("mouse click: %x", b)
+			}
+			a.KeyDown("a")
+			a.KeyUp("a")
+			p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a', 4, 0, 0, 0, 0, 0, 0, 'a'})
+		})
+	}
 }
 
 func TestFilePanel(t *testing.T) {

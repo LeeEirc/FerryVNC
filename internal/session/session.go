@@ -1,11 +1,14 @@
-// Package session owns one RFB reader and the lifetime of a desktop connection.
+// Package session owns a desktop session and one reader per RFB connection.
 package session
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
+	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
@@ -13,14 +16,19 @@ import (
 )
 
 type Options struct {
+	Dial              func(context.Context, string, string) (net.Conn, error)
 	User, Password    string
 	RequireTLS, Files bool
+	CertificatePin    *[32]byte
+	// SeparateDownloads requires an x11vnc server configured with -shared.
+	SeparateDownloads bool
 }
 
 type Session struct {
 	ctx             context.Context
 	cancel          context.CancelCauseFunc
 	conn            *rfb.Conn
+	temporaryTrust  bool
 	workers         sync.WaitGroup
 	frames          chan struct{}
 	damage          []image.Rectangle
@@ -32,6 +40,10 @@ type Session struct {
 	buttons         byte
 	wake            chan struct{}
 	files           *uvft.Client
+	downloads       *uvft.Client
+	stopDownloads   context.CancelCauseFunc
+	downloading     atomic.Bool
+	lastRequest     time.Time // guarded by dispatch
 	slot            chan struct{}
 	pending         []*Task
 	queued, changed chan struct{}
@@ -40,7 +52,10 @@ type Session struct {
 func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	dial, stop := context.WithTimeout(ctx, 15*time.Second)
 	defer stop()
-	cfg := rfb.Config{User: opt.User, RequireTLS: opt.RequireTLS, Password: func() (string, error) { return opt.Password, nil }}
+	cfg := rfb.Config{
+		Dial: opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
+		Password: func() (string, error) { return opt.Password, nil },
+	}
 	if opt.Files {
 		cfg.ReadExtension = uvft.ReadServer
 	}
@@ -50,7 +65,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	}
 	life, cancel := context.WithCancelCause(ctx)
 	s := &Session{
-		ctx: life, cancel: cancel, conn: conn,
+		ctx: life, cancel: cancel, conn: conn, temporaryTrust: opt.CertificatePin != nil,
 		frames: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
@@ -59,11 +74,55 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		conn.SetWriteBuffer(32 << 10)
 		s.files = uvft.NewClient(life, conn, s.flushInput)
 	}
+	// Drain the first frame before x11vnc blocks on a full desktop socket.
 	s.workers.Go(func() { <-life.Done(); conn.Close() })
 	s.workers.Go(s.receive)
+	if s.files != nil && opt.SeparateDownloads {
+		if err := s.openDownloads(dial, address, cfg); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("独立下载连接失败，请检查服务端 -shared 设置或关闭独立下载：%w", err)
+		}
+		if err := s.Err(); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("建立独立下载连接时桌面已断开，请检查服务端 -shared 设置：%w", err)
+		}
+	}
 	s.workers.Go(s.sendInput)
 	s.workers.Go(s.runQueue)
 	return s, nil
+}
+
+// x11vnc streams the whole file after a single acknowledgement. Keep that
+// backlog off the desktop socket, without retaining credentials for redials.
+func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Config) error {
+	cfg.NoFramebuffer = true
+	cfg.RequireTLS = cfg.RequireTLS || s.conn.Secure()
+	conn, err := rfb.Dial(ctx, address, &cfg)
+	if err != nil {
+		return err
+	}
+	if conn.AdvertisedMinor() != 6 || conn.Name() != s.conn.Name() {
+		conn.Close()
+		return errors.New("两次连接的 RFB 版本或桌面名不匹配")
+	}
+	life, stop := context.WithCancelCause(s.ctx)
+	s.stopDownloads = stop
+	s.downloads = uvft.NewClient(life, conn, nil)
+	s.workers.Go(func() { <-life.Done(); conn.Close() })
+	s.workers.Go(func() {
+		for {
+			event, err := conn.Receive()
+			if err != nil {
+				stop(err)
+				s.notify()
+				return
+			}
+			if msg, ok := event.(uvft.Message); ok {
+				s.downloads.Deliver(msg)
+			}
+		}
+	})
+	return nil
 }
 
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
@@ -76,6 +135,7 @@ func (s *Session) Close() {
 	<-s.slot
 }
 func (s *Session) Secure() bool                   { return s.conn.Secure() }
+func (s *Session) TemporaryTrust() bool           { return s.temporaryTrust }
 func (s *Session) Frames() <-chan struct{}        { return s.frames }
 func (s *Session) Frame(f func([]byte, int, int)) { s.conn.Frame(f) }
 
@@ -123,7 +183,7 @@ func (s *Session) Clipboard() string {
 	return s.clipboard
 }
 func (s *Session) FilesAvailable() bool {
-	return s.files != nil && !s.files.Disabled() && s.ctx.Err() == nil
+	return s.files != nil && !s.files.Disabled() && (s.downloads == nil || !s.downloads.Disabled())
 }
 
 func (s *Session) receive() {
@@ -164,6 +224,10 @@ func (s *Session) acquire(ctx context.Context) error {
 	case <-s.ctx.Done():
 		return s.Err()
 	case s.slot <- struct{}{}:
+		if !s.FilesAvailable() {
+			s.release()
+			return uvft.ErrDisabled
+		}
 		return nil
 	}
 }
@@ -185,7 +249,22 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 		return err
 	}
 	defer s.release()
-	return s.files.Download(ctx, remote, local, progress)
+	if s.downloads == nil {
+		return s.files.Download(ctx, remote, local, progress)
+	}
+	if !s.files.Allowed() {
+		return uvft.ErrDisabled
+	}
+	err := s.downloads.Open(ctx)
+	if err == nil {
+		s.downloading.Store(true)
+		err = s.downloads.Download(ctx, remote, local, progress)
+		s.downloading.Store(false)
+	}
+	if s.downloads.Disabled() {
+		s.stopDownloads(err)
+	}
+	return err
 }
 
 func (s *Session) Mkdir(ctx context.Context, dir, child string) error {

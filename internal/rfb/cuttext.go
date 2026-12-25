@@ -1,0 +1,192 @@
+package rfb
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
+	"io"
+	"math/bits"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+const (
+	maxText     = 16 << 20
+	clipText    = 1
+	clipCaps    = 1 << 24
+	clipRequest = 1 << 25
+	clipPeek    = 1 << 26
+	clipNotify  = 1 << 27
+	clipProvide = 1 << 28
+)
+
+type clipboard struct {
+	sync.Mutex
+	extended, utf8 bool
+	text           string
+}
+
+func (c *Conn) UTF8Clipboard() bool {
+	c.clip.Lock()
+	defer c.clip.Unlock()
+	return c.clip.utf8
+}
+
+func (c *Conn) SetClipboard(text string) error {
+	if len(text) > maxText {
+		return invalid("clipboard too large")
+	}
+	c.clip.Lock()
+	extended, unicode := c.clip.extended, c.clip.utf8
+	c.clip.text = text
+	c.clip.Unlock()
+	if extended {
+		return c.clipAction(clipNotify|clipText, nil)
+	}
+	buf := make([]byte, 8, len(text)+8)
+	buf[0] = 6
+	if unicode {
+		buf = append(buf, text...)
+	} else {
+		for _, ch := range text {
+			if ch > 255 {
+				ch = '?'
+			}
+			buf = append(buf, byte(ch))
+		}
+	}
+	binary.BigEndian.PutUint32(buf[4:], uint32(len(buf)-8))
+	return c.send(buf)
+}
+
+// Negative lengths select the Extended Clipboard wire format. The length
+// counts the four bytes of flags as well as any action payload.
+func (c *Conn) clipAction(flags uint32, data []byte) error {
+	if len(data) > maxText-4 {
+		return invalid("extended clipboard too large")
+	}
+	b := binary.BigEndian.AppendUint32([]byte{6, 0, 0, 0}, uint32(-4-len(data)))
+	b = binary.BigEndian.AppendUint32(b, flags)
+	return c.send(append(b, data...))
+}
+
+func (c *Conn) cutText() (Event, error) {
+	var header [7]byte
+	if _, err := io.ReadFull(c.r, header[:]); err != nil {
+		return nil, err
+	}
+	n := int32(binary.BigEndian.Uint32(header[3:]))
+	if n > maxText || n < -maxText {
+		return nil, invalid("clipboard size %d", n)
+	}
+	count := n
+	if n < 0 {
+		count = -n
+	}
+	data := make([]byte, count)
+	if _, err := io.ReadFull(c.r, data); err != nil {
+		return nil, err
+	}
+	if n < 0 {
+		if len(data) < 4 {
+			return nil, invalid("missing clipboard flags")
+		}
+		return c.clipMessage(binary.BigEndian.Uint32(data), data[4:])
+	}
+
+	if c.UTF8Clipboard() && utf8.Valid(data) {
+		return ClipboardEvent{Text: string(data)}, nil
+	}
+	var out strings.Builder
+	out.Grow(len(data))
+	for _, ch := range data {
+		out.WriteRune(rune(ch))
+	}
+	return ClipboardEvent{Text: out.String()}, nil
+}
+
+func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
+	hasText := flags&clipText != 0
+	if flags&clipCaps != 0 {
+		if len(data) != 4*bits.OnesCount16(uint16(flags)) {
+			return nil, invalid("clipboard capabilities")
+		}
+		extended := hasText && flags&clipNotify != 0 && flags&clipProvide != 0
+		// LibVNCServer's 3.6 file-transfer mode can accept UTF-8 CutText
+		// even though its capability set omits Notify.
+		legacyUTF8 := c.minor == 6 && flags == 0x17000001
+		c.clip.Lock()
+		c.clip.extended, c.clip.utf8 = extended, extended || legacyUTF8
+		c.clip.Unlock()
+		return nil, c.clipAction(clipCaps|clipRequest|clipPeek|clipNotify|clipProvide|clipText, make([]byte, 4))
+	}
+	c.clip.Lock()
+	text := c.clip.text
+	c.clip.Unlock()
+	switch flags >> 24 {
+	case clipPeek >> 24:
+		if text != "" {
+			return nil, c.clipAction(clipNotify|clipText, nil)
+		}
+		return nil, c.clipAction(clipNotify, nil)
+	case clipNotify >> 24:
+		if hasText {
+			return nil, c.clipAction(clipRequest|clipText, nil)
+		}
+	case clipRequest >> 24:
+		if hasText {
+			return nil, c.provide(text)
+		}
+	case clipProvide >> 24:
+		if hasText {
+			text, err := unpackText(data)
+			if err != nil {
+				return nil, err
+			}
+			c.clip.Lock()
+			c.clip.text = text
+			c.clip.Unlock()
+			return ClipboardEvent{Text: text}, nil
+		}
+	}
+	return nil, nil
+}
+
+func (c *Conn) provide(text string) error {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\n", "\r\n") + "\x00"
+	if len(text) > maxText {
+		return invalid("clipboard text too large")
+	}
+	var b bytes.Buffer
+	z := zlib.NewWriter(&b)
+	binary.Write(z, binary.BigEndian, uint32(len(text)))
+	io.WriteString(z, text)
+	if err := z.Close(); err != nil {
+		return err
+	}
+	return c.clipAction(clipProvide|clipText, b.Bytes())
+}
+
+func unpackText(data []byte) (string, error) {
+	z, err := zlib.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return "", invalid("clipboard compression: %v", err)
+	}
+	defer z.Close()
+	raw, err := io.ReadAll(io.LimitReader(z, maxText+5))
+	if err != nil || len(raw) < 4 || len(raw) > maxText+4 {
+		return "", invalid("clipboard payload")
+	}
+	// Text is the first format. Other formats, if present, follow it.
+	n := binary.BigEndian.Uint32(raw)
+	if n == 0 || n > uint32(len(raw)-4) {
+		return "", invalid("clipboard text length %d", n)
+	}
+	value := raw[4 : 4+n]
+	if value[n-1] != 0 || !utf8.Valid(value) {
+		return "", invalid("expected NUL-terminated UTF-8")
+	}
+	return strings.ReplaceAll(string(value[:n-1]), "\r\n", "\n"), nil
+}

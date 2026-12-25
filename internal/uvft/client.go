@@ -56,6 +56,8 @@ func (c *Client) Disabled() bool {
 	select {
 	case <-c.stopped:
 		return true
+	case <-c.life.Done():
+		return true
 	default:
 		return false
 	}
@@ -108,7 +110,10 @@ func (c *Client) reply(ctx context.Context, kind byte) (Message, error) {
 	return m, err
 }
 
-// Open is the only place that probes the server. Session calls it on first browse.
+// Allowed reports whether Open succeeded. Like Open, it requires the file slot.
+func (c *Client) Allowed() bool { return c.allowed && !c.Disabled() }
+
+// Open probes the server once per connection.
 func (c *Client) Open(ctx context.Context) error {
 	if c.allowed {
 		return nil
