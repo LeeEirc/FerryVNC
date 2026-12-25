@@ -64,14 +64,14 @@ func TestProfileLimits(t *testing.T) {
 	for _, m := range []Message{
 		{Kind: Offer, Size: Failure, Data: []byte("file")},
 		{Kind: Block, Data: make([]byte, BlockSize+1)},
-		{Kind: Block, Size: 1, Data: []byte{0}},
+		{Kind: Block, Size: 2, Data: []byte{0}},
 		{Kind: End, Data: []byte{1}},
 	} {
 		if _, err := m.MarshalClient(); err == nil {
 			t.Fatalf("accepted unsupported message %d", m.Kind)
 		}
 	}
-	for _, p := range [][]byte{packet(5, 0, 1, []byte{1}, false), packet(5, 0, 0, make([]byte, BlockSize+1), false), packet(6, 0, 0, []byte{1}, false)} {
+	for _, p := range [][]byte{packet(5, 0, 2, []byte{1}, false), packet(5, 0, 0, make([]byte, BlockSize+1), false), packet(6, 0, 0, []byte{1}, false)} {
 		if _, err := ReadServer(p[0], bytes.NewReader(p[1:])); err == nil {
 			t.Fatalf("accepted unsupported reply %d", p[1])
 		}

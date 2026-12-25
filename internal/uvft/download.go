@@ -91,7 +91,7 @@ func (c *Client) Download(ctx context.Context, remote, local string, progress Pr
 }
 
 func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progress Progress) error {
-	if err := c.write(ctx, Message{Kind: Request, Data: []byte(name)}); err != nil {
+	if err := c.write(ctx, Message{Kind: Request, Size: compressedFlag, Data: []byte(name)}); err != nil {
 		return err
 	}
 	header, err := c.reply(ctx, Header)
@@ -107,6 +107,8 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 	if err := c.write(ctx, Message{Kind: Header, Size: header.Size}); err != nil {
 		return c.abort(err)
 	}
+	var decoder blockDecoder
+	defer decoder.close()
 	var done int64
 	total := int64(header.Size)
 	if progress != nil {
@@ -129,14 +131,21 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 		case Abort:
 			return errors.New("服务器中止下载")
 		case Block:
-			if done+int64(len(m.Data)) > total {
-				return c.abort(errors.New("下载超出声明长度"))
-			}
-			n, err := dst.Write(m.Data)
+			data, err := decoder.decode(m)
 			if err != nil {
 				return c.abort(err)
 			}
-			if n != len(m.Data) {
+			if done+int64(len(data)) > total {
+				return c.abort(errors.New("下载超出声明长度"))
+			}
+			if m.Size == compressedFlag {
+				c.receivedCompressed = true
+			}
+			n, err := dst.Write(data)
+			if err != nil {
+				return c.abort(err)
+			}
+			if n != len(data) {
 				return c.abort(io.ErrShortWrite)
 			}
 			done += int64(n)

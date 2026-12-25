@@ -156,6 +156,10 @@ func (c *Client) Upload(ctx context.Context, local, remote string, h UploadHooks
 
 func (c *Client) stream(ctx context.Context, f *os.File, size int64, progress Progress) error {
 	buf := make([]byte, BlockSize)
+	var encoder blockEncoder
+	// A LibVNCServer built without zlib writes a compressed upload block as
+	// received. Never send such a block until this session proves zlib support.
+	compress := c.receivedCompressed || (c.peerZlib != nil && c.peerZlib())
 	if progress != nil {
 		progress(0, size)
 	}
@@ -172,7 +176,11 @@ func (c *Client) stream(ctx context.Context, f *os.File, size int64, progress Pr
 		if err != nil {
 			return fmt.Errorf("源文件读取失败：%w", err)
 		}
-		if err = c.write(ctx, Message{Kind: Block, Data: buf[:n]}); err != nil {
+		m := Message{Kind: Block, Data: buf[:n]}
+		if compress {
+			m = encoder.encode(buf[:n])
+		}
+		if err = c.write(ctx, m); err != nil {
 			return err
 		}
 		done += int64(n)

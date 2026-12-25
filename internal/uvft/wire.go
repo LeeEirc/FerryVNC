@@ -1,4 +1,4 @@
-// Package uvft frames the uncompressed x11vnc subset of UltraVNC FT v2.
+// Package uvft frames the x11vnc subset of UltraVNC FT v2.
 package uvft
 
 import (
@@ -10,22 +10,24 @@ import (
 )
 
 const (
-	messageType             = 7
-	DirectoryRequest byte   = 1
-	DirectoryEntry   byte   = 2
-	Request          byte   = 3
-	Header           byte   = 4
-	Block            byte   = 5
-	End              byte   = 6
-	Abort            byte   = 7
-	Offer            byte   = 8
-	Accept           byte   = 9
-	Command          byte   = 10
-	CommandReturn    byte   = 11
-	Access           byte   = 14
-	Failure          uint32 = 0xffffffff
-	BlockSize               = 8192
-	maxMetadata             = 4096
+	messageType               = 7
+	DirectoryRequest   byte   = 1
+	DirectoryEntry     byte   = 2
+	Request            byte   = 3
+	Header             byte   = 4
+	Block              byte   = 5
+	End                byte   = 6
+	Abort              byte   = 7
+	Offer              byte   = 8
+	Accept             byte   = 9
+	Command            byte   = 10
+	CommandReturn      byte   = 11
+	Access             byte   = 14
+	Failure            uint32 = 0xffffffff
+	BlockSize                 = 8192
+	compressedFlag     uint32 = 1
+	maxCompressedBlock        = BlockSize + 1024
+	maxMetadata               = 4096
 )
 
 // Message is a single FT v2 message. Size may be a status, size or compression flag.
@@ -53,7 +55,7 @@ func ReadServer(typ byte, r io.Reader) (rfb.Event, error) {
 			return nil, fmt.Errorf("uvft: metadata length %d", n)
 		}
 	case Block:
-		if m.Size != 0 || n == 0 || n > BlockSize {
+		if !validBlock(m.Size, int(n)) {
 			return nil, fmt.Errorf("uvft: unsupported block (flag %d, length %d)", m.Size, n)
 		}
 	case Abort, End, Access:
@@ -97,8 +99,8 @@ func (m Message) marshal(buf []byte) ([]byte, error) {
 		if m.Kind == Offer && m.Size == Failure {
 			return nil, fmt.Errorf("uvft: reserved file size")
 		}
-		if m.Kind == Request && m.Size != 0 {
-			return nil, fmt.Errorf("uvft: compression not supported")
+		if m.Kind == Request && m.Size != 0 && m.Size != compressedFlag {
+			return nil, fmt.Errorf("uvft: invalid compression flag")
 		}
 	case Command:
 		if (m.Param != 1 && m.Param != 5) || n == 0 || n > maxMetadata || m.Size != 0 {
@@ -113,7 +115,7 @@ func (m Message) marshal(buf []byte) ([]byte, error) {
 			return nil, fmt.Errorf("uvft: unexpected control payload")
 		}
 	case Block:
-		if n == 0 || n > BlockSize || m.Size != 0 {
+		if !validBlock(m.Size, n) {
 			return nil, fmt.Errorf("uvft: unsupported block")
 		}
 	default:
