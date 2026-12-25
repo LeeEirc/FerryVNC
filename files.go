@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
@@ -15,7 +16,32 @@ import (
 )
 
 // Keep a reminder, never the operation itself.
-type fileReview struct{ target, note string }
+type fileReview struct {
+	target, note string
+	unfinished   int
+	others       []uvft.PendingUpload
+}
+
+func uploadNote(part uvft.PendingUpload, unknown bool) string {
+	if unknown {
+		return "上传改名结果待确认，请核对后再操作。\n目标 " + part.Remote + "\n临时文件 " + part.Temporary
+	}
+	return "上传未完成，目标 " + part.Remote + "\n可能残留临时文件 " + part.Temporary
+}
+
+func (r fileReview) message() string {
+	var lines []string
+	if r.unfinished > 0 {
+		lines = append(lines, fmt.Sprintf("%d 个文件任务未完成，重连不会自动恢复。", r.unfinished))
+	}
+	if r.note != "" {
+		lines = append(lines, r.note)
+	}
+	if n := len(r.others); n > 0 {
+		lines = append(lines, fmt.Sprintf("另有 %d 个临时文件路径，请在任务列表中核对。", n))
+	}
+	return strings.Join(lines, "\n")
+}
 
 // The panel belongs to the desktop scope. Hiding it only disposes its views.
 type filePanel struct {
@@ -30,6 +56,7 @@ type filePanel struct {
 	selected                           map[string]bool
 	selection, revision                *core.Signal[int]
 	tasks                              []*session.Task
+	details                            *core.Signal[*session.Task]
 	listed                             bool
 }
 
@@ -39,6 +66,7 @@ func newPanel(cx *core.Scope, s *session.Session, blur func()) *filePanel {
 		dir: core.NewSignal(cx, "/"), draft: core.NewSignal(cx, "/"), child: core.NewSignal(cx, ""), problem: core.NewSignal(cx, ""),
 		entries: core.NewSignalFunc[[]uvft.Entry](cx, nil, nil), selected: make(map[string]bool),
 		selection: core.NewSignal(cx, 0), revision: core.NewSignal(cx, 0),
+		details: core.NewSignal[*session.Task](cx, nil),
 	}
 	go func() {
 		for {
@@ -77,17 +105,23 @@ func (p *filePanel) load(dir string, change func() error) {
 		if change != nil {
 			err = change()
 		}
+		applied := change != nil && err == nil
 		var entries []uvft.Entry
 		if err == nil {
 			entries, err = p.s.List(p.ctx, dir)
 		}
 		p.cx.Post(func() {
-			p.busy.Set(false)
+			defer p.busy.Set(false)
 			if err != nil {
-				p.problem.Set(fileError(err))
-				return
+				if !applied {
+					p.problem.Set(fileError(err))
+					return
+				}
+				// The old listing no longer describes the remote directory.
+				p.problem.Set("操作已完成，目录刷新失败，请重新刷新。\n" + fileError(err))
+				entries = nil
 			}
-			p.listed = true
+			p.listed = err == nil
 			p.dir.Set(dir)
 			p.entries.Set(entries)
 			p.editing.Set(false)
@@ -409,7 +443,7 @@ func (p *filePanel) taskView() core.Node {
 	header := core.Dynamic(func(*core.Scope) core.Node {
 		_ = p.revision.Get()
 		if r := p.review; r.target != "" {
-			note := text(r.note, 12, danger)
+			note := text(r.message(), 12, danger)
 			note.TestID = "upload-review"
 			return core.View{Children: []core.Node{note, button("dismiss-review", "已核对", nil, func() {
 				p.review = fileReview{}
@@ -424,18 +458,41 @@ func (p *filePanel) taskView() core.Node {
 		}
 		return nil
 	})
+	// The active file is in the reminder. Virtualize the rest of a batch.
 	list := core.List{Style: grow, EstimatedSize: 60, Gap: 10, MaxCells: 12, Header: header,
-		Count: func() int { _ = p.revision.Get(); return len(p.tasks) },
+		Count: func() int { _ = p.revision.Get(); return len(p.review.others) + len(p.tasks) },
 		Row: func(_ *core.Scope, r core.ListRow) core.Node {
 			return core.Dynamic(func(*core.Scope) core.Node {
 				_ = p.revision.Get()
-				if i := r.Index(); i >= 0 && i < len(p.tasks) {
+				i := r.Index()
+				if i >= 0 && i < len(p.review.others) {
+					return text(uploadNote(p.review.others[i], false), 12, danger)
+				}
+				i -= len(p.review.others)
+				if i >= 0 && i < len(p.tasks) {
 					return p.taskRow(p.tasks[len(p.tasks)-1-i])
 				}
 				return nil
 			})
 		}}
-	return core.View{Style: core.Style{Gap: 9, Height: core.Pct(32), Borders: core.Edges{Top: 1}, BorderColor: line, Padding: core.Edges{Top: 12}}, Children: []core.Node{title, list}}
+	content := core.Dynamic(func(*core.Scope) core.Node {
+		t := p.details.Get()
+		if t == nil {
+			return core.Group{title, list}
+		}
+		st := t.Status()
+		back := button("back-tasks", "返回传输任务", nil, func() { p.details.Set(nil) })
+		paths := core.List{Style: grow, EstimatedSize: 60, Gap: 10, MaxCells: 12,
+			Count: func() int { return len(st.Pending) },
+			Row: func(_ *core.Scope, r core.ListRow) core.Node {
+				return core.Dynamic(func(*core.Scope) core.Node {
+					part := st.Pending[r.Index()]
+					return text(uploadNote(part, st.State == session.Unknown && part.Temporary == st.Temporary), 12, danger)
+				})
+			}}
+		return core.Group{back, paths}
+	})
+	return core.View{Style: core.Style{Gap: 9, Height: core.Pct(32), Borders: core.Edges{Top: 1}, BorderColor: line, Padding: core.Edges{Top: 12}}, Children: []core.Node{content}}
 }
 
 func (p *filePanel) taskRow(t *session.Task) core.Node {
@@ -447,7 +504,11 @@ func (p *filePanel) taskRow(t *session.Task) core.Node {
 	if st.Dir {
 		direction += "文件夹"
 	}
-	name := direction + " · " + path.Base(st.Remote)
+	filename := path.Base(st.Remote)
+	if st.Dir && st.Upload {
+		filename = filepath.Base(st.Local)
+	}
+	name := direction + " · " + filename
 	label := core.Text{Content: name, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 13, Color: ink, FlexGrow: 1, FlexBasis: core.Pt(0)}}
 	top := row(6, label, text(string(st.State), 12, teal))
 	var action base.Button
@@ -478,7 +539,14 @@ func (p *filePanel) taskRow(t *session.Task) core.Node {
 	}
 	nodes := []core.Node{top, bar, text(detail, 11, muted)}
 	if st.Err != nil {
-		nodes = append(nodes, text(fileError(st.Err), 12, danger))
+		msg := fileError(st.Err)
+		if n := len(st.Pending); n > 1 {
+			nodes = append(nodes, button("", fmt.Sprintf("查看 %d 个临时文件路径", n), nil, func() { p.details.Set(t) }))
+		} else if n == 1 && !strings.Contains(msg, st.Temporary) {
+			// Opening the next source can fail before its own Offer.
+			msg += "\n" + uploadNote(st.Pending[0], false)
+		}
+		nodes = append(nodes, text(msg, 12, danger))
 	}
 	return core.View{Style: core.Style{Gap: 4}, Children: nodes}
 }

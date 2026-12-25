@@ -36,13 +36,16 @@ func shortcutMenu(input *controls) core.Node {
 	return menu
 }
 
+// Clipboard messages share the ordered RFB stream with keyboard and mouse input.
+const maxAutoClipboard = 32 << 10
+
 func clipboardToggle(cx *core.Scope, s *session.Session, blur func(), feedback *core.Signal[string]) core.Node {
 	enabled := core.NewSignal(cx, false)
 	b := button("auto-clipboard", "自动同步文本", lucide.Repeat(), func() {
 		blur()
 		enabled.Set(!enabled.Get())
 		if enabled.Get() {
-			feedback.Set("本次连接将双向同步新复制的文本")
+			feedback.Set("本次连接将双向同步新复制的文本，限 32 KiB")
 		} else {
 			feedback.Set("已关闭自动同步")
 		}
@@ -50,7 +53,7 @@ func clipboardToggle(cx *core.Scope, s *session.Session, blur func(), feedback *
 	b.Style.Padding = core.Symmetric(4, 8)
 	b.Selected = enabled.Get
 	b.Style.Selected = &core.Style{Background: mint, Color: teal}
-	b.Tooltip = text("仅本次连接，自动发送和接收新复制的文本", 13, ink)
+	b.Tooltip = text("仅本次连接，自动同步 32 KiB 以内的新复制文本", 13, ink)
 	core.Watch(cx, enabled.Get, func(on bool) {
 		if on {
 			syncClipboard(cx, s, feedback)
@@ -68,26 +71,41 @@ func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[str
 	var remoteRevision uint64
 	var ready bool
 	var poll func()
-	update := func(value string) {
+	next := func(n int64) {
+		sequence = n
+		cx.AfterFunc(500*time.Millisecond, poll)
+	}
+	update := func(value string, n int64) {
 		if ctx.Err() != nil || s.Err() != nil {
 			return
 		}
 		remote, revision := s.ClipboardSnapshot()
+		localChanged := value != local || (n >= 0 && sequence >= 0 && n != sequence)
+		remoteChanged := revision != remoteRevision
+		local, remoteRevision = value, revision
 		switch {
 		case !ready:
 			ready = true
-		case value != local:
-			if value != "" && (revision == remoteRevision || value != remote) {
-				if err := s.SetClipboard(value); err != nil {
+		case localChanged:
+			if value != "" && (!remoteChanged || value != remote) {
+				if len(value) > maxAutoClipboard {
+					feedback.Set("本机文本超过 32 KiB，请手动发送")
+				} else if err := s.SetClipboard(value); err != nil {
 					feedback.Set(err.Error())
 				}
 			}
-		case revision != remoteRevision && remote != "" && remote != local:
-			cx.SetClipboard(remote)
-			value = remote
+		case remoteChanged && remote != "" && remote != local:
+			if len(remote) > maxAutoClipboard {
+				feedback.Set("远端文本超过 32 KiB，请手动接收")
+			} else {
+				cx.SetClipboard(remote)
+				local = remote
+				// Baseline our own write so a later copy of the same text still counts.
+				cx.ClipboardChangeCount(next)
+				return
+			}
 		}
-		local, remoteRevision = value, revision
-		cx.AfterFunc(500*time.Millisecond, poll)
+		next(n)
 	}
 	poll = func() {
 		cx.ClipboardChangeCount(func(n int64) {
@@ -95,11 +113,10 @@ func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[str
 				return
 			}
 			if ready && n >= 0 && n == sequence {
-				update(local)
+				update(local, n)
 				return
 			}
-			sequence = n
-			cx.ReadClipboard(update)
+			cx.ReadClipboard(func(value string) { update(value, n) })
 		})
 	}
 	poll()

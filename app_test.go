@@ -96,18 +96,61 @@ func TestGeometryAndInput(t *testing.T) {
 	c := controls{focused: true, held: make(map[uint32]bool), key: func(_ uint32, down bool) { keys = append(keys, down) }, pointer: func(_, _ int, m byte) { masks = append(masks, m) },
 		geometry: func() geometry { return fit(core.Size{Width: 500, Height: 300}, image.Pt(640, 480), true) }}
 	c.onKey(core.KeyEvent{Key: "ctrl"}, true)
-	c.wheel(core.WheelEvent{Position: core.Point{X: 12, Y: 12}, Delta: core.Point{Y: 1}})
+	c.wheel(core.WheelEvent{Position: core.Point{X: 12, Y: 12}, Delta: core.Point{Y: 99}})
+	c.wheel(core.WheelEvent{Position: core.Point{X: 12, Y: 12}, Delta: core.Point{Y: -1}})
 	c.buttons = 1
 	c.mouse(core.MouseButtonEvent{Button: core.MouseButtonLeft, Position: core.Point{X: 901, Y: -1}, Clicks: 1}, false)
 	c.buttons = 4
 	c.release()
-	if len(keys) != 2 || !keys[0] || keys[1] || !bytes.Equal(masks, []byte{16, 0, 0, 0}) || c.x != 639 || c.y != 0 {
+	if len(keys) != 2 || !keys[0] || keys[1] || !bytes.Equal(masks, []byte{8, 0, 16, 0, 0, 0}) || c.x != 639 || c.y != 0 {
 		t.Fatal(keys, masks, c.x, c.y)
 	}
 	for key, want := range map[string]uint32{"a": 97, "left": 0xff51, "f12": 0xffc9, "meta": 0xffeb, "7": 55} {
 		if keysym(core.KeyEvent{Key: key}) != want {
 			t.Fatal(key)
 		}
+	}
+}
+
+func TestTouchpadWheel(t *testing.T) {
+	var masks []byte
+	c := controls{
+		focused: true, buttons: 1,
+		geometry: func() geometry { return geometry{scale: 1, width: 10, height: 10} },
+		pointer:  func(_, _ int, mask byte) { masks = append(masks, mask) },
+	}
+	scroll := func(y core.Points, phase core.GesturePhase) {
+		c.wheel(core.WheelEvent{Touchpad: true, Delta: core.Point{Y: y}, Phase: phase})
+	}
+	for range 79 {
+		scroll(0.5, core.GestureChanged)
+	}
+	if len(masks) != 0 {
+		t.Fatal("sub-line deltas flooded the pointer queue", masks)
+	}
+	scroll(41, core.GestureChanged)
+	scroll(-40, core.GestureChanged)
+	if !bytes.Equal(masks, []byte{9, 1, 9, 1, 17, 1}) {
+		t.Fatal("wheel direction, distance or held button", masks)
+	}
+	c.release()
+	masks = nil
+	scroll(40, core.GestureChanged) // Unfocused.
+	c.focused = true
+	scroll(39, core.GestureChanged)
+	c.release()
+	c.focused = true
+	scroll(1, core.GestureChanged)
+	scroll(0, core.GestureEnded)
+	scroll(39, core.GestureChanged)
+	scroll(0, core.GestureCancelled)
+	scroll(1, core.GestureChanged)
+	if len(masks) != 0 {
+		t.Fatal("carried a partial step across gestures or focus changes", masks)
+	}
+	scroll(4000, core.GestureBegan)
+	if !bytes.Equal(masks, bytes.Repeat([]byte{8, 0}, 4)) {
+		t.Fatal("unexpected scroll burst", masks)
 	}
 }
 

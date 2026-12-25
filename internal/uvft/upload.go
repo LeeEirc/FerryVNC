@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -60,31 +61,178 @@ func lookup(entries []Entry, name string) *Entry {
 	return nil
 }
 
+// PendingUpload identifies an offered file until its rename is acknowledged.
+type PendingUpload struct {
+	Remote, Temporary string
+}
+
 // UploadHooks run on the transfer worker. Commit atomically closes the
 // cancellation window before the rename is written.
 type UploadHooks struct {
-	Progress Progress
-	Confirm  func()
-	Commit   func(tempPath string) bool
+	Progress  Progress
+	Offered   func(PendingUpload)
+	Confirm   func()
+	Commit    func(tempPath string) bool
+	Committed func()
 }
 
-func (c *Client) Upload(ctx context.Context, local, remote string, h UploadHooks) (err error) {
+type UploadFile struct {
+	pending              PendingUpload
+	local, dest, offered string
+	size                 int64
+}
+
+// PrepareUpload checks both wire paths before a folder starts creating entries.
+func PrepareUpload(local, remote string, size int64) (UploadFile, error) {
 	dest, err := wirePath(remote)
+	if err != nil {
+		return UploadFile{}, err
+	}
+	if strings.HasPrefix(path.Base(remote), ".") || remote == "/" {
+		return UploadFile{}, errors.New("不支持上传点文件或目录")
+	}
+	temp := path.Join(path.Dir(remote), "FerryVNC-"+rand.Text()+".part")
+	offered, err := wirePath(temp)
+	if err != nil {
+		return UploadFile{}, fmt.Errorf("临时文件路径：%w", err)
+	}
+	return UploadFile{pending: PendingUpload{remote, temp}, local: local, dest: dest, offered: offered, size: size}, nil
+}
+
+func (c *Client) Upload(ctx context.Context, local, remote string, h UploadHooks) error {
+	file, err := PrepareUpload(local, remote, 0)
 	if err != nil {
 		return err
 	}
-	dir, base := path.Dir(remote), path.Base(remote)
-	if strings.HasPrefix(base, ".") || remote == "/" {
-		return errors.New("不支持上传点文件或目录")
+	return c.UploadBatch(ctx, []UploadFile{file}, h)
+}
+
+// A confirmation reads the entire directory. Keep small batches for recovery
+// but bound re-listing to 32 passes even for a 100,000-item directory.
+func uploadBatchSize(n int) int {
+	const maxPasses = 32
+	return max(512, (n+maxPasses-1)/maxPasses)
+}
+
+// UploadBatch checks all siblings once, then verifies each group together.
+// As for a single file, x11vnc rename requires an exclusive destination:
+// the protocol offers no atomic rename-if-absent command.
+func (c *Client) UploadBatch(ctx context.Context, files []UploadFile, h UploadHooks) error {
+	if len(files) == 0 {
+		return nil
 	}
-	info, err := os.Lstat(local)
+	dir := path.Dir(files[0].pending.Remote)
+	index, err := c.uploadIndex(ctx, dir)
+	if err != nil {
+		return err
+	}
+	var done, total int64
+	for _, file := range files {
+		if path.Dir(file.pending.Remote) != dir {
+			return errors.New("同批上传须在同一目录")
+		}
+		for _, name := range []string{path.Base(file.pending.Remote), path.Base(file.pending.Temporary)} {
+			if _, exists := index[name]; exists {
+				return fmt.Errorf("%s：%w", file.pending.Remote, ErrExists)
+			}
+			index[name] = Entry{} // reserve against collisions within this batch
+		}
+		total += file.size
+	}
+
+	var buf uploadBuffer
+	for batch := range slices.Chunk(files, uploadBatchSize(len(files))) {
+		for i := range batch {
+			file := &batch[i]
+			total -= file.size
+			err := c.offer(ctx, file, &buf, h.Offered, func(n, size int64) {
+				if h.Progress != nil {
+					h.Progress(done+n, total+size)
+				}
+			})
+			if err != nil {
+				return err
+			}
+			done += file.size
+			total += file.size
+		}
+		if err := c.confirmUploads(ctx, dir, batch, h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Client) uploadIndex(ctx context.Context, dir string) (map[string]Entry, error) {
+	entries, err := c.List(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string]Entry, len(entries))
+	for _, e := range entries {
+		index[e.Name] = e
+	}
+	return index, nil
+}
+
+func (f UploadFile) failed(err error) error {
+	return fmt.Errorf("%w（目标 %s，可能残留临时文件 %s）", err, f.pending.Remote, f.pending.Temporary)
+}
+
+func (c *Client) confirmUploads(ctx context.Context, dir string, files []UploadFile, h UploadHooks) error {
+	if h.Confirm != nil {
+		h.Confirm()
+	}
+	index, err := c.uploadIndex(ctx, dir)
+	if err != nil {
+		return files[0].failed(err)
+	}
+	for _, file := range files {
+		part, exists := index[path.Base(file.pending.Temporary)]
+		if !exists || part.Dir || part.Size != file.size {
+			return file.failed(errors.New("远端临时文件不存在或长度不符"))
+		}
+		if _, exists := index[path.Base(file.pending.Remote)]; exists {
+			return file.failed(ErrExists)
+		}
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return file.failed(err)
+		}
+		if h.Commit != nil && !h.Commit(file.pending.Temporary) {
+			return file.failed(context.Canceled)
+		}
+		// Never retransmit an ambiguous rename. The session context and
+		// independent reply timeout still apply while waiting for the reply.
+		if err := c.edit(context.WithoutCancel(ctx), 5, 8, file.offered+"*"+file.dest); err != nil {
+			return file.failed(err)
+		}
+		if h.Committed != nil {
+			h.Committed()
+		}
+	}
+	return nil
+}
+
+// Reuse both the 8 KiB block and the zlib writer across sibling files.
+type uploadBuffer struct {
+	block   [BlockSize]byte
+	encoder blockEncoder
+}
+
+func (c *Client) offer(ctx context.Context, file *UploadFile, buf *uploadBuffer, offered func(PendingUpload), progress Progress) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Lstat(file.local)
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
 		return errors.New("仅支持普通文件")
 	}
-	f, err := os.Open(local)
+	f, err := os.Open(file.local)
 	if err != nil {
 		return err
 	}
@@ -93,31 +241,21 @@ func (c *Client) Upload(ctx context.Context, local, remote string, h UploadHooks
 	if err != nil {
 		return err
 	}
-	size := stat.Size()
-	if !stat.Mode().IsRegular() || !os.SameFile(info, stat) || size < 0 || size > MaxSize {
+	file.size = stat.Size()
+	if !stat.Mode().IsRegular() || !os.SameFile(info, stat) || file.size < 0 || file.size > MaxSize {
 		return errors.New("源文件已改变或超过 4,294,967,294 字节")
-	}
-	temp := "FerryVNC-" + rand.Text() + ".part"
-	tempPath := path.Join(dir, temp)
-	offered, err := wirePath(tempPath)
-	if err != nil {
-		return err
-	}
-	entries, err := c.List(ctx, dir)
-	if err != nil {
-		return err
-	}
-	if lookup(entries, base) != nil || lookup(entries, temp) != nil {
-		return ErrExists
-	}
-	if err = c.write(ctx, Message{Kind: Offer, Size: uint32(size), Data: []byte(offered + ",")}); err != nil {
-		return err
 	}
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("%w（目标 %s，可能残留临时文件 %s）", err, remote, tempPath)
+			err = file.failed(err)
 		}
 	}()
+	if offered != nil {
+		offered(file.pending)
+	}
+	if err = c.write(ctx, Message{Kind: Offer, Size: uint32(file.size), Data: []byte(file.offered + ",")}); err != nil {
+		return err
+	}
 	m, err := c.reply(ctx, Accept)
 	if err != nil {
 		return c.abort(err)
@@ -125,41 +263,13 @@ func (c *Client) Upload(ctx context.Context, local, remote string, h UploadHooks
 	if m.Size != 0 {
 		return errors.New("服务器拒绝上传，请检查写权限")
 	}
-	if err = c.stream(ctx, f, size, h.Progress); err != nil {
+	if err = c.stream(ctx, f, file.size, buf, progress); err != nil {
 		return c.abort(err)
 	}
-	if h.Confirm != nil {
-		h.Confirm()
-	}
-	entries, err = c.List(ctx, dir)
-	if err != nil {
-		return err
-	}
-	part := lookup(entries, temp)
-	if part == nil || part.Dir || part.Size != size {
-		return errors.New("远端临时文件不存在或长度不符")
-	}
-	if lookup(entries, base) != nil {
-		return ErrExists
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if h.Commit != nil && !h.Commit(tempPath) {
-		return context.Canceled
-	}
-	// Never retransmit a rename that may have taken effect. next still observes
-	// the session's context and the independent reply timeout.
-	err = c.command(context.WithoutCancel(ctx), 5, 8, offered+"*"+dest)
-	if err != nil && (c.Disabled() || c.life.Err() != nil) {
-		return fmt.Errorf("%w：%w", ErrUnconfirmed, err)
-	}
-	return err
+	return nil
 }
 
-func (c *Client) stream(ctx context.Context, f *os.File, size int64, progress Progress) error {
-	buf := make([]byte, BlockSize)
-	var encoder blockEncoder
+func (c *Client) stream(ctx context.Context, f *os.File, size int64, buf *uploadBuffer, progress Progress) error {
 	// A LibVNCServer built without zlib writes a compressed upload block as
 	// received. Never send such a block until this session proves zlib support.
 	compress := c.receivedCompressed || (c.peerZlib != nil && c.peerZlib())
@@ -175,13 +285,13 @@ func (c *Client) stream(ctx context.Context, f *os.File, size int64, progress Pr
 			return fmt.Errorf("上传被中断，消息 %d", m.Kind)
 		default:
 		}
-		n, err := io.ReadFull(f, buf[:min(int64(len(buf)), size-done)])
+		n, err := io.ReadFull(f, buf.block[:min(int64(len(buf.block)), size-done)])
 		if err != nil {
 			return fmt.Errorf("源文件读取失败：%w", err)
 		}
-		m := Message{Kind: Block, Data: buf[:n]}
+		m := Message{Kind: Block, Data: buf.block[:n]}
 		if compress {
-			m = encoder.encode(buf[:n])
+			m = buf.encoder.encode(buf.block[:n])
 		}
 		if err = c.write(ctx, m); err != nil {
 			return err

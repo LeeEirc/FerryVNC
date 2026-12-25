@@ -242,6 +242,17 @@ func TestExtensionOnly(t *testing.T) {
 	check(t, <-done)
 }
 
+func TestClipboardLocalAndWireErrors(t *testing.T) {
+	c, p := openWire(t, 3, nil)
+	check(t, p.Close())
+	if err := c.SetClipboard("中文"); !errors.Is(err, rfb.ErrClipboardUnsupported) {
+		t.Fatalf("lossy Latin-1 conversion: %v", err)
+	}
+	if err := c.SetClipboard("ok"); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected a write failure: %v", err)
+	}
+}
+
 func TestExtendedClipboard(t *testing.T) {
 	const request, notify, provide = 2, 8, 16
 	text := func(kind, action byte, data ...byte) []byte {

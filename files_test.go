@@ -410,6 +410,41 @@ func TestReviewAfterReconnect(t *testing.T) {
 	a.WaitFor("id:connect", 3*time.Second)
 }
 
+func TestDeleteRefreshFailed(t *testing.T) {
+	a, p := mockDesktop(t)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	list := func(name string) {
+		t.Helper()
+		p.Request(1)
+		p.FT(2, 1, 0, "C:\\")
+		p.FT(2, 1, 0, string(make([]byte, 44))+name)
+		p.FT(2, 0, 0, "")
+	}
+	list("report")
+	a.WaitFor("role:button report", 3*time.Second)
+	a.Press("role:button report")
+	a.Press("id:delete")
+	a.Press("id:confirm-delete")
+	list("report")
+	p.FT(11, 7, 0, p.Request(10))
+	p.Request(1)
+	p.FT(2, 1, 0, "")
+	a.WaitFor("id:file-error", 3*time.Second)
+	if !strings.Contains(a.Find("id:file-error").Text, "操作已完成，目录刷新失败") ||
+		a.Exists("role:button report") || a.Exists("id:delete") || a.Exists("id:rename") ||
+		a.Find("id:count").Text != "0 项 · 已选 0" || !a.Find("id:download").Props.Disabled || !a.Find("id:upload").Props.Disabled {
+		t.Fatal(a.Dump())
+	}
+	a.Press("id:refresh")
+	list("new")
+	a.WaitFor("role:button new", 3*time.Second)
+	if a.Exists("id:file-error") || a.Find("id:upload").Props.Disabled {
+		t.Fatal(a.Dump())
+	}
+}
+
 func TestDeleteReviewAfterReconnect(t *testing.T) {
 	a, ln := mockLogin(t)
 	defer ln.Close()
@@ -456,4 +491,150 @@ func TestDeleteReviewAfterReconnect(t *testing.T) {
 	}
 	a.Press("id:dismiss-review")
 	a.Press("id:disconnect")
+}
+
+func emptyDirectory(t *testing.T, p testpeer.Peer, dir string) {
+	t.Helper()
+	if got := p.Request(1); got != dir {
+		t.Fatalf("listed %q, want %q", got, dir)
+	}
+	p.FT(2, 1, 0, dir)
+	p.FT(2, 0, 0, "")
+}
+
+// Pause at the second offer with one temporary file already uploaded.
+func beginFolderUpload(t *testing.T, a *nsgotest.App, p testpeer.Peer) (string, string) {
+	t.Helper()
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	emptyDirectory(t, p, "C:\\")
+	a.WaitUntil(3*time.Second, func() bool { return !a.Find("id:upload").Props.Disabled })
+	src := filepath.Join(t.TempDir(), "docs")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "data.bin"), make([]byte, 1<<20), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.PickDirectories = func(nsgotest.DirectoryPick) []core.Directory {
+		return []core.Directory{{Path: src}, {Path: src + ".queued"}}
+	}
+	a.Press("id:upload-folder")
+	emptyDirectory(t, p, "C:\\")
+	p.FT(11, 4, 0, p.Request(10))
+	emptyDirectory(t, p, "C:\\docs")
+	offer := func() string {
+		temp := strings.TrimPrefix(strings.TrimSuffix(p.Request(8), ","), "C:\\docs\\")
+		p.ReadN(4)
+		return temp
+	}
+	first := offer()
+	p.FT(9, 0, 0, "")
+	p.Request(6)
+	return first, offer()
+}
+
+func TestCanceledBatchShowsTemporaryFiles(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses the headless file picker")
+	}
+	a, p := mockDesktop(t)
+	first, second := beginFolderUpload(t, a, p)
+	a.WaitFor("text:传输中", 3*time.Second)
+	a.Press("role:button 取消排队")
+	a.WaitUntil(3*time.Second, func() bool { return a.Find("id:tasks").Text == "传输任务  1" })
+	a.Press("role:button 取消")
+	p.Request(7)
+	const details = "role:button 查看 2 个临时文件路径"
+	a.WaitFor(details, 3*time.Second)
+	a.Press(details)
+	if dump := a.Dump(); !strings.Contains(dump, first) || !strings.Contains(dump, second) || strings.Contains(dump, "结果待确认") {
+		t.Fatal(dump)
+	}
+	a.Press("id:back-tasks")
+	a.WaitFor("text:已取消", 3*time.Second)
+	a.Press("id:disconnect")
+}
+
+func TestInterruptedUploadsAfterAutoReconnect(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses the headless file picker")
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:files", 3*time.Second)
+	first, temp := beginFolderUpload(t, a, p)
+	p.FT(9, 0, 0, "")
+	p.Request(5)
+	// End the incoming stream after one block, without racing a TCP reset.
+	if err := p.Conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	a.WaitFor("id:cancel", 3*time.Second)
+	check := func(msg string) {
+		t.Helper()
+		if !strings.Contains(msg, "/docs/"+temp) || !strings.Contains(msg, "/docs/data.bin") ||
+			!strings.Contains(msg, "可能残留") || strings.Contains(msg, "结果待确认") ||
+			!strings.Contains(msg, "2 个文件任务未完成") || !strings.Contains(msg, "另有 1 个") {
+			t.Fatal(msg)
+		}
+	}
+	check(a.Find("id:error").Text)
+	next := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:upload-review", 3*time.Second)
+	next.Request(7)
+	next.FT(14, 0, 1, "")
+	emptyDirectory(t, next, "C:\\docs")
+	check(a.Find("id:upload-review").Text)
+	if a.Find("id:tasks").Text != "传输任务  0" || !a.Find("id:upload").Props.Disabled || !strings.Contains(a.Dump(), first) {
+		t.Fatal(a.Dump())
+	}
+	a.Press("id:dismiss-review")
+	a.WaitUntil(3*time.Second, func() bool { return !a.Find("id:upload").Props.Disabled })
+	a.Press("id:disconnect")
+}
+
+func TestInterruptedDownloadReminder(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses the headless file picker")
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:files", 3*time.Second)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	p.Request(1)
+	p.FT(2, 1, 0, "C:\\")
+	p.FT(2, 1, 0, string(make([]byte, 44))+"report")
+	p.FT(2, 0, 0, "")
+	a.WaitFor("role:button report", 3*time.Second)
+	a.Press("role:button report")
+	dst := filepath.Join(t.TempDir(), "report")
+	a.SaveFile = func(nsgotest.FileSave) string { return dst }
+	a.Press("id:download")
+	p.Request(3)
+	p.Close()
+	a.WaitFor("id:connect", 3*time.Second)
+	a.Press("id:connect")
+	testpeer.Accept(t, ln, 6)
+	a.WaitFor("text:1 个文件任务未完成，重连不会自动恢复。", 3*time.Second)
+	if a.Exists("id:panel") {
+		t.Fatal("interrupted download opened the file channel")
+	}
+	a.Press("id:disconnect")
+	a.WaitFor("id:connect", 3*time.Second)
+	if a.Exists("id:error") {
+		t.Fatal("stale interruption reminder")
+	}
 }

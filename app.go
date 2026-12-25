@@ -145,7 +145,7 @@ func (v *viewer) connect() {
 func (v *viewer) cancelDial() {
 	v.cancel()
 	v.warning.Set(nil)
-	v.msg.Set("")
+	v.msg.Set(v.reviews[v.profile().reviewKey()].message())
 	v.busy.Set(false)
 }
 
