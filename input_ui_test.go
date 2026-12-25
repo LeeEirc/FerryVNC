@@ -86,11 +86,18 @@ func TestRefocusWithModifiers(t *testing.T) {
 	}
 	key(0xffe3, 0)
 	a.Key("d")
+	a.KeyDown("d")
 	a.KeyUp("ctrl")
+	a.KeyUp("d")
 	key(0xffe3, 1)
 	key('d', 1)
 	key('d', 0)
 	key(0xffe3, 0)
+	// The second D release is the first event that sees Ctrl was lifted.
+	key(0xffe3, 1)
+	key('d', 1)
+	key(0xffe3, 0)
+	key('d', 0)
 	a.Key("d")
 	key('d', 1)
 	key('d', 0)
@@ -115,5 +122,26 @@ func TestRefocusWithModifiers(t *testing.T) {
 	key('a', 1)
 	key('a', 0)
 	key(0xffe3, 0)
+	desktopFrame(p)
+}
+
+func TestRefocusReleaseBeforeDrop(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("assert exact event order in the simulated window")
+	}
+	a, p := mockDesktop(t)
+	desktopFrame(p)
+	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	a.KeyDown("ctrl")
+	a.MouseDownWith("id:canvas", core.MouseButtonLeft, core.Modifiers{Control: true})
+	a.KeyUp("ctrl")
+	// No intervening move to correct the remote modifier before the drop.
+	a.MouseUpWith("id:canvas", core.MouseButtonLeft, core.Modifiers{})
+	for _, down := range []byte{1, 0} {
+		p.Want([]byte{4, down, 0, 0, 0, 0, 0xff, 0xe3})
+		if b := p.ReadN(6); b[0] != 5 || b[1] != down {
+			t.Fatalf("expected mouse button state %d, got %x", down, b)
+		}
+	}
 	desktopFrame(p)
 }
