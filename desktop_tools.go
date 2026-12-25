@@ -39,10 +39,73 @@ func shortcutMenu(input *controls) core.Node {
 // Clipboard messages share the ordered RFB stream with keyboard and mouse input.
 const maxAutoClipboard = 32 << 10
 
-func clipboardToggle(cx *core.Scope, s *session.Session, blur func(), feedback *core.Signal[string], manualCopies *core.Signal[int]) core.Node {
+func (v *viewer) clipboardButtons(cx *core.Scope, s *session.Session, blur func(), feedback *core.Signal[string]) (base.Button, core.Node, core.Node) {
 	enabled := core.NewSignal(cx, false)
+	waiting := core.NewSignal(cx, false)
+	manualCopies := core.NewSignal(cx, 0)
+	send := button("send-text", "发送文本", lucide.ClipboardPaste(), func() {
+		blur()
+		waiting.Set(false)
+		cx.ReadClipboard(func(value string) {
+			if err := s.SetClipboard(value); err != nil {
+				feedback.Set(err.Error())
+			} else {
+				manualCopies.Set(manualCopies.Get() + 1)
+				feedback.Set("剪贴板文本已加入发送队列")
+			}
+		})
+	})
+
+	// x11vnc 0.9.17 can defer selection polling for 15 seconds after
+	// the first connection. Only wait during startup and on explicit demand.
+	deadline := cx.Now().Add(25 * time.Second)
+	copyRemote := func(value string) {
+		cx.SetClipboard(value)
+		manualCopies.Set(manualCopies.Get() + 1)
+		feedback.Set("已复制到本机剪贴板")
+	}
+	receive := core.Dynamic(func(*core.Scope) core.Node {
+		if waiting.Get() {
+			return button("receive-text", "取消接收", lucide.X(), func() {
+				blur()
+				waiting.Set(false)
+				feedback.Set("已取消接收")
+			})
+		}
+		return button("receive-text", "接收文本", lucide.ClipboardCopy(), func() {
+			blur()
+			value, revision := s.ClipboardSnapshot()
+			switch {
+			case value != "":
+				copyRemote(value)
+			case revision == 0 && s.MayDelayClipboard() && cx.Now().Before(deadline):
+				if enabled.Get() {
+					feedback.Set("自动同步已开启，首次接收可能需要约 15 秒")
+				} else {
+					feedback.Set("等待远端文本，首次连接可能需要约 15 秒")
+					waiting.Set(true)
+				}
+			default:
+				feedback.Set("尚未收到远端剪贴板文本")
+			}
+		})
+	})
+	cx.Effect(func() {
+		if waiting.Get() {
+			v.waitForClipboard(cx, s, deadline, func(value, message string) {
+				waiting.Set(false)
+				if value != "" {
+					copyRemote(value)
+				} else {
+					feedback.Set(message)
+				}
+			})
+		}
+	})
+
 	b := button("auto-clipboard", "自动同步文本", lucide.Repeat(), func() {
 		blur()
+		waiting.Set(false)
 		enabled.Set(!enabled.Get())
 		if enabled.Get() {
 			feedback.Set("本次连接将双向同步新复制的文本，限 32 KiB")
@@ -61,7 +124,50 @@ func clipboardToggle(cx *core.Scope, s *session.Session, blur func(), feedback *
 			syncClipboard(cx, s, feedback)
 		}
 	})
-	return b
+	return send, receive, b
+}
+
+// The effect owns both the timer and the native requests. Cancelling a
+// receive invalidates its callbacks even if another wait starts immediately.
+func (v *viewer) waitForClipboard(cx *core.Scope, s *session.Session, deadline time.Time, finish func(value, message string)) {
+	ctx := cx.Context()
+	active := func() bool {
+		return ctx.Err() == nil && s.Err() == nil && !v.disconnecting
+	}
+	cx.AfterFunc(deadline.Sub(cx.Now()), func() {
+		if active() {
+			finish("", "尚未收到远端剪贴板文本")
+		}
+	})
+	// Do not read the user's clipboard or overwrite a newer local copy.
+	cx.ClipboardChangeCount(func(initial int64) {
+		receive := func(current int64) {
+			if !active() || !cx.Now().Before(deadline) {
+				return
+			}
+			value := s.Clipboard()
+			switch {
+			case value == "":
+				finish("", "远端剪贴板为空")
+			case initial < 0 || current != initial:
+				finish("", "已保留本机剪贴板，点击「接收文本」可复制远端文本")
+			default:
+				finish(value, "")
+			}
+		}
+		var poll func()
+		poll = func() {
+			if !active() {
+				return
+			}
+			if _, revision := s.ClipboardSnapshot(); revision == 0 {
+				cx.AfterFunc(250*time.Millisecond, poll)
+				return
+			}
+			cx.ClipboardChangeCount(receive)
+		}
+		poll()
+	})
 }
 
 // Establish both baselines on opt-in. Poll serially so a slow native clipboard

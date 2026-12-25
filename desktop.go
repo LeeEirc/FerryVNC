@@ -19,7 +19,6 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 	cursor := core.NewSignal[*core.CustomCursor](cx, nil)
 	original := core.NewSignal(cx, false)
 	feedback := core.NewSignal(cx, "")
-	manualCopies := core.NewSignal(cx, 0)
 	var horizontal, vertical core.Ref
 	scrollX := core.NewSignal(cx, core.Points(0))
 	scrollY := core.NewSignal(cx, core.Points(0))
@@ -128,28 +127,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		}()
 	})
 	refresh.Disabled = refreshing.Get
-	send := button("send-text", "发送文本", lucide.ClipboardPaste(), func() {
-		input.blur()
-		cx.ReadClipboard(func(value string) {
-			if err := s.SetClipboard(value); err != nil {
-				feedback.Set(err.Error())
-			} else {
-				manualCopies.Set(manualCopies.Get() + 1)
-				feedback.Set("剪贴板文本已加入发送队列")
-			}
-		})
-	})
-	receive := button("receive-text", "接收文本", lucide.ClipboardCopy(), func() {
-		input.blur()
-		value := s.Clipboard()
-		if value == "" {
-			feedback.Set("尚未收到远端剪贴板文本")
-			return
-		}
-		cx.SetClipboard(value)
-		manualCopies.Set(manualCopies.Get() + 1)
-		feedback.Set("已复制到本机剪贴板")
-	})
+	send, receive, toggle := v.clipboardButtons(cx, s, input.blur, feedback)
 	disconnect := button("disconnect", "断开", lucide.Unplug(), func() { input.blur(); v.disconnect(s) })
 	disconnect.Style.Color = danger
 	p := newPanel(cx, s, input.blur)
@@ -185,7 +163,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		syncText = core.Group{text("只读模式 · 键鼠、发送文本和文件传输已停用", 12, muted)}
 	} else {
 		keys = core.Group{shortcutMenu(input)}
-		syncText = core.Group{clipboardToggle(cx, s, input.blur, feedback, manualCopies)}
+		syncText = core.Group{toggle}
 	}
 	toolbar := row(6, icon(lucide.Monitor(), 21, teal), identity, zoom, full, refresh, keys, send, receive, files, disconnect)
 	toolbar.Style.Padding = core.Symmetric(11, 16)

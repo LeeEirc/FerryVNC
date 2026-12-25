@@ -77,6 +77,119 @@ func TestReadOnlyDesktop(t *testing.T) {
 	}
 }
 
+func TestDelayedClipboard(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use only the mock clipboard")
+	}
+	start := func(t *testing.T) (*nsgotest.App, testpeer.Peer) {
+		t.Helper()
+		a, p := mockDesktop(t)
+		a.Clipboard = "local"
+		a.ClipboardChangeCount++
+		a.Press("id:receive-text")
+		a.WaitFor("text:取消接收", time.Second)
+		return a, p
+	}
+	send := func(p testpeer.Peer) {
+		p.Send(append([]byte{3, 0, 0, 0, 0, 0, 0, 6}, "remote"...))
+		desktopFrame(p) // Ensure the session has processed the preceding ServerCutText.
+	}
+	t.Run("first selection", func(t *testing.T) {
+		a, p := start(t)
+		a.Advance(15 * time.Second)
+		send(p)
+		a.Advance(time.Second)
+		if a.Clipboard != "remote" || !a.Exists("text:已复制到本机剪贴板") {
+			t.Fatal("one receive click did not copy the delayed selection")
+		}
+	})
+	for _, value := range []string{"new", "local"} {
+		t.Run("local copy "+value, func(t *testing.T) {
+			a, p := start(t)
+			a.Clipboard = value
+			a.ClipboardChangeCount++ // Recopying the same text also invalidates the wait.
+			send(p)
+			a.Advance(time.Second)
+			if a.Clipboard != value {
+				t.Fatal("delayed selection overwrote a newer local copy")
+			}
+			a.Press("id:receive-text")
+			if a.Clipboard != "remote" {
+				t.Fatal("explicit retry did not copy the cached selection")
+			}
+		})
+	}
+	t.Run("cancel", func(t *testing.T) {
+		a, p := start(t)
+		a.Press("id:receive-text")
+		send(p)
+		a.Advance(time.Second)
+		if a.Clipboard != "local" || !a.Exists("text:已取消接收") {
+			t.Fatal("cancelled receive still handled the selection")
+		}
+	})
+	t.Run("send cancels receive", func(t *testing.T) {
+		a, p := start(t)
+		a.Press("id:send-text")
+		p.Want(append([]byte{6, 0, 0, 0, 0, 0, 0, 5}, "local"...))
+		send(p)
+		a.Advance(time.Second)
+		if a.Clipboard != "local" || a.Exists("text:取消接收") {
+			t.Fatal("a previous receive survived a manual send")
+		}
+	})
+	t.Run("auto sync takes over", func(t *testing.T) {
+		a, p := start(t)
+		a.Press("id:auto-clipboard")
+		a.Press("id:receive-text")
+		if a.Exists("text:取消接收") {
+			t.Fatal("started a second receiver during auto sync")
+		}
+		a.Advance(time.Second)
+		send(p)
+		a.Advance(time.Second)
+		if a.Clipboard != "remote" {
+			t.Fatal("auto sync did not receive the first selection")
+		}
+		desktopFrame(p) // No clipboard echo.
+	})
+	t.Run("disconnect", func(t *testing.T) {
+		a, p := start(t)
+		send(p)
+		a.Press("id:disconnect")
+		a.Advance(time.Second)
+		if a.Clipboard != "local" {
+			t.Fatal("pending receive wrote to the clipboard after disconnect")
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		a, p := start(t)
+		a.Advance(24 * time.Second)
+		if !a.Exists("text:取消接收") {
+			t.Fatal("receive stopped before the startup deadline")
+		}
+		a.Advance(time.Second)
+		a.WaitFor("text:尚未收到远端剪贴板文本", time.Second)
+		a.Press("id:receive-text")
+		send(p)
+		a.Advance(time.Second)
+		if a.Clipboard != "local" || a.Exists("text:取消接收") {
+			t.Fatal("receive restarted the wait after the startup deadline")
+		}
+	})
+	t.Run("RFB 3.3", func(t *testing.T) {
+		a, ln := mockLogin(t)
+		defer ln.Close()
+		a.Press("id:connect")
+		testpeer.Accept(t, ln, 3)
+		a.WaitFor("id:receive-text", 3*time.Second)
+		a.Press("id:receive-text")
+		if !a.Exists("text:尚未收到远端剪贴板文本") {
+			t.Fatal("unexpected wait on a non-3.6 server")
+		}
+	})
+}
+
 func TestAutomaticClipboard(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("use only the mock clipboard")

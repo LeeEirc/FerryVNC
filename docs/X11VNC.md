@@ -27,6 +27,7 @@
 | `-ultrafilexfer` | 启用 UltraVNC 文件传输，等效于 `-rfbversion 3.6 -permitfiletransfer`。FerryVNC 只在服务端声明 RFB 3.6 时探测文件权限。`-tightfilexfer` 使用另一种扩展，不能替代。 |
 | `-shared` | 允许多个客户端同时连接同一桌面。独立下载需要此能力。避免与 `-noshared` 或 `-nevershared` 混用。 |
 | `-forever` | 客户端断开后继续监听，建议常驻服务使用。独立下载不强制要求此参数，单独使用它也不会开启共享。 |
+| `-noprimary` | 忽略 X11 中仅用鼠标选中的文本，仍转发通过「复制」写入的剪贴板内容。需要同步选区时可省略。 |
 | `-display "$DISPLAY"` | 选择要共享的 X11 桌面，例如 `:0` 或 `:1`。在目标桌面的终端中读取这个值。 |
 | `-auth 文件路径` | 指定访问 X11 桌面所需的授权文件。以桌面用户在该会话内启动时通常可省略。 |
 | `-rfbport 5900` | 设置服务端的 VNC 监听端口。修改后，SSH 转发的目标端口也要相应调整。 |
@@ -55,7 +56,7 @@ chmod 600 "$HOME/.vnc/ferry.passwd"
 ```sh
 x11vnc -display "$DISPLAY" -localhost -rfbport 5900 \
   -rfbauth "$HOME/.vnc/ferry.passwd" \
-  -ultrafilexfer -shared -forever
+  -ultrafilexfer -shared -forever -noprimary
 ```
 
 ### 2. 选择 SSH 连接方式
@@ -91,3 +92,9 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:15900:127.0.0.1:5900 user@server
 | 桌面正常，文件功能暂停 | 主连接上的文件传输中止后可能需要重连。若仅独立下载中止，可在原桌面重新发起下载。 |
 | 能列出目录，但无法下载或上传 | 检查服务端账号对目标文件的读取权限和对上传目录的写入权限。 |
 | 下载时画面仍滞后 | 两条连接仍可能争用同一条 SSH 隧道的带宽。可参考[独立下载实测](TESTING.md#独立下载对照)。 |
+
+### 剪贴板排错
+
+- **首次收不到文本**　x11vnc 0.9.17 [默认等待 15 秒](https://github.com/LibVNC/x11vnc/blob/0.9.17/src/selection.c#L51)才开始转发选区。在 RFB 3.6 模式下，进入桌面后可直接点一次「接收文本」并等待。可在远端 X11 终端运行 `printf 'FerryVNC test' | xclip -selection clipboard -target STRING` 验证。该版本[请求的是 XA_STRING](https://github.com/LibVNC/x11vnc/blob/0.9.17/src/xevents.c#L1451-L1526)，只提供 UTF8_STRING 的应用可能无法传回文本。
+- **收到的是此前选中的内容**　默认配置会轮询 PRIMARY 和 CLIPBOARD，客户端无法区分两者。只需同步明确复制的文本时，在服务端加 `-noprimary`。
+- **只改末尾后仍收到旧文本**　该版本[先比较长度和前 32 字节](https://github.com/LibVNC/x11vnc/blob/0.9.17/src/selection.c#L468-L477)，两项均相同可能漏发。可先复制开头不同的短文本，等客户端收到后再复制目标文本。若服务端允许控制命令，也可等一轮轮询后，在同一 X11 桌面执行 `x11vnc -R resend_clipboard`。这会把服务端缓存重发给已连接的客户端，共享桌面时请留意内容。

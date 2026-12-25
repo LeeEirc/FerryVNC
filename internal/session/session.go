@@ -218,6 +218,11 @@ func (s *Session) ClipboardSnapshot() (string, uint64) {
 	defer s.mu.Unlock()
 	return s.clipboard, s.clipboardRevision
 }
+
+// MayDelayClipboard identifies the RFB 3.6 banner used by x11vnc in
+// UltraVNC mode, even when file transfer is disabled on the client.
+func (s *Session) MayDelayClipboard() bool { return s.conn.AdvertisedMinor() == 6 }
+
 func (s *Session) FilesAvailable() bool {
 	return s.files != nil && !s.files.Disabled()
 }
