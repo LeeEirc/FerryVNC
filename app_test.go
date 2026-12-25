@@ -93,7 +93,7 @@ func TestGeometryAndInput(t *testing.T) {
 	}
 	var keys []bool
 	var masks []byte
-	c := controls{focused: true, held: make(map[uint32]bool), key: func(_ uint32, down bool) { keys = append(keys, down) }, pointer: func(_, _ int, m byte) { masks = append(masks, m) },
+	c := controls{focused: true, key: func(_ uint32, down bool) { keys = append(keys, down) }, pointer: func(_, _ int, m byte) { masks = append(masks, m) },
 		geometry: func() geometry { return fit(core.Size{Width: 500, Height: 300}, image.Pt(640, 480), true) }}
 	c.onKey(core.KeyEvent{Key: "ctrl"}, true)
 	c.wheel(core.WheelEvent{Position: core.Point{X: 12, Y: 12}, Delta: core.Point{Y: 99}})
