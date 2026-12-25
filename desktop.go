@@ -29,7 +29,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session) core.Node {
 		frame.Set(img)
 		cursor.Set(shape)
 	})
-	input := &controls{key: s.Key, pointer: s.Pointer, held: make(map[uint32]bool),
+	input := &controls{key: s.Key, pointer: s.Pointer,
 		geometry: func() geometry { return fit(area.Get(), size.Get(), original.Get()) }}
 	core.Watch(cx, func() renderView {
 		return renderView{area: area.Get(), original: original.Get(), ratio: cx.Env().PixelRatio(),
