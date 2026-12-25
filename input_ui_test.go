@@ -63,3 +63,57 @@ func TestDesktopClipboardAndBlur(t *testing.T) {
 		t.Fatalf("clipboard %q", a.Clipboard)
 	}
 }
+
+func TestRefocusWithModifiers(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("assert exact event order in the simulated window")
+	}
+	a, p := mockDesktop(t)
+	desktopFrame(p)
+	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	key := func(sym uint32, down byte) {
+		t.Helper()
+		p.Want(binary.BigEndian.AppendUint32([]byte{4, down, 0, 0}, sym))
+	}
+	// Ctrl was pressed outside the canvas. Its release goes to the old view.
+	a.KeyDown("ctrl")
+	mods := core.Modifiers{Control: true}
+	a.MouseDownWith("id:canvas", core.MouseButtonLeft, mods)
+	a.MouseUpWith("id:canvas", core.MouseButtonLeft, mods)
+	key(0xffe3, 1)
+	if b := p.ReadN(12); b[0] != 5 || b[1] != 1 || b[6] != 5 || b[7] != 0 {
+		t.Fatalf("Ctrl+click: %x", b)
+	}
+	key(0xffe3, 0)
+	a.Key("d")
+	a.KeyUp("ctrl")
+	key(0xffe3, 1)
+	key('d', 1)
+	key('d', 0)
+	key(0xffe3, 0)
+	a.Key("d")
+	key('d', 1)
+	key('d', 0)
+
+	a.Wheel("id:canvas", core.Point{Y: 99}, core.Modifiers{Alt: true, Platform: true})
+	key(0xffe9, 1)
+	key(0xffeb, 1)
+	if b := p.ReadN(12); b[0] != 5 || b[1] != 8 || b[6] != 5 || b[7] != 0 {
+		t.Fatalf("modified wheel: %x", b)
+	}
+	key(0xffe9, 0)
+	key(0xffeb, 0)
+	// An actual Ctrl press on the canvas must not be supplemented or
+	// released until its own key-up, even across multiple shortcuts.
+	a.KeyDown("ctrl")
+	a.Key("d")
+	a.Key("a")
+	a.KeyUp("ctrl")
+	key(0xffe3, 1)
+	key('d', 1)
+	key('d', 0)
+	key('a', 1)
+	key('a', 0)
+	key(0xffe3, 0)
+	desktopFrame(p)
+}

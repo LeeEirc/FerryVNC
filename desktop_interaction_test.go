@@ -49,6 +49,7 @@ func TestPhysicalSpecialKeys(t *testing.T) {
 	for code, want := range map[string]uint32{
 		"Tab": 0xff09, "CapsLock": 0xffe5, "Insert": 0xff63, "F12": 0xffc9,
 		"ArrowLeft": 0xff51, "NumpadDecimal": 0xffae, "Unidentified": 0,
+		"ControlRight": 0xffe4, "AltLeft": 0xffe9, "MetaRight": 0xffec,
 	} {
 		// GTK can leave the logical name empty, notably for Shift+Tab.
 		e := core.KeyEvent{Code: code, Modifiers: core.Modifiers{Shift: code == "Tab"}}

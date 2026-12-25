@@ -11,15 +11,17 @@ import (
 )
 
 const (
-	shiftLeft  = 0xffe1
-	shiftRight = 0xffe2
+	shiftLeft = 0xffe1
+	ctrlLeft  = 0xffe3
+	altLeft   = 0xffe9
+	metaLeft  = 0xffeb
 )
 
 var specialKeys = map[string]uint32{
 	"backspace": 0xff08, "tab": 0xff09, "enter": 0xff0d, "return": 0xff0d, "escape": 0xff1b, "space": 0x20,
 	"home": 0xff50, "left": 0xff51, "up": 0xff52, "right": 0xff53, "down": 0xff54,
 	"pageup": 0xff55, "pagedown": 0xff56, "end": 0xff57, "insert": 0xff63, "delete": 0xffff,
-	"shift": shiftLeft, "ctrl": 0xffe3, "alt": 0xffe9, "meta": 0xffeb, "capslock": 0xffe5,
+	"shift": shiftLeft, "ctrl": ctrlLeft, "alt": altLeft, "meta": metaLeft, "capslock": 0xffe5,
 	"pause": 0xff13, "scrolllock": 0xff14, "printscreen": 0xff61, "contextmenu": 0xff67, "numlock": 0xff7f,
 	"numpadenter": 0xff8d, "numpadmultiply": 0xffaa, "numpadadd": 0xffab,
 	"numpadsubtract": 0xffad, "numpaddecimal": 0xffae, "numpaddivide": 0xffaf,
@@ -30,8 +32,15 @@ func keysym(e core.KeyEvent) uint32 {
 	// GTK can report only the physical key for Shift+Tab and keypad keys.
 	if k == "" {
 		k = strings.ToLower(strings.TrimPrefix(e.Code, "Arrow"))
-		if e.Code == "ShiftLeft" || e.Code == "ShiftRight" {
+		switch e.Code {
+		case "ShiftLeft", "ShiftRight":
 			k = "shift"
+		case "ControlLeft", "ControlRight":
+			k = "ctrl"
+		case "AltLeft", "AltRight":
+			k = "alt"
+		case "MetaLeft", "MetaRight":
+			k = "meta"
 		}
 	}
 	if sym, ok := specialKeys[k]; ok {
@@ -93,16 +102,16 @@ func (g geometry) locate(p core.Point) (x, y int, inside bool) {
 }
 
 type controls struct {
-	ref           core.Ref
-	key           func(uint32, bool)
-	pointer       func(int, int, byte)
-	geometry      func() geometry
-	held          map[string]uint32 // physical key (or logical name) -> keysym sent on press
-	implicitShift bool
-	buttons       byte
-	wheelY        core.Points
-	x, y          int
-	focused       bool
+	ref      core.Ref
+	key      func(uint32, bool)
+	pointer  func(int, int, byte)
+	geometry func() geometry
+	held     map[string]uint32 // physical key (or logical name) -> keysym sent on press
+	implicit core.Modifiers
+	buttons  byte
+	wheelY   core.Points
+	x, y     int
+	focused  bool
 }
 
 func (c *controls) release() {
@@ -114,34 +123,40 @@ func (c *controls) release() {
 		c.key(sym, false)
 	}
 	clear(c.held)
-	c.syncImplicitShift(false)
+	c.syncModifiers(core.Modifiers{}, false)
 	c.wheelY = 0
 	c.focused = false
 }
 
 func (c *controls) blur() { c.release(); c.ref.Blur() }
 
-// If Shift went down before the canvas gained focus, its release belongs
-// to the previous view. Borrow Shift only for the current gesture.
-func (c *controls) syncImplicitShift(want bool) {
-	if want == c.implicitShift {
-		return
+// A modifier pressed before focus sends its release to the previous view.
+// Borrow it for this gesture only, unless we saw a real press on either side.
+func (c *controls) syncModifiers(m core.Modifiers, allowPress bool) {
+	if !allowPress && len(c.held) == 0 && c.buttons == 0 {
+		m = core.Modifiers{}
 	}
-	if want {
-		for _, sym := range c.held {
-			if sym == shiftLeft || sym == shiftRight {
-				return
+	update := func(left uint32, active *bool, want bool) {
+		if !allowPress && !*active {
+			return
+		}
+		if want {
+			for _, sym := range c.held {
+				if sym == left || sym == left+1 {
+					want = false
+					break
+				}
 			}
 		}
+		if *active != want {
+			*active = want
+			c.key(left, want)
+		}
 	}
-	c.implicitShift = want
-	c.key(shiftLeft, want)
-}
-
-func (c *controls) releaseIdleShift(shift bool) {
-	if !shift || (len(c.held) == 0 && c.buttons == 0) {
-		c.syncImplicitShift(false)
-	}
+	update(shiftLeft, &c.implicit.Shift, m.Shift)
+	update(ctrlLeft, &c.implicit.Control, m.Control)
+	update(altLeft, &c.implicit.Alt, m.Alt)
+	update(metaLeft, &c.implicit.Platform, m.Platform)
 }
 
 func (c *controls) onKey(e core.KeyEvent, down bool) bool {
@@ -160,7 +175,7 @@ func (c *controls) onKey(e core.KeyEvent, down bool) bool {
 		}
 		delete(c.held, id)
 		c.key(previous, false)
-		c.releaseIdleShift(e.Modifiers.Shift)
+		c.syncModifiers(e.Modifiers, false)
 		return true
 	}
 	sym := keysym(e)
@@ -171,11 +186,11 @@ func (c *controls) onKey(e core.KeyEvent, down bool) bool {
 		// The modifier changed during auto-repeat.
 		c.key(previous, false)
 	}
-	c.syncImplicitShift(e.Modifiers.Shift && sym != shiftLeft && sym != shiftRight)
 	if c.held == nil {
 		c.held = make(map[string]uint32)
 	}
 	c.held[id] = sym
+	c.syncModifiers(e.Modifiers, true)
 	c.key(sym, true)
 	return true
 }
@@ -199,7 +214,7 @@ func (c *controls) mouse(e core.MouseButtonEvent, down bool) {
 		}
 		c.ref.Focus()
 		c.focused = true
-		c.syncImplicitShift(e.Modifiers.Shift)
+		c.syncModifiers(e.Modifiers, true)
 		c.buttons |= mask
 	} else {
 		if c.buttons&mask == 0 {
@@ -212,7 +227,9 @@ func (c *controls) mouse(e core.MouseButtonEvent, down bool) {
 	}
 	c.x, c.y = x, y
 	c.pointer(x, y, c.buttons)
-	c.releaseIdleShift(e.Modifiers.Shift)
+	if !down {
+		c.syncModifiers(e.Modifiers, false)
+	}
 }
 
 func (c *controls) move(e core.MouseEvent) {
@@ -224,7 +241,7 @@ func (c *controls) move(e core.MouseEvent) {
 		return
 	}
 	if c.buttons != 0 {
-		c.syncImplicitShift(e.Modifiers.Shift)
+		c.syncModifiers(e.Modifiers, true)
 	}
 	c.x, c.y = x, y
 	c.pointer(x, y, c.buttons)
@@ -261,10 +278,10 @@ func (c *controls) wheel(e core.WheelEvent) {
 		mask = 16
 	}
 	c.x, c.y = x, y
-	c.syncImplicitShift(e.Modifiers.Shift)
+	c.syncModifiers(e.Modifiers, true)
 	for range steps {
 		c.pointer(x, y, c.buttons|mask)
 		c.pointer(x, y, c.buttons)
 	}
-	c.releaseIdleShift(e.Modifiers.Shift)
+	c.syncModifiers(e.Modifiers, false)
 }
