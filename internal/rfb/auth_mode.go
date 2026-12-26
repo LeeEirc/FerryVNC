@@ -1,0 +1,72 @@
+package rfb
+
+import (
+	"errors"
+	"strings"
+)
+
+// AuthMode restricts the authentication methods accepted from the server.
+type AuthMode string
+
+const (
+	AuthAuto     AuthMode = ""
+	AuthVNC      AuthMode = "vnc"
+	AuthApple    AuthMode = "apple"
+	AuthRA2ne    AuthMode = "ra2ne"
+	AuthRA2ne256 AuthMode = "ra2ne_256"
+	AuthVeNCrypt AuthMode = "vencrypt"
+)
+
+// SupportsTLS reports whether this mode can negotiate an X.509 TLS stream.
+func (a AuthMode) SupportsTLS() bool {
+	return a == AuthAuto || a == AuthVNC || a == AuthVeNCrypt
+}
+
+func (a AuthMode) Validate(requireTLS bool, user string) error {
+	if a.SupportsTLS() {
+		return nil
+	}
+	switch a {
+	case AuthApple:
+		if strings.TrimSpace(user) == "" {
+			return errors.New("Apple 屏幕共享认证需要用户名")
+		}
+	case AuthRA2ne, AuthRA2ne256:
+	default:
+		return errors.New("未知的认证方式，请重新选择")
+	}
+	if requireTLS {
+		return errors.New("严格 TLS 模式仅支持自动、VNC 密码或 VeNCrypt 认证")
+	}
+	return nil
+}
+
+// Check both the outer RFB security list and the VeNCrypt subtype list.
+// Type 17 is handled separately as it only requests another list.
+func (a AuthMode) allows(method uint32) bool {
+	switch a {
+	case AuthAuto:
+		return true
+	case AuthVNC:
+		return method == secVNC || method == secVeNCrypt || method == subX509VNC
+	case AuthApple:
+		return method == secApple
+	case AuthRA2ne:
+		return method == secRA2ne
+	case AuthRA2ne256:
+		return method == secRA2ne256
+	case AuthVeNCrypt:
+		return method == secVeNCrypt || method == subX509None || method == subX509VNC || method == subX509Plain
+	}
+	return false
+}
+
+// UsesPassword reports whether this session authenticated with a password.
+func (n Negotiation) UsesPassword() bool {
+	switch n.SecurityType {
+	case secVNC, secApple, secRA2ne, secRA2ne256, subX509VNC, subX509Plain:
+		return true
+	default:
+		return false
+	}
+}

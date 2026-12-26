@@ -5,10 +5,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestSessionNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		n                         rfb.Negotiation
+		protocol, auth, extension string
+	}{
+		{rfb.Negotiation{AdvertisedMinor: 6, Minor: 3, SecurityType: 1, UltraVNC: true}, "RFB 3.3（服务端 3.6）", "无认证", "UltraVNC"},
+		{rfb.Negotiation{AdvertisedMinor: 7, Minor: 7, SecurityType: 2}, "RFB 3.7", "VNC 密码", ""},
+		{rfb.Negotiation{AdvertisedMinor: 889, Minor: 8, SecurityType: 30}, "RFB 3.8（服务端 3.889）", "Apple 屏幕共享", "Apple"},
+		{rfb.Negotiation{AdvertisedMinor: 889, Minor: 8, SecurityType: 2}, "RFB 3.8（服务端 3.889）", "VNC 密码", "Apple"},
+		{rfb.Negotiation{AdvertisedMinor: 9, Minor: 8, SecurityType: 6}, "RFB 3.8（服务端 3.9）", "RA2ne", ""},
+		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 130, RA2Subtype: 1, UltraVNC: true}, "RFB 3.8", "RA2ne_256 · 用户名和密码", "UltraVNC"},
+		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 6, RA2Subtype: 2}, "RFB 3.8", "RA2ne · 仅密码", ""},
+		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 2, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · VNC 密码", ""},
+		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 260, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509None（免登录）", ""},
+		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 261, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509VNC", ""},
+		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 262, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509Plain", ""},
+	} {
+		protocol, auth, extension := negotiationDetails(tc.n)
+		if protocol != tc.protocol || auth != tc.auth || extension != tc.extension {
+			t.Errorf("%+v: got %q, %q, %q", tc.n, protocol, auth, extension)
+		}
+	}
+}
 
 func TestSessionInfo(t *testing.T) {
 	a, ln := mockLogin(t)
@@ -26,6 +51,10 @@ func TestSessionInfo(t *testing.T) {
 	before := a.Find("id:viewport-y").Frame
 	a.Press("id:session-info")
 	a.WaitFor("id:session-details", time.Second)
+	if a.Find("id:protocol").Text != "RFB 3.3（服务端 3.6）" || a.Find("id:server-extension").Text != "UltraVNC" ||
+		a.Find("id:authentication").Text != "无认证" || a.Find("id:encryption").Text != "未加密" {
+		t.Fatal("missing negotiated connection details", a.Dump())
+	}
 	if a.Find("id:address").Text != ln.Addr().String() || !a.Exists("text:未加密") || !a.Exists("text:可控制") ||
 		!a.Exists("text:开启") || a.Find("id:dimensions").Text != "等待首帧" {
 		t.Fatal("missing session details", a.Dump())
@@ -102,9 +131,23 @@ func TestSessionLongName(t *testing.T) {
 		t.Fatal("long name displaced the toolbar buttons", a.Dump())
 	}
 	a.Press("id:session-info")
-	popup := a.Find("id:session-details").Parent
+	details := a.Find("id:session-details")
+	popup := details.Parent
 	if popup.Frame.Origin.X < 0 || popup.Frame.Origin.X+popup.Frame.Size.Width > 360 {
 		t.Fatal("narrow screen clipped connection details", a.Dump())
+	}
+	if details.Content.Height > details.Frame.Size.Height+1 || popup.Frame.Size.Height > 460 {
+		t.Fatal("ordinary windows should fit all rows in a compact popup", a.Dump())
+	}
+	a.Resize(280, 260)
+	b := a.Find("id:session-details").Parent.Frame
+	if b.Origin.X+b.Size.Width > 280 || b.Origin.Y+b.Size.Height > 260 {
+		t.Fatal("resizing clipped the open popup", b)
+	}
+	a.Scroll("id:session-details", 400)
+	details = a.Find("id:session-details")
+	if details.Offset.Y == 0 || details.Offset.Y+details.Frame.Size.Height+1 < details.Content.Height || !a.Exists("text:自动重连") {
+		t.Fatal("short window cannot reach the last session row", a.Dump())
 	}
 	a.SetEnvironment(core.Environment{OS: "macos", Lifecycle: core.LifecycleInactive})
 	a.WaitForGone("id:session-details", time.Second)

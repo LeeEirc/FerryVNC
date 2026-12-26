@@ -25,7 +25,8 @@ func ChangeFavorite(profiles []Profile, previous, next *Profile) ([]Profile, err
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	if j := slices.Index(profiles, p); j >= 0 && i != j {
+	key := p.favoriteKey()
+	if j := slices.IndexFunc(profiles, func(other Profile) bool { return other.favoriteKey() == key }); j >= 0 && i != j {
 		return nil, errors.New("这个连接已在收藏中")
 	}
 	out := slices.Clone(profiles)

@@ -20,6 +20,7 @@ var (
 	ErrProtocol           = errors.New("rfb: invalid message")
 	ErrSecurity           = errors.New("rfb: no supported security type")
 	ErrAuth               = errors.New("rfb: login failed")
+	ErrUsernameRequired   = fmt.Errorf("%w: username required", ErrAuth)
 	ErrTLS                = errors.New("rfb: TLS negotiation failed")
 	ErrCertificateChanged = errors.New("rfb: different server certificate")
 	ErrResize             = errors.New("rfb: desktop resize unavailable")
@@ -33,8 +34,9 @@ func invalid(format string, args ...any) error {
 type JPEGDecoder func([]byte) (image.Image, error)
 
 type Config struct {
+	Auth     AuthMode
 	User     string
-	Password func() (string, error)
+	Password func(Negotiation) (string, error)
 	Dial     func(context.Context, string, string) (net.Conn, error)
 
 	TLS            *tls.Config
@@ -59,7 +61,7 @@ type Config struct {
 }
 
 func (cfg *Config) tlsOnly() bool {
-	return cfg.RequireTLS || cfg.CertificatePin != nil
+	return cfg.RequireTLS || cfg.CertificatePin != nil || cfg.Auth == AuthVeNCrypt
 }
 
 type Event any
@@ -77,6 +79,8 @@ type BellEvent struct{}
 type Negotiation struct {
 	AdvertisedMinor, Minor int
 	SecurityType           uint32
+	RA2Subtype             byte // 1: username and password, 2: password only, 0: not RA2
+	VeNCrypt               bool // true even for subtypes 1 and 2 without TLS
 	UltraVNC               bool // legacy 3.6 or completed Type 17 / AuthContinue
 }
 
@@ -150,6 +154,9 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
+	if err := cfg.Auth.Validate(cfg.tlsOnly(), cfg.User); err != nil {
+		return nil, err
+	}
 	open := cfg.Dial
 	if open == nil {
 		open = (&net.Dialer{}).DialContext
@@ -177,6 +184,9 @@ func NewConn(ctx context.Context, socket net.Conn, cfg *Config) (*Conn, error) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
+	if err := cfg.Auth.Validate(cfg.tlsOnly(), cfg.User); err != nil {
+		return nil, err
+	}
 	h := handshake{ctx: ctx, conn: socket, cfg: cfg}
 	return h.start()
 }
@@ -189,7 +199,6 @@ type handshake struct {
 	host           string
 	version, minor int
 	retry, secure  bool
-	ultra          bool
 	negotiated     Negotiation
 	ra2            RA2Identity
 }
@@ -210,11 +219,14 @@ func (h *handshake) password() (string, error) {
 	if h.cfg.Password == nil {
 		return "", ErrAuth
 	}
-	password, err := h.cfg.Password()
-	if e := h.deadline(); e != nil {
-		return "", e
+	password, err := h.cfg.Password(h.negotiated)
+	if err != nil {
+		return "", err
 	}
-	return password, err
+	if err := h.deadline(); err != nil {
+		return "", err
+	}
+	return password, nil
 }
 
 func (h *handshake) reason() string {

@@ -6,6 +6,14 @@ func TestChangeFavorite(t *testing.T) {
 	a := Profile{Host: "studio.local", Port: "5900"}
 	b := Profile{Host: "build.local", Port: "5901"}
 	start := []Profile{a, b}
+	remember := a
+	remember.RememberPassword = true
+	if _, err := ChangeFavorite(start, nil, &remember); err == nil {
+		t.Fatal("password preference allowed an otherwise identical favorite")
+	}
+	if list, err := ChangeFavorite(start, &a, &remember); err != nil || list[0] != remember {
+		t.Fatal("could not opt in to password storage", err)
+	}
 	if _, err := ChangeFavorite(start, &a, &b); err == nil {
 		t.Fatal("replaced another favorite")
 	}

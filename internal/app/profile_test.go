@@ -1,10 +1,40 @@
 package app
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 )
+
+func TestProfileAuthentication(t *testing.T) {
+	var p Profile
+	if err := json.Unmarshal([]byte(`{"Host":"studio","Port":"5900","TLS":true}`), &p); err != nil || p.Auth != rfb.AuthAuto || p.RememberPassword {
+		t.Fatal("legacy favorite must default to automatic authentication without stored credentials", err)
+	}
+	key := p.ReviewKey()
+	p.RememberPassword = true
+	if key != p.ReviewKey() {
+		t.Fatal("remembering a credential lost the pending review")
+	}
+	p.Auth = rfb.AuthVNC
+	b, err := json.Marshal(p)
+	var saved Profile
+	if err != nil || json.Unmarshal(b, &saved) != nil || saved != p {
+		t.Fatal("authentication settings did not round-trip", err)
+	}
+	_, opt, err := saved.Connection("temporary", "")
+	if err != nil || !opt.RequireTLS || opt.Auth != rfb.AuthVNC {
+		t.Fatal("session did not receive the saved restrictions", err)
+	}
+	for _, mode := range []rfb.AuthMode{"invalid", rfb.AuthRA2ne256, rfb.AuthApple} {
+		p.Auth = mode
+		if _, _, err := p.Connection("", ""); err == nil || p.Validate() == nil {
+			t.Fatal("accepted incompatible authentication settings", mode)
+		}
+	}
+}
 
 func TestConnectionOptions(t *testing.T) {
 	p := Profile{Host: "::1", Port: "5900", User: "dev", TLS: true, ViewOnly: true, Files: true, SeparateDownloads: true}

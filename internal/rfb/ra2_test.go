@@ -64,14 +64,23 @@ func TestRA2Wire(t *testing.T) {
 			user, password := strings.Repeat("猫", 85), strings.Repeat("x", 252)+"云"
 			asked := false
 			cfg := &Config{
-				User:      user,
-				Password:  func() (string, error) { asked = true; return password, nil },
+				User: user,
+				Password: func(n Negotiation) (string, error) {
+					if n.SecurityType != uint32(tc.method) || n.RA2Subtype != tc.subtype || n.VeNCrypt {
+						t.Errorf("unexpected credential request for %+v", n)
+					}
+					asked = true
+					return password, nil
+				},
 				VerifyRA2: func(context.Context, RA2Identity) error { return nil },
+			}
+			ultra := tc.method == 130 && tc.want == nil
+			if ultra {
+				cfg.Match = &Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 130, RA2Subtype: 2, UltraVNC: true}
 			}
 			h := &handshake{version: 8, minor: 8, cfg: cfg}
 			conn, result := runAuth(t, h)
 			p := testpeer.New(t, conn)
-			ultra := tc.method == 130 && tc.want == nil
 			if ultra {
 				p.Send([]byte{3, 17, 6, 130})
 				p.Want([]byte{17})
@@ -155,11 +164,32 @@ func TestRA2Wire(t *testing.T) {
 			if !errors.Is(err, tc.want) || (tc.want == ErrAuth && !strings.Contains(err.Error(), "no")) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
-			if h.negotiated.UltraVNC != ultra || h.negotiated.SecurityType != uint32(tc.method) ||
+			if h.negotiated.UltraVNC != ultra || h.negotiated.SecurityType != uint32(tc.method) || h.negotiated.RA2Subtype != tc.subtype ||
 				h.secure || h.ra2.SecurityType != uint32(tc.method) || h.ra2.Fingerprint != sha256.Sum256(serverKey) {
 				t.Fatal("incorrect security status or server key binding")
 			}
 		})
+	}
+}
+
+func TestRA2AuxiliaryMismatch(t *testing.T) {
+	main := Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 130, RA2Subtype: 2}
+	cfg := &Config{Match: &main, Password: func(Negotiation) (string, error) {
+		t.Error("requested a password for a different login subtype")
+		return "", ErrAuth
+	}}
+	server, done := runAuth(t, &handshake{version: 8, minor: 8, cfg: cfg})
+	authStep(t, server, []byte{1, 6}, []byte{6})
+	if err := <-done; !errors.Is(err, ErrSecurity) {
+		t.Fatalf("expected rejection before key exchange, got %v", err)
+	}
+
+	for _, tc := range []struct{ desktop, auxiliary byte }{{1, 2}, {2, 1}, {0, 2}} {
+		main.RA2Subtype = tc.desktop
+		h := handshake{cfg: cfg, negotiated: Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 130}}
+		if err := h.sendRA2Login(nil, tc.auxiliary); !errors.Is(err, ErrSecurity) {
+			t.Fatalf("expected rejection before credential lookup for %+v, got %v", tc, err)
+		}
 	}
 }
 
@@ -181,7 +211,7 @@ func TestRA2KeyCheckBeforeLogin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &Config{
 				VerifyRA2: func(context.Context, RA2Identity) error { return declined },
-				Password:  func() (string, error) { t.Error("password requested before approval"); return "", nil },
+				Password:  func(Negotiation) (string, error) { t.Error("password requested before approval"); return "", nil },
 			}
 			server, result := runAuth(t, &handshake{version: 8, cfg: cfg})
 			authStep(t, server, []byte{1, 6}, []byte{6})
@@ -233,12 +263,12 @@ func TestRA2LoginBounds(t *testing.T) {
 		user, password string
 		want           error
 	}{
-		{1, "", "x", ErrAuth},
+		{1, "", "x", ErrUsernameRequired},
 		{1, long, "x", ErrAuth},
 		{2, "", long, ErrAuth},
 		{3, "", "x", ErrProtocol},
 	} {
-		cfg := &Config{User: tc.user, Password: func() (string, error) { return tc.password, nil }}
+		cfg := &Config{User: tc.user, Password: func(Negotiation) (string, error) { return tc.password, nil }}
 		h := handshake{ctx: t.Context(), conn: client, cfg: cfg}
 		if err := h.sendRA2Login(nil, tc.subtype); !errors.Is(err, tc.want) {
 			t.Fatalf("got %v, want %v", err, tc.want)

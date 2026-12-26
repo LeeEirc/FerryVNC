@@ -16,9 +16,15 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
 )
 
+var ErrSeparateDownloads = errors.New("建立独立下载连接时桌面已断开，请检查服务端是否允许多个连接")
+
 type Options struct {
-	Dial              func(context.Context, string, string) (net.Conn, error)
-	User, Password    string
+	Dial           func(context.Context, string, string) (net.Conn, error)
+	User, Password string
+	Auth           rfb.AuthMode
+	// SavedPassword resolves a stored credential only after authentication
+	// has been negotiated and the required server identity checks have passed.
+	SavedPassword     func(rfb.Negotiation) (string, error)
 	RequireTLS, Files bool
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
 	ViewOnly       bool
@@ -81,8 +87,14 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	cfg := rfb.Config{
 		QueueUpdate: s.queueUpdate,
 		Traffic:     &s.traffic,
+		Auth:        opt.Auth,
 		Dial:        opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
-		Password: func() (string, error) { return opt.Password, nil },
+		Password: func(n rfb.Negotiation) (string, error) {
+			if opt.Password == "" && opt.SavedPassword != nil {
+				return opt.SavedPassword(n)
+			}
+			return opt.Password, nil
+		},
 	}
 	if opt.VerifyRA2 != nil {
 		// Keep this exact socket while the user checks the public key.
@@ -129,7 +141,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		cancelAux()
 		if err := s.Err(); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("建立独立下载连接时桌面已断开，请检查服务端是否允许多个连接：%w", err)
+			return nil, fmt.Errorf("%w：%w", ErrSeparateDownloads, err)
 		}
 	}
 	s.workers.Go(s.runQueue)
@@ -211,6 +223,7 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 // Traffic includes the desktop and any separate file download stream.
 func (s *Session) Traffic() (received, sent uint64)     { return s.traffic.Bytes() }
 func (s *Session) TCPRTT() (time.Duration, bool)        { return s.conn.TCPRTT() }
+func (s *Session) Negotiated() rfb.Negotiation          { return s.conn.Negotiated() }
 func (s *Session) RA2Identity() (rfb.RA2Identity, bool) { return s.conn.RA2Identity() }
 func (s *Session) LastFrameTime() time.Duration         { return s.conn.LastFrameTime() }
 

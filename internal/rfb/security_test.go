@@ -84,7 +84,7 @@ func TestNoneSecurityResultByVersion(t *testing.T) {
 
 // FIPS 81, table B1, first two blocks. RFB reverses each DES key byte
 // and ignores password bytes past the eighth.
-func vectorPassword() (string, error) {
+func vectorPassword(Negotiation) (string, error) {
 	return "\x80\xc4\xa2\xe6\x91\xd5\xb3\xf7ignored", nil
 }
 
@@ -121,7 +121,7 @@ func TestVNCAuthenticationResult(t *testing.T) {
 }
 
 func TestAppleLoginWireFormat(t *testing.T) {
-	cfg := &Config{User: "demo", Password: func() (string, error) { return "test", nil }}
+	cfg := &Config{User: "demo", Password: func(Negotiation) (string, error) { return "test", nil }}
 	server, result := runAuth(t, &handshake{version: 8, minor: 889, cfg: cfg})
 	authStep(t, server, []byte{2, 2, 30}, []byte{30})
 
@@ -184,13 +184,20 @@ func TestVeNCryptSelection(t *testing.T) {
 	}{
 		{"none", nil, []byte{1, 19}, []uint32{1}, 1, nil},
 		{"vnc", &Config{Password: vectorPassword}, []byte{1, 19}, []uint32{2}, 2, nil},
+		{"manualVNC", &Config{Auth: AuthVNC, Password: vectorPassword}, []byte{2, 2, 19}, []uint32{1, 2, 260, 262}, 2, nil},
+		{"manualVNCOnly", &Config{Auth: AuthVNC}, []byte{2, 1, 19}, []uint32{1, 260, 262}, 0, ErrSecurity},
+		{"manualVNCRetry", &Config{Auth: AuthVNC}, []byte{2, 2, 19}, []uint32{1, 260, 262}, 0, errRetryPlain},
+		{"manualVNCStrict", &Config{Auth: AuthVNC, RequireTLS: true}, []byte{2, 2, 19}, []uint32{1, 2, 260, 262}, 0, ErrSecurity},
+		{"manualVeNCrypt", &Config{Auth: AuthVeNCrypt}, []byte{2, 2, 19}, []uint32{1, 2, 256, 257, 258, 259}, 0, ErrSecurity},
+		{"missingUser", &Config{Auth: AuthVeNCrypt}, []byte{2, 2, 19}, []uint32{1, 2, 262}, 0, ErrUsernameRequired},
 		{"plainRefused", nil, []byte{1, 19}, []uint32{256}, 0, ErrSecurity},
 		{"otherOffer", nil, []byte{2, 1, 19}, []uint32{257}, 0, errRetryPlain},
 		{"pin", &Config{CertificatePin: &[32]byte{}}, []byte{2, 1, 19}, []uint32{1, 2}, 0, ErrSecurity},
 		{"requireTLS", &Config{RequireTLS: true}, []byte{2, 1, 19}, []uint32{1, 2}, 0, ErrSecurity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, result := runAuth(t, &handshake{version: 8, cfg: tc.cfg})
+			h := &handshake{version: 8, cfg: tc.cfg}
+			server, result := runAuth(t, h)
 			negotiateVeNCrypt(t, server, tc.offer, tc.subtypes, tc.choice)
 			if tc.choice == 2 {
 				checkVNCVector(t, server)
@@ -200,6 +207,9 @@ func TestVeNCryptSelection(t *testing.T) {
 			}
 			if err := <-result; !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && (!h.negotiated.VeNCrypt || h.negotiated.SecurityType != tc.choice || h.secure) {
+				t.Fatalf("unexpected negotiation %+v, secure=%v", h.negotiated, h.secure)
 			}
 		})
 	}
@@ -222,7 +232,12 @@ func TestVeNCryptCertificatePolicy(t *testing.T) {
 	}{
 		{"pinnedNone", &Config{CertificatePin: &pin}, 260, nil},
 		{"pinnedVNC", &Config{CertificatePin: &pin, Password: vectorPassword}, 261, nil},
-		{"trustedPlain", &Config{TLS: trusted, RequireTLS: true, User: "猫", Password: func() (string, error) { return "test", nil }}, 262, nil},
+		{"trustedPlain", &Config{TLS: trusted, RequireTLS: true, User: "猫", Password: func(Negotiation) (string, error) { return "test", nil }}, 262, nil},
+		{"manualVNC", &Config{Auth: AuthVNC, TLS: trusted, User: "demo", Password: vectorPassword}, 261, nil},
+		{"manualStrictVNC", &Config{Auth: AuthVNC, TLS: trusted, RequireTLS: true, Password: vectorPassword}, 261, nil},
+		{"manualPinnedVeNCrypt", &Config{Auth: AuthVeNCrypt, CertificatePin: &pin}, 260, nil},
+		{"manualVeNCryptVNC", &Config{Auth: AuthVeNCrypt, TLS: trusted, Password: vectorPassword}, 261, nil},
+		{"manualVeNCryptPlain", &Config{Auth: AuthVeNCrypt, TLS: trusted, User: "猫", Password: func(Negotiation) (string, error) { return "test", nil }}, 262, nil},
 		{"unknownIssuer", &Config{}, 260, ErrTLS},
 		{"pinMismatch", &Config{CertificatePin: &changed}, 260, ErrCertificateChanged},
 		{"requirePKI", &Config{CertificatePin: &pin, RequireTLS: true, TLS: &tls.Config{InsecureSkipVerify: true}}, 260, ErrTLS},
@@ -232,7 +247,11 @@ func TestVeNCryptCertificatePolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &handshake{version: 8, cfg: tc.cfg}
 			server, result := runAuth(t, h)
-			negotiateVeNCrypt(t, server, []byte{3, 1, 2, 19}, []uint32{1, 2, 256, tc.subtype}, tc.subtype)
+			subtypes := []uint32{1, 2, 256, tc.subtype}
+			if tc.cfg.Auth == AuthVNC {
+				subtypes = append(subtypes, 260, 262)
+			}
+			negotiateVeNCrypt(t, server, []byte{3, 1, 2, 19}, subtypes, tc.subtype)
 			authStep(t, server, []byte{1}, nil)
 			encrypted := tls.Server(server, fixture.TLS)
 			if err := encrypted.Handshake(); err != nil && tc.want == nil {
@@ -250,6 +269,9 @@ func TestVeNCryptCertificatePolicy(t *testing.T) {
 			err := <-result
 			if !errors.Is(err, tc.want) || h.secure != (err == nil) {
 				t.Fatalf("got %v, secure=%v, want %v", err, h.secure, tc.want)
+			}
+			if err == nil && (!h.negotiated.VeNCrypt || h.negotiated.SecurityType != tc.subtype) {
+				t.Fatalf("unexpected negotiation %+v", h.negotiated)
 			}
 			var failure *tls.CertificateVerificationError
 			if tc.want == ErrTLS && !errors.As(err, &failure) {
