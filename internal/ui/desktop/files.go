@@ -156,7 +156,7 @@ func (p *filePanel) load(dir string, change func() error) {
 		if err == nil {
 			entries, err = p.s.List(p.ctx, dir)
 			total := len(entries)
-			entries = slices.DeleteFunc(entries, func(e uvft.Entry) bool { return uvft.CheckName(e.Name) != nil })
+			entries = slices.DeleteFunc(entries, func(e uvft.Entry) bool { return p.s.CheckFileName(e.Name) != nil })
 			unsupported = total - len(entries)
 		}
 		p.cx.Post(func() {
@@ -201,7 +201,7 @@ func (p *filePanel) cancel(t *session.Task) {
 
 func (p *filePanel) queueUpload(dir, local string, size int64, folder bool) {
 	name := filepath.Base(local)
-	if err := uvft.CheckName(name); err != nil {
+	if err := p.s.CheckFileName(name); err != nil {
 		p.problem.Set(fileError(err))
 		return
 	}
@@ -329,6 +329,7 @@ func (p *filePanel) controls(cx *core.Scope) core.Node {
 	}, Then: func(*core.Scope) core.Node {
 		rename := iconButton("rename", "重命名", lucide.Pencil(), func() { p.child.Set(single().Name); p.action.Set("rename") })
 		remove := iconButton("delete", "删除", lucide.Trash(), func() { p.action.Set("delete") })
+		remove.Disabled = func() bool { return !p.s.CanDelete(single()) }
 		remove.Class = "text-danger hover:bg-surface-hover"
 		return core.Group{rename, remove}
 	}}

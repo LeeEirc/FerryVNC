@@ -51,6 +51,9 @@ func (info sessionInfo) title(open *core.Signal[bool]) core.Node {
 }
 
 func connectionSecurity(s *session.Session) string {
+	if id, ok := s.RA2Identity(); ok {
+		return id.Name() + "（仅登录加密）"
+	}
 	switch {
 	case s.TemporaryTrust():
 		return "TLS（仅本次信任）"

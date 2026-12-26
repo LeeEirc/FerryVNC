@@ -22,6 +22,12 @@ func (v *viewer) confirm(ctx context.Context, request app.TrustRequest) error {
 	})
 	select {
 	case <-ctx.Done():
+		// A pending handshake can expire while the user checks the key.
+		v.cx.Post(func() {
+			if v.warning.Get() == w {
+				v.warning.Set(nil)
+			}
+		})
 	case <-w.accept:
 	}
 	return ctx.Err()
@@ -39,10 +45,13 @@ func (v *viewer) identityPage(w *identityWarning) core.Node {
 	fingerprints := core.View{Class: "bg-background", Style: core.Style{Gap: 7, Padding: core.All(14), CornerRadius: 8}}
 	add := func(id, label, value string) {
 		fingerprints.Children = append(fingerprints.Children, text(label, 13, muted),
-			core.Text{TestID: w.Kind + id, Content: value, Style: core.Style{FontFamily: "Menlo, Consolas, monospace", FontSize: 13}})
+			core.Text{TestID: w.Kind + id, Content: value, Selectable: core.SelectableOn, Style: core.Style{FontFamily: "Menlo, Consolas, monospace", FontSize: 13}})
 	}
 	label := "证书指纹 · SHA-256"
-	if w.Kind == "ssh" {
+	switch w.Kind {
+	case "ra2":
+		label = "RSA 公钥指纹 · SHA-256"
+	case "ssh":
 		label = "SSH 主机指纹"
 		if w.Previous != "" {
 			add("-previous", "原指纹", w.Previous)

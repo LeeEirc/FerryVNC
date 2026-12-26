@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// TrustRequest describes one failed handshake without exposing credentials
+// TrustRequest describes a server identity without exposing credentials
 // or a live connection to the prompt.
 type TrustRequest struct {
 	Kind, Title, Address, Reason, Details string
@@ -69,9 +69,20 @@ func dialWithSSH(ctx context.Context, address string, opt session.Options, confi
 	}
 }
 
-// Dial handles identity decisions between handshakes, outside the transport
-// deadline. A TLS exception applies only to the exact certificate just shown.
+// Dial verifies an RA2ne server key on the same connection before login.
+// A TLS exception applies only to the exact certificate shown on the first dial.
 func Dial(ctx context.Context, address string, opt session.Options, confirm Confirm) (*session.Session, error) {
+	if opt.VerifyRA2 == nil {
+		opt.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {
+			return confirm.ask(ctx, TrustRequest{
+				Kind: "ra2", Title: "核对 VNC 服务器公钥", Address: address,
+				Reason:      "VNC 画面、键鼠、剪贴板和文件不会加密。",
+				Details:     id.Name() + " 仅在登录时加密用户名和密码。",
+				Fingerprint: ra2Fingerprint(id.Fingerprint), Action: "仅本次继续",
+				Notice: "仅本次信任此公钥，下次连接需重新核对。",
+			})
+		}
+	}
 	s, err := dialWithSSH(ctx, address, opt, confirm)
 	if opt.RequireTLS && errors.Is(err, rfb.ErrSecurity) {
 		return nil, errors.New("服务器无法协商受支持的 TLS 连接。请检查服务器配置和高级选项。")
@@ -104,6 +115,15 @@ func Dial(ctx context.Context, address string, opt session.Options, confirm Conf
 		return nil, errors.New("服务器未能再次协商 TLS，已停止连接。")
 	}
 	return s, err
+}
+
+// Keep groups of eight octets together for comparison on narrow screens.
+func ra2Fingerprint(sum [32]byte) string {
+	var rows [4]string
+	for i := range rows {
+		rows[i] = strings.ReplaceAll(fmt.Sprintf("% X", sum[i*8:i*8+8]), " ", ":")
+	}
+	return strings.Join(rows[:], "\n")
 }
 
 func certificateReason(err error) string {

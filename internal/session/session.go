@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -22,7 +23,8 @@ type Options struct {
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
 	ViewOnly       bool
 	CertificatePin *[32]byte
-	// SeparateDownloads requires an x11vnc server configured with -shared.
+	VerifyRA2      func(context.Context, rfb.RA2Identity) error
+	// SeparateDownloads requires a server that allows concurrent viewers.
 	SeparateDownloads bool
 }
 
@@ -64,8 +66,11 @@ type Session struct {
 }
 
 func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
-	dial, stop := context.WithTimeout(ctx, 15*time.Second)
-	defer stop()
+	const timeout = 15 * time.Second
+	dial, stop := context.WithCancelCause(ctx)
+	defer stop(context.Canceled)
+	timer := time.AfterFunc(timeout, func() { stop(context.DeadlineExceeded) })
+	defer timer.Stop()
 	opt.Files = opt.Files && !opt.ViewOnly
 	s := &Session{
 		temporaryTrust: opt.CertificatePin != nil,
@@ -79,16 +84,33 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		Dial:        opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
 		Password: func() (string, error) { return opt.Password, nil },
 	}
+	if opt.VerifyRA2 != nil {
+		// Keep this exact socket while the user checks the public key.
+		// Only the network timeout pauses; caller cancellation still applies.
+		cfg.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {
+			if !timer.Stop() {
+				return context.DeadlineExceeded
+			}
+			defer timer.Reset(timeout)
+			return opt.VerifyRA2(ctx, id)
+		}
+	}
 	if opt.Files {
-		cfg.ReadExtension = uvft.ReadServer
+		cfg.ReadExtension = s.readFileMessage
 	}
 	conn, err := rfb.Dial(dial, address, &cfg)
 	if err != nil {
+		if dial.Err() != nil {
+			return nil, context.Cause(dial)
+		}
 		return nil, err
 	}
 	s.conn = conn
+	if _, ok := conn.RA2Identity(); ok {
+		s.temporaryTrust = true
+	}
 	s.ctx, s.cancel = context.WithCancelCause(ctx)
-	if opt.Files && conn.AdvertisedMinor() == 6 {
+	if opt.Files && conn.Negotiated().UltraVNC {
 		// Limit the amount of file data already queued ahead of a click.
 		conn.SetWriteBuffer(uvft.BlockSize)
 		s.files = uvft.NewClient(s.ctx, conn, s.flushInput)
@@ -107,23 +129,50 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		cancelAux()
 		if err := s.Err(); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("建立独立下载连接时桌面已断开，请检查服务端 -shared 设置：%w", err)
+			return nil, fmt.Errorf("建立独立下载连接时桌面已断开，请检查服务端是否允许多个连接：%w", err)
 		}
 	}
 	s.workers.Go(s.runQueue)
 	return s, nil
 }
 
+// Both channels use the same dialect. A plain RFB 3.8 server may use
+// extension numbers for something else; never assume it speaks UVFT.
+func (s *Session) readFileMessage(typ byte, r io.Reader) (rfb.Event, error) {
+	if !s.conn.Negotiated().UltraVNC {
+		return nil, fmt.Errorf("%w: unexpected message %d", rfb.ErrProtocol, typ)
+	}
+	if s.conn.AdvertisedMinor() == 6 {
+		return uvft.ReadServer(typ, r)
+	}
+	return uvft.ReadUltraServer(typ, r)
+}
+
 // x11vnc streams the whole file after a single acknowledgement. Keep that
 // backlog off the desktop socket, without retaining credentials for redials.
 func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Config) {
 	cfg.NoFramebuffer = true
-	cfg.RequireTLS = cfg.RequireTLS || s.conn.Secure()
+	// A one-time certificate pin already requires TLS and verifies the
+	// exact leaf. Preserve strict PKI checks when the caller required them.
+	if s.conn.Secure() && cfg.CertificatePin == nil {
+		cfg.RequireTLS = true
+	}
+	match := s.conn.Negotiated()
+	cfg.Match = &match
+	cfg.VerifyRA2 = nil
+	if pinned, ok := s.conn.RA2Identity(); ok {
+		cfg.VerifyRA2 = func(_ context.Context, id rfb.RA2Identity) error {
+			if id != pinned {
+				return fmt.Errorf("%w: auxiliary RA2ne key changed", rfb.ErrSecurity)
+			}
+			return nil
+		}
+	}
 	conn, err := rfb.Dial(ctx, address, &cfg)
 	if err != nil {
 		return
 	}
-	if conn.AdvertisedMinor() != 6 || conn.Name() != s.conn.Name() {
+	if conn.Name() != s.conn.Name() {
 		conn.Close()
 		return
 	}
@@ -148,7 +197,7 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 				return
 			}
 			if msg, ok := event.(uvft.Message); ok {
-				if msg.Kind == uvft.Header && msg.Size != uvft.Failure {
+				if conn.AdvertisedMinor() == 6 && msg.Kind == uvft.Header && msg.Size != uvft.Failure {
 					s.mu.Lock()
 					s.answerProbe = answer
 					s.mu.Unlock()
@@ -160,9 +209,10 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 }
 
 // Traffic includes the desktop and any separate file download stream.
-func (s *Session) Traffic() (received, sent uint64) { return s.traffic.Bytes() }
-func (s *Session) TCPRTT() (time.Duration, bool)    { return s.conn.TCPRTT() }
-func (s *Session) LastFrameTime() time.Duration     { return s.conn.LastFrameTime() }
+func (s *Session) Traffic() (received, sent uint64)     { return s.traffic.Bytes() }
+func (s *Session) TCPRTT() (time.Duration, bool)        { return s.conn.TCPRTT() }
+func (s *Session) RA2Identity() (rfb.RA2Identity, bool) { return s.conn.RA2Identity() }
+func (s *Session) LastFrameTime() time.Duration         { return s.conn.LastFrameTime() }
 
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 func (s *Session) Err() error            { return context.Cause(s.ctx) }
@@ -241,6 +291,17 @@ func (s *Session) FilesAvailable() bool {
 	return s.files != nil && !s.files.Disabled()
 }
 
+func (s *Session) CheckFileName(name string) error {
+	if s.files == nil {
+		return uvft.ErrDisabled
+	}
+	return s.files.CheckName(name)
+}
+
+func (s *Session) CanDelete(item uvft.Entry) bool {
+	return s.FilesAvailable() && s.files.CanDelete(item)
+}
+
 // DownloadFallback reports a failed or retired auxiliary channel. Subsequent
 // downloads use the desktop stream. Never replay an interrupted transfer.
 func (s *Session) DownloadFallback() bool {
@@ -279,7 +340,7 @@ func (s *Session) receive() {
 
 func (s *Session) acquire(ctx context.Context) error {
 	if s.files == nil {
-		return errors.New("需要启用文件传输并连接声明 RFB 3.6 的 x11vnc")
+		return errors.New("请启用文件传输并连接支持 UltraVNC 文件传输的服务器")
 	}
 	select {
 	case <-ctx.Done():
@@ -312,7 +373,9 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 		return err
 	}
 	defer s.release()
-	if s.downloads == nil || s.downloads.Disabled() {
+	// Unicode paths require an affirmative directory response on that
+	// channel. An auxiliary connection normally has no directory traffic.
+	if s.downloads == nil || s.downloads.Disabled() || s.downloads.CheckPath(remote) != nil {
 		return s.files.Download(ctx, remote, local, progress)
 	}
 	if !s.files.Allowed() {

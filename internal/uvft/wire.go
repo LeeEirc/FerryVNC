@@ -1,4 +1,4 @@
-// Package uvft frames the x11vnc subset of UltraVNC FT v2.
+// Package uvft implements the legacy file transfer subset shared by x11vnc and WinVNC.
 package uvft
 
 import (
@@ -33,7 +33,8 @@ const (
 // Message is a single FT v2 message. Size may be a status, size or compression flag.
 type Message struct {
 	Kind, Param byte
-	oversized   bool // incoming download header with a nonzero high word
+	unicodeDir  bool // WinVNC's 0x8000 bit in little-endian contentParam
+	oversized   bool // successful download header exceeding MaxSize
 	Size        uint32
 	Data        []byte
 }
@@ -41,6 +42,16 @@ type Message struct {
 // ReadServer is an rfb.Config.ReadExtension callback. Treat a framing error
 // as fatal for this connection. Never read the underlying net.Conn separately.
 func ReadServer(typ byte, r io.Reader) (rfb.Event, error) {
+	return readServer(typ, r, false)
+}
+
+// ReadUltraServer reads WinVNC file transfers after Type 17 negotiation,
+// without the FTProtocolVersion extension.
+func ReadUltraServer(typ byte, r io.Reader) (rfb.Event, error) {
+	return readServer(typ, r, true)
+}
+
+func readServer(typ byte, r io.Reader, ultra bool) (rfb.Event, error) {
 	if typ != messageType {
 		return nil, fmt.Errorf("%w: unexpected message %d", rfb.ErrProtocol, typ)
 	}
@@ -49,6 +60,7 @@ func ReadServer(typ byte, r io.Reader) (rfb.Event, error) {
 		return nil, err
 	}
 	m := Message{Kind: h[0], Param: h[1], Size: binary.BigEndian.Uint32(h[3:7])}
+	m.unicodeDir = ultra && m.Kind == DirectoryEntry && h[2]&0x80 != 0
 	n := binary.BigEndian.Uint32(h[7:])
 	switch m.Kind {
 	case Header, Accept, DirectoryEntry, CommandReturn:
@@ -70,9 +82,9 @@ func ReadServer(typ byte, r io.Reader) (rfb.Event, error) {
 	if _, err := io.ReadFull(r, m.Data); err != nil {
 		return nil, err
 	}
-	// LibVNCServer follows a successful download header with an uncounted high
-	// word. On open failure the next byte belongs to the next RFB message.
-	if m.Kind == Header && m.Size != Failure {
+	// WinVNC always sends the uncounted high word, using two all-ones
+	// words for failure. LibVNCServer omits the high word on failure.
+	if m.Kind == Header && (ultra || m.Size != Failure) {
 		var high uint32
 		if err := binary.Read(r, binary.BigEndian, &high); err != nil {
 			return nil, err
@@ -80,6 +92,9 @@ func ReadServer(typ byte, r io.Reader) (rfb.Event, error) {
 		// A complete header is still a valid RFB frame. Let the file worker
 		// reject unsupported sizes without terminating the desktop reader.
 		m.oversized = high != 0
+		if m.Size == Failure {
+			m.oversized = high != Failure
+		}
 	}
 	return m, nil
 }
@@ -124,6 +139,9 @@ func (m Message) marshal(buf []byte) ([]byte, error) {
 	}
 	out := append(buf[:0], make([]byte, 12)...)
 	out[0], out[1], out[2] = messageType, m.Kind, m.Param
+	if m.Kind == DirectoryRequest && m.unicodeDir {
+		out[3] = 0x80
+	}
 	binary.BigEndian.PutUint32(out[4:8], m.Size)
 	binary.BigEndian.PutUint32(out[8:12], uint32(n))
 	out = append(out, m.Data...)

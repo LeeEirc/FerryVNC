@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
@@ -24,6 +25,8 @@ type Client struct {
 	send               func(Message) error
 	inbox              chan Message
 	shared             bool
+	ultra              bool             // negotiated WinVNC, not x11vnc's 3.6 banner
+	unicodeDir         atomic.Bool      // published after a complete Unicode directory listing
 	stall              <-chan time.Time // reader only
 	stopOnce           sync.Once
 	stopped            chan struct{}
@@ -53,6 +56,7 @@ func NewClient(life context.Context, c *rfb.Conn, beforeBlock func() error) *Cli
 		depth = 1024 // 8 MiB of raw blocks, at most 9 MiB on the wire
 	}
 	return &Client{life: life, send: send, shared: beforeBlock != nil, inbox: make(chan Message, depth), stopped: make(chan struct{}), timeout: 30 * time.Second,
+		ultra:    c != nil && c.Negotiated().UltraVNC && c.AdvertisedMinor() != 6,
 		peerZlib: func() bool { return c != nil && c.ZlibEncodingSeen() }}
 }
 
@@ -184,11 +188,15 @@ func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 	if !c.allowed {
 		return nil, ErrDisabled
 	}
-	name, err := wirePath(dir)
+	name, err := c.wirePath(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err = c.write(ctx, Message{Kind: DirectoryRequest, Param: 1, Data: []byte(name)}); err != nil {
+	// WinVNC appends '*' directly to this path and echoes it verbatim.
+	if c.ultra && !strings.HasSuffix(name, `\`) {
+		name += `\`
+	}
+	if err = c.write(ctx, Message{Kind: DirectoryRequest, Param: 1, unicodeDir: c.ultra, Data: []byte(name)}); err != nil {
 		return nil, err
 	}
 	echo, err := c.reply(ctx, DirectoryEntry)
@@ -201,6 +209,11 @@ func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 	if strings.TrimRight(string(echo.Data), "\x00") != name {
 		return nil, c.stop(fmt.Errorf("目录应答不匹配 %q", echo.Data))
 	}
+	// Older servers ignore the flag. Never silently mix the two encodings
+	// after a path or selected item has been checked against a Unicode list.
+	if echo.unicodeDir && echo.Param != 1 || c.unicodeDir.Load() && !echo.unicodeDir {
+		return nil, c.stop(errors.New("UltraVNC 目录编码已改变"))
+	}
 	var entries []Entry
 	for {
 		m, err := c.reply(ctx, DirectoryEntry)
@@ -208,9 +221,15 @@ func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 			return nil, err
 		}
 		if len(m.Data) == 0 {
+			if c.ultra && (m.Param != 0 || m.unicodeDir) {
+				return nil, errors.New("远端目录读取不完整")
+			}
 			break
 		}
-		e, err := entry(m.Data)
+		if m.unicodeDir != echo.unicodeDir || m.unicodeDir && m.Param != 1 && m.Param != 2 {
+			return nil, c.drainDirectory(ctx, errors.New("UltraVNC 目录项编码不一致"))
+		}
+		e, err := directoryEntry(m.Data, c.ultra, m.unicodeDir)
 		if err != nil {
 			return nil, c.drainDirectory(ctx, err)
 		}
@@ -222,6 +241,9 @@ func (c *Client) List(ctx context.Context, dir string) ([]Entry, error) {
 			return nil, c.drainDirectory(ctx, err)
 		}
 		entries = append(entries, e)
+	}
+	if echo.unicodeDir {
+		c.unicodeDir.Store(true)
 	}
 	slices.SortFunc(entries, func(a, b Entry) int {
 		if a.Dir != b.Dir {

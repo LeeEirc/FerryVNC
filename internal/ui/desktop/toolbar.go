@@ -153,7 +153,7 @@ func filesButton(p *filePanel, readOnly bool) base.Button {
 	files.Class += " selected:bg-secondary selected:text-accent"
 	if readOnly || !p.s.FilesAvailable() {
 		files.Disabled = func() bool { return true }
-		files.Tooltip = text("请启用文件传输并连接 RFB 3.6 的 x11vnc", 13, ink)
+		files.Tooltip = text("请启用文件传输并连接支持 UltraVNC 文件传输的服务器", 13, ink)
 		if readOnly {
 			files.Tooltip = text("只读模式下无法使用文件传输", 13, ink)
 		}

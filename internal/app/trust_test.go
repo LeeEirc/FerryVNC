@@ -2,13 +2,23 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 )
 
 func TestIdentityDecision(t *testing.T) {
@@ -41,5 +51,105 @@ func TestIdentityDecision(t *testing.T) {
 	opt.RequireTLS = false
 	if _, err := Dial(ctx, address, opt, confirm); !errors.Is(err, context.Canceled) || prompts != 1 || dials != 3 {
 		t.Fatal("stale confirmation initiated another handshake", err)
+	}
+}
+
+func TestRA2DialConfirmation(t *testing.T) {
+	const address = "desktop.local:5900"
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := make([]byte, 4+2*key.Size())
+	binary.BigEndian.PutUint32(wire, uint32(key.N.BitLen()))
+	key.N.FillBytes(wire[4 : 4+key.Size()])
+	binary.BigEndian.PutUint32(wire[len(wire)-4:], uint32(key.E))
+	sum := sha256.Sum256(wire)
+	for _, tc := range []struct {
+		name   string
+		method byte
+	}{
+		{"cancel", 6}, {"accept", 130}, {"custom", 6}, {"strict", 130}, {"no prompt", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			server.SetDeadline(time.Now().Add(3 * time.Second))
+			p := testpeer.New(t, server)
+			dials := 0
+			opt := session.Options{RequireTLS: tc.name == "strict", Dial: func(context.Context, string, string) (net.Conn, error) {
+				dials++
+				if dials > 1 {
+					return nil, errors.New("unexpected redial")
+				}
+				return client, nil
+			}}
+			var prompt TrustRequest
+			var confirm Confirm = func(_ context.Context, w TrustRequest) error {
+				prompt = w
+				if tc.name == "accept" {
+					return nil
+				}
+				return context.Canceled
+			}
+			var custom rfb.RA2Identity
+			switch tc.name {
+			case "no prompt":
+				confirm = nil
+			case "custom":
+				opt.VerifyRA2 = func(_ context.Context, id rfb.RA2Identity) error {
+					custom = id
+					return context.Canceled
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := Dial(t.Context(), address, opt, confirm)
+				done <- err
+			}()
+			p.Send([]byte("RFB 003.008\n"))
+			p.Want([]byte("RFB 003.008\n"))
+			if tc.name == "accept" {
+				p.Send([]byte{1, 17})
+				p.Want([]byte{17})
+				p.Send([]byte{255, 255, 255, 255}) // UltraVNC AuthContinue
+			}
+			p.Send([]byte{1, tc.method})
+			if !opt.RequireTLS {
+				p.Want([]byte{tc.method})
+				p.Send(wire)
+			}
+			if tc.name == "accept" {
+				// The client must continue the same handshake with its own public key.
+				p.ReadN(4)
+				p.Close()
+			} else if n, err := p.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+				t.Fatalf("client continued before confirming the key: n=%d, err=%v", n, err)
+			}
+			err := <-done
+			if err == nil || dials != 1 {
+				t.Fatalf("expected one interrupted handshake, got %d dials, err=%v", dials, err)
+			}
+			if (tc.name == "cancel" || tc.name == "custom") && !errors.Is(err, context.Canceled) {
+				t.Fatal("lost cancellation", err)
+			}
+			if tc.name == "custom" && custom.Fingerprint != sum {
+				t.Fatal("caller-supplied verifier was replaced")
+			}
+			if tc.name != "accept" && tc.name != "cancel" {
+				if prompt.Kind != "" {
+					t.Fatalf("unexpected prompt %q", prompt.Kind)
+				}
+				return
+			}
+			flat := strings.NewReplacer(":", "", "\n", "").Replace(prompt.Fingerprint)
+			id := rfb.RA2Identity{SecurityType: uint32(tc.method)}
+			if prompt.Kind != "ra2" || prompt.Address != address || flat != fmt.Sprintf("%X", sum) ||
+				!strings.Contains(prompt.Details, id.Name()) || !strings.Contains(prompt.Details, "密码") ||
+				!strings.Contains(prompt.Reason, "文件不会加密") || !strings.Contains(prompt.Notice, "仅本次") {
+				t.Fatalf("incomplete RA2ne prompt: %+v", prompt)
+			}
+		})
 	}
 }

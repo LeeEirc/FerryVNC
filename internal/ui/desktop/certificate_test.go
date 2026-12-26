@@ -1,8 +1,10 @@
 package desktop
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http/httptest"
@@ -10,9 +12,59 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestRA2IdentityPrompt(t *testing.T) {
+	var v viewer
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		v.cx = cx
+		v.warning = core.NewSignal[*identityWarning](cx, nil)
+		return core.Dynamic(func(*core.Scope) core.Node {
+			if w := v.warning.Get(); w != nil {
+				return v.identityPage(w)
+			}
+			return nil
+		})
+	})
+	request := app.TrustRequest{
+		Kind: "ra2", Address: "desktop.local:5900", Title: "核对 VNC 服务器公钥",
+		Reason:      "VNC 画面、键鼠、剪贴板和文件不会加密。",
+		Details:     "RA2ne_256 仅在登录时加密用户名和密码。",
+		Fingerprint: strings.TrimSpace(strings.Repeat("00:11:22:33:44:55:66:77\n", 4)), Action: "仅本次继续",
+		Notice: "仅本次信任此公钥，下次连接需重新核对。",
+	}
+	result := make(chan error, 1)
+	show := func(ctx context.Context) {
+		t.Helper()
+		go func() { result <- v.confirm(ctx, request) }()
+		a.WaitFor("id:ra2-warning", time.Second)
+		if !a.Exists("text:RSA 公钥指纹 · SHA-256") || a.Exists("text:证书指纹") ||
+			a.Find("id:ra2-fingerprint").Text != request.Fingerprint || !a.Exists("id:ra2-cancel") {
+			t.Fatal("wrong identity prompt", a.Dump())
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	show(ctx)
+	if nsgotest.Target() != "" {
+		a.Screenshot("ra2-warning")
+	}
+	cancel()
+	a.WaitForGone("id:ra2-warning", time.Second)
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal("expired handshake accepted", err)
+	}
+	show(t.Context())
+	a.Press("id:ra2-continue")
+	a.WaitUntil(time.Second, func() bool { return len(result) > 0 })
+	if err := <-result; err != nil || a.Exists("id:ra2-warning") {
+		t.Fatal("confirmation did not release the handshake", err)
+	}
+}
 
 func TestCertificateConfirmation(t *testing.T) {
 	testCertificateConfirmation(t, false)

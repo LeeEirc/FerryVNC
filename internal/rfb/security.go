@@ -20,13 +20,47 @@ import (
 const (
 	secNone     = 1
 	secVNC      = 2
+	secRA2ne    = 6
+	secUltra    = 17
 	secVeNCrypt = 19
 	secApple    = 30
+	secRA2ne256 = 130
+
+	authContinue = 0xffffffff
 
 	subX509None  = 260
 	subX509VNC   = 261
 	subX509Plain = 262
 )
+
+// RA2Identity identifies the server key in its complete RFB wire encoding,
+// including the length field and the padded public exponent.
+type RA2Identity struct {
+	SecurityType uint32
+	Fingerprint  [32]byte
+}
+
+func (id RA2Identity) Name() string {
+	if id.SecurityType == secRA2ne256 {
+		return "RA2ne_256"
+	}
+	return "RA2ne"
+}
+
+func (h *handshake) verifyRA2(method uint32, serverKeyWire []byte) error {
+	if h.cfg.VerifyRA2 == nil {
+		return fmt.Errorf("%w: RA2ne requires server key verification", ErrSecurity)
+	}
+	id := RA2Identity{SecurityType: method, Fingerprint: sha256.Sum256(serverKeyWire)}
+	if err := h.cfg.VerifyRA2(h.ctx, id); err != nil {
+		return err
+	}
+	if err := h.deadline(); err != nil {
+		return err
+	}
+	h.ra2 = id
+	return nil
+}
 
 // RFC 6143 §§7.1–7.2. Only the original None handshake skips
 // SecurityResult in RFB 3.3 and 3.7.
@@ -34,6 +68,25 @@ func (h *handshake) authenticate() error {
 	method, err := h.securityType()
 	if err != nil {
 		return err
+	}
+	// Type 17 identifies an UltraVNC viewer. WinVNC sends AuthContinue
+	// followed by a fresh list on this stream. It is not a login method.
+	if method == secUltra {
+		if err := h.securityResult(authContinue); err != nil {
+			return err
+		}
+		h.ultra = true
+		method, err = h.securityType()
+		if err != nil {
+			return err
+		}
+	}
+	h.negotiated = Negotiation{
+		AdvertisedMinor: h.minor, Minor: h.version,
+		SecurityType: method, UltraVNC: h.ultra || h.minor == 6,
+	}
+	if expected := h.cfg.Match; expected != nil && *expected != h.negotiated {
+		return fmt.Errorf("%w: auxiliary connection negotiated different security or protocol", ErrSecurity)
 	}
 	switch method {
 	case secNone:
@@ -43,6 +96,8 @@ func (h *handshake) authenticate() error {
 	case subX509None:
 	case secVNC, subX509VNC:
 		err = h.vncAuth()
+	case secRA2ne, secRA2ne256:
+		err = h.ra2Auth(method)
 	case secApple:
 		err = h.appleAuth()
 	case subX509Plain:
@@ -53,13 +108,19 @@ func (h *handshake) authenticate() error {
 	if err != nil {
 		return err
 	}
+	return h.securityResult(0)
+}
 
+func (h *handshake) securityResult(expected uint32) error {
 	var status uint32
 	if err := binary.Read(h.conn, binary.BigEndian, &status); err != nil {
 		return err
 	}
-	if status == 0 {
+	if status == expected {
 		return nil
+	}
+	if status == authContinue || status == 0 {
+		return invalid("unexpected security result %#x", status)
 	}
 	if h.version >= 8 {
 		if reason := h.reason(); reason != "" {
@@ -97,8 +158,18 @@ func (h *handshake) securityType() (uint32, error) {
 	}
 
 	var method byte
-	if !h.cfg.tlsOnly() {
+	// The marker may precede VeNCrypt. Enforce the TLS policy again
+	// against the actual authentication list after AuthContinue.
+	if h.version == 8 && h.minor != 889 && !h.ultra && slices.Contains(offered, secUltra) {
+		method = secUltra
+	} else if !h.cfg.tlsOnly() {
 		switch {
+		case h.minor == 889 && h.cfg.User != "" && slices.Contains(offered, secApple):
+			method = secApple
+		case slices.Contains(offered, secRA2ne256):
+			method = secRA2ne256
+		case slices.Contains(offered, secRA2ne):
+			method = secRA2ne
 		case h.cfg.User != "" && slices.Contains(offered, secApple):
 			method = secApple
 		case h.cfg.Password != nil && slices.Contains(offered, secVNC):
@@ -113,7 +184,7 @@ func (h *handshake) securityType() (uint32, error) {
 		if _, err := h.conn.Write([]byte{secVeNCrypt}); err != nil {
 			return 0, err
 		}
-		return h.veNCrypt(method != 0)
+		return h.veNCrypt(method != 0 && !h.cfg.tlsOnly())
 	}
 	if method == 0 {
 		if !h.cfg.tlsOnly() && slices.Contains(offered, secApple) {

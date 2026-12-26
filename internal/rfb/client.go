@@ -40,6 +40,12 @@ type Config struct {
 	TLS            *tls.Config
 	RequireTLS     bool
 	CertificatePin *[32]byte // Confirmed leaf, valid only for this connection.
+	// VerifyRA2 must approve the server key before any RA2ne credentials
+	// can be requested. A nil verifier refuses this authentication method.
+	VerifyRA2 func(context.Context, RA2Identity) error
+	// Match requires an auxiliary stream to negotiate the same protocol
+	// and authentication as the desktop before it can send credentials.
+	Match *Negotiation
 
 	Exclusive     bool
 	NoFramebuffer bool // Auxiliary channel. No backing pixels or regular updates.
@@ -66,6 +72,14 @@ type CursorEvent struct {
 type ClipboardEvent struct{ Text string }
 type BellEvent struct{}
 
+// Negotiation keeps the original greeting separate from the selected
+// protocol. SecurityType is the final method (or VeNCrypt subtype).
+type Negotiation struct {
+	AdvertisedMinor, Minor int
+	SecurityType           uint32
+	UltraVNC               bool // legacy 3.6 or completed Type 17 / AuthContinue
+}
+
 // A Conn has one Receive loop. Input and snapshots may run concurrently.
 type Conn struct {
 	nc          net.Conn
@@ -74,7 +88,8 @@ type Conn struct {
 	tx          sync.Mutex
 	txErr       error // a partial write permanently loses message boundaries
 	name        string
-	minor       int
+	negotiated  Negotiation
+	ra2         RA2Identity
 	encrypted   bool
 	filesOnly   bool
 	extension   func(byte, io.Reader) (Event, error)
@@ -95,10 +110,12 @@ type Conn struct {
 	events  []Event
 }
 
-func (c *Conn) Name() string         { return c.name }
-func (c *Conn) Secure() bool         { return c.encrypted }
-func (c *Conn) AdvertisedMinor() int { return c.minor }
-func (c *Conn) Close() error         { return c.nc.Close() }
+func (c *Conn) Name() string                     { return c.name }
+func (c *Conn) Secure() bool                     { return c.encrypted }
+func (c *Conn) AdvertisedMinor() int             { return c.negotiated.AdvertisedMinor }
+func (c *Conn) Negotiated() Negotiation          { return c.negotiated }
+func (c *Conn) RA2Identity() (RA2Identity, bool) { return c.ra2, c.ra2.SecurityType != 0 }
+func (c *Conn) Close() error                     { return c.nc.Close() }
 
 // x11vnc can use zlib for file transfers once it has advertised its
 // compression support by sending a Tight or ZRLE rectangle.
@@ -172,6 +189,9 @@ type handshake struct {
 	host           string
 	version, minor int
 	retry, secure  bool
+	ultra          bool
+	negotiated     Negotiation
+	ra2            RA2Identity
 }
 
 func (h *handshake) deadline() error {
@@ -250,6 +270,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 	}
 	switch {
 	case h.minor >= 8:
+		// Apple's 003.889 banner also uses the 3.8 security list.
 		h.version = 8
 	case h.minor == 7:
 		h.version = 7
@@ -286,7 +307,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 	}
 	c := &Conn{
 		nc: h.conn, r: bufio.NewReaderSize(src, 64<<10), name: name, traffic: h.cfg.Traffic,
-		minor: h.minor, encrypted: h.secure, filesOnly: h.cfg.NoFramebuffer,
+		negotiated: h.negotiated, ra2: h.ra2, encrypted: h.secure, filesOnly: h.cfg.NoFramebuffer,
 		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
 	}
 	// Some servers start with no active screen and announce its size later.

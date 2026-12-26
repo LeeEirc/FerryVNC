@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -43,11 +44,31 @@ func (c *Client) abort(err error) error {
 	return c.failure
 }
 
+func (c *Client) rejectHeader(ctx context.Context, err error) error {
+	if !c.ultra {
+		return c.abort(err)
+	}
+	// WinVNC has opened the source and is waiting for our header.
+	// Abort at this point would be treated as a permission request.
+	if e := c.write(context.WithoutCancel(ctx), Message{Kind: Header, Size: Failure}); e != nil {
+		return e
+	}
+	return err
+}
+
 func (c *Client) Download(ctx context.Context, remote, local string, progress Progress) error {
 	if !c.allowed {
 		return ErrDisabled
 	}
-	name, err := wirePath(remote)
+	if c.ultra {
+		// WinVNC interprets bracketed names as directory archives and
+		// deletes files with its archive prefix after sending them.
+		base := path.Base(remote)
+		if strings.HasPrefix(base, "!UVNCDIR-") || strings.HasPrefix(base, "[ ") && strings.Contains(base, " ]") {
+			return errors.New("UltraVNC 将此名称视为临时目录压缩包，已阻止下载")
+		}
+	}
+	name, err := c.wirePath(remote)
 	if err != nil {
 		return err
 	}
@@ -98,14 +119,14 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 	if err != nil {
 		return c.abort(err)
 	}
+	if header.oversized {
+		return c.rejectHeader(ctx, errors.New("远端文件超过 4,294,967,294 字节，已中止下载"))
+	}
 	if header.Size == Failure {
 		return errors.New("下载被拒，请检查远端文件和读取权限")
 	}
-	if header.oversized {
-		return c.abort(errors.New("远端文件超过 4,294,967,294 字节，已中止下载"))
-	}
 	if !matchesHeader(header.Data, name) {
-		return c.abort(fmt.Errorf("下载文件名不符 %q", header.Data))
+		return c.stop(c.rejectHeader(ctx, fmt.Errorf("下载文件名不符 %q", header.Data)))
 	}
 	if err := c.write(ctx, Message{Kind: Header, Size: header.Size}); err != nil {
 		return c.abort(err)

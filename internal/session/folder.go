@@ -74,7 +74,7 @@ func (t *Task) copyFolder(root File, progress uvft.Progress) error {
 			if err := t.ctx.Err(); err != nil {
 				return err
 			}
-			if err := uvft.CheckName(e.Name); err != nil {
+			if err := s.CheckFileName(e.Name); err != nil {
 				return fmt.Errorf("%s：%w", dir.Remote, err)
 			}
 			if !filepath.IsLocal(e.Name) || filepath.Base(e.Name) != e.Name {
