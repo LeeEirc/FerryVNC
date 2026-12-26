@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -66,6 +67,37 @@ func TestAppleBannerDoesNotNegotiateUltra(t *testing.T) {
 	authStep(t, server, make([]byte, 4), nil)
 	if err := <-done; err != nil || h.negotiated.UltraVNC {
 		t.Fatalf("Apple server classified as UltraVNC: %+v, %v", h.negotiated, err)
+	}
+}
+
+func TestSharedAppleGreeting(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		offer []byte
+		auth  AuthMode
+		want  byte
+		ultra bool
+	}{
+		{"Type 17 auto", []byte{3, 130, 6, 17}, AuthAuto, 130, true},
+		{"Type 17 explicit RA2ne", []byte{3, 130, 6, 17}, AuthRA2ne, 6, true},
+		{"Apple", []byte{4, 130, 6, 17, 30}, AuthAuto, 30, false},
+		{"Apple explicit RA2ne", []byte{3, 6, 17, 30}, AuthRA2ne, 6, false},
+		{"RA2ne only", []byte{2, 130, 6}, AuthAuto, 130, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &handshake{version: 8, minor: 889, cfg: &Config{User: "viewer", Auth: tc.auth}}
+			server, done := runAuth(t, h)
+			if tc.ultra {
+				authStep(t, server, tc.offer, []byte{17})
+				authStep(t, server, []byte{255, 255, 255, 255, 2, 130, 6}, []byte{tc.want})
+			} else {
+				authStep(t, server, tc.offer, []byte{tc.want})
+			}
+			server.Close() // Stop before the key exchange.
+			if err := <-done; !errors.Is(err, io.EOF) || h.negotiated.UltraVNC != tc.ultra {
+				t.Fatalf("negotiated %+v, error %v", h.negotiated, err)
+			}
+		})
 	}
 }
 
