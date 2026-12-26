@@ -41,3 +41,18 @@ func TestProfile(t *testing.T) {
 		t.Fatal("port")
 	}
 }
+
+func TestProfileName(t *testing.T) {
+	p := Profile{Host: "::1", Port: "5900", Files: true}
+	key := p.ReviewKey()
+	for _, name := range []string{"", "  "} {
+		p.Name = name
+		if p.DisplayName() != "[::1]:5900" || p.Normalized().Name != "" {
+			t.Fatal("missing name should use the formatted address")
+		}
+	}
+	p.Name = "  工作室  "
+	if p.DisplayName() != "工作室" || p.Normalized().Name != "工作室" || p.ReviewKey() != key {
+		t.Fatal("renaming a connection must preserve pending file reviews")
+	}
+}

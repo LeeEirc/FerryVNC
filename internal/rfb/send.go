@@ -20,6 +20,9 @@ func (c *Conn) send(msg []byte) error {
 		return err
 	}
 	n, err := c.nc.Write(msg)
+	if c.traffic != nil && n > 0 {
+		c.traffic.sent.Add(uint64(n))
+	}
 	if err == nil && n != len(msg) {
 		err = io.ErrShortWrite
 	}

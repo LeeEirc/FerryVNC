@@ -17,7 +17,7 @@ func newConnectionRoot(cx *core.Scope) core.Node {
 func TestConnectionLibrary(t *testing.T) {
 	a := startUI(t, func(cx *core.Scope) core.Node {
 		return connectionRoot(cx, []app.Profile{
-			{Host: "studio.local", Port: "5900", User: "dev", Files: true, TLS: true},
+			{Name: "工作室", Host: "studio.local", Port: "5900", User: "dev", Files: true, TLS: true},
 			{Host: "build.local", Port: "5901", User: "alex", Proxy: proxy.Config{Kind: proxy.SSH, Host: "gateway.local", Port: "22", User: "dev"}},
 			{Host: "192.0.2.38", Port: "5900", ViewOnly: true},
 			{Host: "2001:db8::18", Port: "5900", Files: true},
@@ -29,14 +29,17 @@ func TestConnectionLibrary(t *testing.T) {
 	if nsgotest.Target() != "" {
 		a.Screenshot("favorites")
 	}
-	a.Press("role:button studio.local:5900")
-	if !a.Exists("id:tls") || a.Find("id:user").Text != "dev" {
+	if !a.Exists("text:studio.local:5900 · dev · 直连 · 严格 TLS") {
+		t.Fatal("named favorite lost the endpoint", a.Dump())
+	}
+	a.Press("role:button 工作室")
+	if !a.Exists("id:tls") || a.Find("id:user").Text != "dev" || a.Find("id:name").Text != "工作室" {
 		t.Fatal(a.Dump())
 	}
 	a.Type("id:password", "temporary")
 	a.Press("id:show-favorites")
 	a.Press("id:new")
-	if a.Find("id:host").Text != "" || a.Find("id:password").Text != "" || a.Exists("id:tls") {
+	if a.Find("id:name").Text != "" || a.Find("id:host").Text != "" || a.Find("id:password").Text != "" || a.Exists("id:tls") {
 		t.Fatal("new connection kept settings or credentials")
 	}
 }
@@ -44,6 +47,7 @@ func TestConnectionLibrary(t *testing.T) {
 func TestConnectionAppearance(t *testing.T) {
 	a := startUI(t, newConnectionRoot)
 	a.Resize(850, 560)
+	a.Type("id:name", "工作室")
 	if nsgotest.Target() != "" {
 		a.Screenshot("connect-compact")
 	}
@@ -52,10 +56,14 @@ func TestConnectionAppearance(t *testing.T) {
 	if nsgotest.Target() != "" {
 		a.Screenshot("connect-dark")
 	}
-	if a.Find("id:host").Text != "studio.local" || a.Find("id:connection-form").Style.Background != ferryTheme().Dark.Surface {
+	if a.Find("id:name").Text != "工作室" || a.Find("id:host").Text != "studio.local" || a.Find("id:connection-form").Style.Background != core.RGBA(0x292b2d, .8) {
 		t.Fatal("theme change lost the draft or left the form in light mode")
 	}
 	if nsgotest.Target() == "" {
+		a.SetEnvironment(core.Environment{OS: "macos", Dark: true, IncreaseContrast: true})
+		if a.Find("id:connection-form").Style.Background != ferryTheme().Dark.Surface {
+			t.Fatal("high contrast form should have an opaque background")
+		}
 		a.Resize(390, 760)
 		if a.Find("id:connection-form").Frame.Size.Width > 390 || a.Find("id:password").Parent.Frame.Origin.Y <= a.Find("id:user").Parent.Frame.Origin.Y || a.Find("id:password").Frame.Size.Height == 0 {
 			t.Fatal("narrow form did not stack", a.Dump())
@@ -94,18 +102,24 @@ func TestEditFavorite(t *testing.T) {
 		t.Setenv(name, t.TempDir())
 	}
 	a := startUI(t, Root)
+	a.Type("id:name", "原名")
 	a.Type("id:host", "studio.local")
 	a.Press("id:favorite")
 	a.Press("id:show-favorites")
 	a.Press("role:button 更多操作")
 	a.Press("text:编辑连接")
+	if a.Find("id:name").Text != "原名" {
+		t.Fatal("favorite name missing in editor")
+	}
+	a.Clear("id:name")
+	a.Type("id:name", "  工作室  ")
 	a.Type("id:user", "dev")
 	a.Submit("id:user")
 	if !a.Exists("id:favorites") || a.Exists("id:cancel") {
 		t.Fatal("submitting changes should return to the library without dialing")
 	}
 	saved, err := app.LoadProfiles()
-	if err != nil || len(saved) != 1 || saved[0].User != "dev" {
+	if err != nil || len(saved) != 1 || saved[0].Name != "工作室" || saved[0].User != "dev" || !a.Exists("role:button 工作室") {
 		t.Fatal(saved, err)
 	}
 	a.Press("role:button 更多操作")

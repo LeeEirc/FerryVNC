@@ -9,5 +9,6 @@ import (
 
 func main() {
 	nsgo.Run(desktop.Root, nsgo.WindowSize(1120, 740),
+		nsgo.WindowMaterial(core.WindowMaterialPopover),
 		nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 850, MinHeight: 560}))
 }

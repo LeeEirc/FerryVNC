@@ -196,6 +196,43 @@ func TestSeparateDownloadOption(t *testing.T) {
 	}
 }
 
+// Wait for a rendered tile without opening a popup or changing input focus.
+func waitForCanvas(a *nsgotest.App, timeout time.Duration) {
+	a.WaitUntil(timeout, func() bool {
+		tiles := a.Find("id:canvas").Children
+		return len(tiles) > 0 && tiles[0].Image.Source.Pixels != nil
+	})
+}
+
+func waitForPeerFrame(a *nsgotest.App) {
+	a.WaitUntil(3*time.Second, func() bool {
+		tiles := a.Find("id:canvas").Children
+		if len(tiles) != 1 {
+			return false
+		}
+		img := tiles[0].Image.Source.Pixels
+		return img != nil && img.Bounds().Size() == image.Pt(2, 2)
+	})
+}
+
+func zoomToOriginal4K(a *nsgotest.App) {
+	waitForCanvas(a, 3*time.Second)
+	pressDesktopAction(a, "zoom")
+	a.WaitUntil(3*time.Second, func() bool {
+		return a.Find("id:canvas").Frame.Size == (core.Size{Width: 3840, Height: 2160})
+	})
+}
+
+func withSessionInfo(a *nsgotest.App, check func()) {
+	a.Press("id:session-info")
+	a.WaitFor("id:session-details", time.Second)
+	defer func() {
+		a.Press("id:session-info")
+		a.WaitForGone("id:session-details", time.Second)
+	}()
+	check()
+}
+
 func TestX11VNCDesktop(t *testing.T) {
 	addr := os.Getenv("FERRY_UI_ADDR")
 	if addr == "" {
@@ -221,7 +258,7 @@ func TestX11VNCDesktop(t *testing.T) {
 		panel = v.panel
 		return node
 	})
-	a.WaitUntil(12*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "×") })
+	waitForCanvas(a, 12*time.Second)
 	if nsgotest.Target() != "" {
 		a.Screenshot("desktop")
 	}
@@ -230,9 +267,11 @@ func TestX11VNCDesktop(t *testing.T) {
 	a.KeyDown("a")
 	a.KeyUp("a")
 	pressDesktopAction(a, "zoom")
-	if !strings.Contains(a.Find("id:dimensions").Text, "100%") {
-		t.Fatal(a.Dump())
-	}
+	withSessionInfo(a, func() {
+		if !strings.Contains(a.Find("id:dimensions").Text, "100%") {
+			t.Fatal(a.Dump())
+		}
+	})
 	if nsgotest.Target() != "" {
 		a.Screenshot("original")
 	}
@@ -253,8 +292,7 @@ func TestScrollToOffscreenUpdate(t *testing.T) {
 	// DesktopSize changes the peer's 2×2 desktop to 3840×2160.
 	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 15, 0, 8, 112, 255, 255, 255, 33})
 	p.ReadN(10)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "3840") })
-	pressDesktopAction(a, "zoom")
+	zoomToOriginal4K(a)
 	last := func() *image.RGBA {
 		views := a.Find("id:canvas").Children
 		return views[len(views)-1].Image.Source.Pixels
@@ -271,6 +309,6 @@ func TestScrollToOffscreenUpdate(t *testing.T) {
 	})
 	pressDesktopAction(a, "zoom")
 	a.WaitUntil(3*time.Second, func() bool { return a.Find("id:canvas").Children[0].Image.Source.Pixels != nil })
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 2*time.Second)
 }

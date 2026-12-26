@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"encoding/binary"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +20,7 @@ func TestDesktopClipboardAndBlur(t *testing.T) {
 		p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
 	}
 	frame()
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	waitForPeerFrame(a)
 	a.MouseDown("id:canvas", core.MouseButtonLeft)
 	a.MouseUp("id:canvas", core.MouseButtonLeft)
 	p.ReadN(12) // left down/up
@@ -70,7 +69,7 @@ func TestRefocusWithModifiers(t *testing.T) {
 	}
 	a, p := mockDesktop(t)
 	desktopFrame(p)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	waitForPeerFrame(a)
 	key := func(sym uint32, down byte) {
 		t.Helper()
 		p.Want(binary.BigEndian.AppendUint32([]byte{4, down, 0, 0}, sym))
@@ -131,7 +130,7 @@ func TestRefocusReleaseBeforeDrop(t *testing.T) {
 	}
 	a, p := mockDesktop(t)
 	desktopFrame(p)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	waitForPeerFrame(a)
 	a.KeyDown("ctrl")
 	a.MouseDownWith("id:canvas", core.MouseButtonLeft, core.Modifiers{Control: true})
 	a.KeyUp("ctrl")

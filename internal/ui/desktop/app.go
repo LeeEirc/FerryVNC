@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -26,22 +27,24 @@ const (
 )
 
 type viewer struct {
-	panel                           *filePanel
-	proxy                           proxyForm
-	reviews                         map[app.Profile]fileReview
-	cx                              *core.Scope
-	life                            context.Context
-	host, port, user, password, msg *core.Signal[string]
-	tls, files, busy                *core.Signal[bool]
-	viewOnly, autoReconnect         *core.Signal[bool]
-	advanced, separateDownloads     *core.Signal[bool]
-	active                          *core.Signal[activeDesktop]
-	warning                         *core.Signal[*identityWarning]
-	favorites                       *core.Signal[[]app.Profile]
-	page                            *core.Signal[connectionPage]
-	editing                         *core.Signal[*app.Profile]
-	cancel                          context.CancelFunc
-	disconnecting                   bool
+	panel                       *filePanel
+	frameMode                   display.Mode
+	proxy                       proxyForm
+	reviews                     map[app.Profile]fileReview
+	cx                          *core.Scope
+	life                        context.Context
+	name, host, port, user      *core.Signal[string]
+	password, msg               *core.Signal[string]
+	tls, files, busy            *core.Signal[bool]
+	viewOnly, autoReconnect     *core.Signal[bool]
+	advanced, separateDownloads *core.Signal[bool]
+	active                      *core.Signal[activeDesktop]
+	warning                     *core.Signal[*identityWarning]
+	favorites                   *core.Signal[[]app.Profile]
+	page                        *core.Signal[connectionPage]
+	editing                     *core.Signal[*app.Profile]
+	cancel                      context.CancelFunc
+	disconnecting               bool
 }
 
 // Root opens the saved connection list or a new connection form.
@@ -56,7 +59,7 @@ func connectionRoot(cx *core.Scope, profiles []app.Profile, err error) core.Node
 	v := &viewer{
 		cx: cx, life: cx.Context(), proxy: newProxyForm(cx),
 		reviews: make(map[app.Profile]fileReview),
-		host:    core.NewSignal(cx, ""), port: core.NewSignal(cx, ""),
+		name:    core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, ""),
 		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
 		msg: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
 		tls: core.NewSignal(cx, false), files: core.NewSignal(cx, false),
@@ -80,7 +83,7 @@ func connectionRoot(cx *core.Scope, profiles []app.Profile, err error) core.Node
 			v.page.Set(libraryPage)
 		}
 	}
-	return core.Dynamic(func(cx *core.Scope) core.Node {
+	page := core.Dynamic(func(cx *core.Scope) core.Node {
 		if active := v.active.Get(); active.session != nil {
 			return v.desktop(cx, active.session, active.profile)
 		}
@@ -92,11 +95,12 @@ func connectionRoot(cx *core.Scope, profiles []app.Profile, err error) core.Node
 		}
 		return v.connectionForm(cx, v.page.Get() == editPage)
 	})
+	return core.View{ClassFunc: func() string { return windowBackground(cx) }, Style: grow, Children: []core.Node{page}}
 }
 
 func (v *viewer) profile() app.Profile {
 	return app.Profile{
-		Host: v.host.Get(), Port: v.port.Get(), User: v.user.Get(), TLS: v.tls.Get(), Files: v.files.Get(),
+		Name: v.name.Get(), Host: v.host.Get(), Port: v.port.Get(), User: v.user.Get(), TLS: v.tls.Get(), Files: v.files.Get(),
 		ViewOnly: v.viewOnly.Get(), AutoReconnect: v.autoReconnect.Get(),
 		Proxy:             v.proxy.config(),
 		SeparateDownloads: v.separateDownloads.Get(),
@@ -124,6 +128,7 @@ func (v *viewer) choose(p app.Profile, page connectionPage) {
 }
 
 func (v *viewer) fill(p app.Profile) {
+	v.name.Set(p.Name)
 	v.host.Set(p.Host)
 	v.port.Set(p.Port)
 	v.user.Set(p.User)
@@ -173,6 +178,8 @@ func (v *viewer) submit() {
 	}
 	v.password.Set("")
 	v.proxy.password.Set("")
+	// Automatic retries keep the selection. A new login starts in Auto.
+	v.frameMode = display.Auto
 	v.startSession(p, address, options, 0)
 }
 

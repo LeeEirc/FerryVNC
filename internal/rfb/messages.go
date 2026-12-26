@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"image"
 	"io"
+	"time"
 )
 
 const maxPixels = 64 << 20
@@ -105,6 +106,7 @@ func (c *Conn) readLayout(reason, status int) (bool, error) {
 }
 
 func (c *Conn) update() error {
+	started := time.Now()
 	var header [12]byte
 	if _, err := io.ReadFull(c.r, header[:3]); err != nil {
 		return err
@@ -177,6 +179,7 @@ func (c *Conn) update() error {
 		return nil
 	}
 	if len(damage) > 0 {
+		c.frameTime.Store(int64(time.Since(started)))
 		c.events = append(c.events, UpdateEvent{Rects: damage})
 	}
 	// A new framebuffer has no valid base for incremental updates.

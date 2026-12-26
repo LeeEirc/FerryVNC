@@ -53,6 +53,25 @@ func (s *Session) queueUpdate(full bool) {
 	s.wakeWriter()
 }
 
+// SetFrameInterval limits incremental desktop requests. Zero leaves them
+// unpaced. A change only reschedules an already pending request.
+func (s *Session) SetFrameInterval(interval time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.frameInterval != interval {
+		s.frameInterval = interval
+		if s.wantUpdate {
+			s.wakeWriter()
+		}
+	}
+}
+
+// Refresh upgrades any deferred incremental request and waits for the write.
+func (s *Session) Refresh() error {
+	s.queueUpdate(true)
+	return s.flushInput()
+}
+
 func (s *Session) wakeWriter() {
 	select {
 	case s.wake <- struct{}{}:
@@ -61,30 +80,54 @@ func (s *Session) wakeWriter() {
 }
 
 func (s *Session) sendInput() {
+	timer := time.NewTimer(0)
+	timer.Stop()
+	defer timer.Stop()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-s.wake:
+			timer.Stop()
+		case <-timer.C:
 		}
-		if s.flushInput() != nil {
+		if s.writeBatch(timer) != nil {
 			return
 		}
 	}
 }
 
+// Uploads flush before every block. Only the input worker needs to arm a
+// timer: queueUpdate always wakes it, even if the upload gets here first.
+func (s *Session) flushInput() error { return s.writeBatch(nil) }
+
 // Both the input worker and the uploader can flush one batch. Serialize
 // them so a release cannot overtake a press. Never hold mu during I/O.
-func (s *Session) flushInput() error {
+func (s *Session) writeBatch(timer *time.Timer) error {
 	s.dispatch.Lock()
 	defer s.dispatch.Unlock()
+	if err := context.Cause(s.ctx); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	batch := s.input
 	s.input = nil
 	final := s.inputClosed
 	request, full := s.wantUpdate, s.wantFull
-	s.wantUpdate, s.wantFull = false, false
 	probe := len(batch) != 0 && s.downloading && time.Since(s.lastRequest) >= 100*time.Millisecond
+	// Count network and decoding time toward the interval. Leave the request
+	// queued while waiting, so input, a resize or a refresh can go first.
+	interval := s.frameInterval
+	if request && !full && !probe && interval > 0 {
+		wait := s.requestPacer.Delay(time.Now(), interval)
+		request = wait <= 0
+		if !request && timer != nil {
+			timer.Reset(wait)
+		}
+	}
+	if request {
+		s.wantUpdate, s.wantFull = false, false
+	}
 	s.mu.Unlock()
 	for _, e := range batch {
 		if err := e.send(); err != nil {
@@ -108,6 +151,7 @@ func (s *Session) flushInput() error {
 			return err
 		}
 		s.lastRequest = time.Now()
+		s.requestPacer.Mark(s.lastRequest, interval)
 	}
 	return context.Cause(s.ctx)
 }

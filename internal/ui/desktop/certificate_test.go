@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,8 +94,14 @@ func testCertificateConfirmation(t *testing.T, viaProxy bool) {
 		a.WaitFor("id:certificate-warning", timeout)
 		a.Press("id:certificate-continue")
 		accept(true)
-		a.WaitFor("text:已连接 · SOCKS5 · TLS 已加密（仅本次信任）", timeout)
-		a.Press("id:disconnect")
+		a.WaitFor("id:session-info", timeout)
+		withSessionInfo(a, func() {
+			a.WaitFor("text:TLS（仅本次信任）", timeout)
+			if via := a.Find("id:network-status").Text; !strings.HasPrefix(via, "SOCKS5") || strings.Contains(via, "ms") {
+				t.Fatal("unexpected proxy status", via)
+			}
+		})
+		pressDesktopAction(a, "disconnect")
 		a.WaitFor("id:connect", timeout)
 		a.Press("id:advanced")
 		if a.Find("id:proxy-password").Text != "" {
@@ -126,9 +133,11 @@ func testCertificateConfirmation(t *testing.T, viaProxy bool) {
 	warn()
 	a.Press("id:certificate-continue")
 	accept(true)
-	a.WaitFor("id:disconnect", timeout)
-	a.WaitFor("text:已连接 · TLS 已加密（仅本次信任）", timeout)
-	a.Press("id:disconnect")
+	a.WaitFor("id:more-menu", timeout)
+	withSessionInfo(a, func() {
+		a.WaitFor("text:TLS（仅本次信任）", timeout)
+	})
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", timeout)
 	warn() // Trust only applies to the confirmed connection.
 	a.Press("id:certificate-cancel")

@@ -24,8 +24,13 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	var horizontal, vertical core.Ref
 	scrollX := core.NewSignal(cx, core.Points(0))
 	scrollY := core.NewSignal(cx, core.Points(0))
-	rescale := make(chan display.Viewport, 1)
-	go renderFrames(cx, s, rescale, func(img *display.Frame, shape *core.CustomCursor) {
+	mode := core.NewSignal(cx, v.frameMode)
+	settings := make(chan renderSettings, 1)
+	var presented uint64 // Read and written only on the UI thread.
+	go renderFrames(cx, s, settings, profile.Proxy.Kind == "", func(img *display.Frame, shape *core.CustomCursor, updated bool) {
+		if updated {
+			presented++
+		}
 		size.Set(img.Size)
 		frame.Set(img)
 		cursor.Set(shape)
@@ -36,25 +41,33 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	}
 	input := &controls{key: s.Key, pointer: s.Pointer,
 		geometry: func() display.Geometry { return viewportState().Fit(size.Get()) }}
-	core.Watch(cx, func() display.Viewport {
+	core.Watch(cx, func() renderSettings {
 		view := viewportState()
 		view.ScrollX, view.ScrollY = float32(scrollX.Get()), float32(scrollY.Get())
-		return view
-	}, func(view display.Viewport) {
+		return renderSettings{view, mode.Get()}
+	}, func(next renderSettings) {
+		v.frameMode = next.mode
 		select {
-		case <-rescale:
+		case <-settings:
 		default:
 		}
-		rescale <- view
+		settings <- next
 	})
 	cx.Cleanup(input.release)
 	p := newPanel(cx, s, input.blur)
 	v.panel = p
-	covered := func() bool { return p.open.Get() && cx.Env().Window().Width < 950 }
+	infoOpen := core.NewSignal(cx, false)
+	covered := func() bool { return p.open.Get() && (!p.pinned.Get() || !p.canPin()) }
+	blocked := func() bool { return infoOpen.Get() || covered() }
 	cx.Effect(func() {
 		// A resize can turn a docked panel into a sheet while a key is held.
-		if covered() {
+		if blocked() {
 			input.blur()
+		}
+	})
+	cx.Effect(func() {
+		if cx.Env().Lifecycle() != core.LifecycleActive {
+			infoOpen.Set(false)
 		}
 	})
 	canvas := core.View{TestID: "canvas", Ref: &input.ref,
@@ -73,12 +86,12 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		})},
 	}
 	if !key.ViewOnly {
-		canvas.Focusable = func() bool { return !covered() }
+		canvas.Focusable = func() bool { return !blocked() }
 		canvas.OnFocus, canvas.OnBlur = func() { input.focused = true }, input.release
 		canvas.OnKeyDown = func(e core.KeyEvent) bool { return input.onKey(e, true) }
 		canvas.OnKeyUp = func(e core.KeyEvent) { input.onKey(e, false) }
 		canvas.OnMouseDown = func(e core.MouseButtonEvent) {
-			if !covered() {
+			if !blocked() {
 				input.mouse(e, true)
 			}
 		}
@@ -126,20 +139,27 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	}
 
 	clip := v.clipboardActions(cx, s, feedback)
-	dimensions := core.Text{TestID: "dimensions", MaxLines: 1, Class: "text-text-muted", Style: core.Style{FontSize: 12}, ContentFunc: func() string {
+	dimensions := func() string {
 		sz := size.Get()
 		if sz.X == 0 {
 			return "等待首帧"
 		}
 		return fmt.Sprintf("%d × %d · %.0f%%", sz.X, sz.Y, input.geometry().Scale*100)
-	}}
-	full := button("fullscreen", "全屏", lucide.Maximize(), func() { input.blur(); desktop.ToggleFullScreen(cx) })
-	disconnect := button("disconnect", "断开", lucide.Unplug(), func() { input.blur(); v.disconnect(s) })
-	disconnect.Class += " text-danger"
-	toolbar := row(4, sessionIdentity(key, s, dimensions, clip.enabled.Get),
-		displayMenu(cx, s, input, original, feedback), inputMenu(input, clip, key.ViewOnly),
-		filesButton(p, key.ViewOnly), full, disconnect)
-	toolbar.Style.Padding = core.Symmetric(8, 14)
+	}
+	full := core.Dynamic(func(*core.Scope) core.Node {
+		label, symbol := "全屏", lucide.Maximize()
+		if desktop.FullScreen(cx) {
+			label, symbol = "退出全屏", lucide.Minimize()
+		}
+		return toolbarButton("fullscreen", label, symbol, func() { input.blur(); desktop.ToggleFullScreen(cx) })
+	})
+	more := moreMenu(input.blur, func() { v.disconnect(s) },
+		displayActions(cx, s, original, feedback, mode), inputActions(input, clip, key.ViewOnly))
+	identity := sessionInfo{profile: profile, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented}
+	toolbar := row(4, identity.title(infoOpen),
+		filesButton(p, key.ViewOnly), full, more)
+	toolbar.Class = "bg-surface/40 contrast-more:bg-surface"
+	toolbar.Style.Padding = core.Symmetric(5, 12)
 
 	// Keep both the canvas and the file list mounted across width changes.
 	backdrop := core.Show{When: covered, Then: func(*core.Scope) core.Node {
@@ -155,10 +175,16 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 			return core.Style{}
 		}, Children: []core.Node{p.view(cx)}}
 	}}
+	// A desktop popover lets outside presses through. Consume the first
+	// click over the desktop so dismissing details never clicks the remote.
+	infoBackdrop := core.Show{When: infoOpen.Get, Then: func(*core.Scope) core.Node {
+		return core.View{TestID: "info-backdrop", NoFocus: true, OnPress: func(core.PressEvent) { infoOpen.Set(false) },
+			Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0)}}
+	}}
 	content := core.View{
 		Style:    core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0)},
-		Children: []core.Node{viewport, desktopFeedback(cx, clip, feedback, input.blur), backdrop, panel},
+		Children: []core.Node{viewport, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
-	return core.View{Class: "bg-surface text-text", Style: core.Style{FlexGrow: 1},
+	return core.View{Class: "text-text", Style: core.Style{FlexGrow: 1},
 		Children: []core.Node{toolbar, fileReminder(cx, reminder, input.blur), content}}
 }

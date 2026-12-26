@@ -73,7 +73,7 @@ func TestDefaultConnectionWithoutFileAccess(t *testing.T) {
 				t.Fatal("file transfer available on an unsupported server")
 			}
 			frame()
-			a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+			waitForPeerFrame(a)
 			a.MouseDown("id:canvas", core.MouseButtonLeft)
 			a.MouseUp("id:canvas", core.MouseButtonLeft)
 			if b := p.ReadN(12); b[0] != 5 || b[1] != 1 || b[6] != 5 || b[7] != 0 {
@@ -183,7 +183,7 @@ func TestFilePanel(t *testing.T) {
 	if err != nil || string(b) != "keep" {
 		t.Fatal(err, string(b))
 	}
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 2*time.Second)
 }
 
@@ -248,6 +248,8 @@ func testLargeTransfer(t *testing.T, a *nsgotest.App, p *filePanel, dir string) 
 		p.s.Frame(func(b []byte, w, h int) { out = sha256.Sum256(b[:min(h, 400)*w*4]) })
 		return
 	}
+	// Keep the queue visible while interacting with the remote terminal.
+	a.Press("id:pin-files")
 	a.MouseDown("id:canvas", core.MouseButtonLeft)
 	a.MouseUp("id:canvas", core.MouseButtonLeft)
 	for i, file := range []session.File{{Upload: true, Local: src, Remote: remote, Size: size}, {Local: dst, Remote: remote, Size: size}} {
@@ -381,7 +383,7 @@ func TestReviewAfterReconnect(t *testing.T) {
 	other.Request(7)
 	other.FT(14, 0, 1, "")
 	list(other, "C:\\", "")
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 3*time.Second)
 	a.Clear("id:user")
 
@@ -420,13 +422,13 @@ func TestReviewAfterReconnect(t *testing.T) {
 	}
 	a.Press("id:refresh")
 	list(retry, "C:\\docs", name)
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 3*time.Second)
 	connect()
 	if a.Exists("id:panel") {
 		t.Fatal("acknowledged upload reopened")
 	}
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 3*time.Second)
 }
 
@@ -510,7 +512,7 @@ func TestDeleteReviewAfterReconnect(t *testing.T) {
 		t.Fatal(note)
 	}
 	a.Press("id:dismiss-review")
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 }
 
 func emptyDirectory(t *testing.T, p testpeer.Peer, dir string) {
@@ -578,7 +580,7 @@ func TestCanceledBatchShowsTemporaryFiles(t *testing.T) {
 	}
 	a.Press("id:back-tasks")
 	a.WaitFor("text:已取消", 3*time.Second)
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 }
 
 func TestInterruptedUploadsAfterAutoReconnect(t *testing.T) {
@@ -620,7 +622,7 @@ func TestInterruptedUploadsAfterAutoReconnect(t *testing.T) {
 	}
 	a.Press("id:dismiss-review")
 	a.WaitUntil(3*time.Second, func() bool { return !a.Find("id:upload").Props.Disabled })
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 }
 
 func TestInterruptedDownloadReminder(t *testing.T) {
@@ -653,7 +655,7 @@ func TestInterruptedDownloadReminder(t *testing.T) {
 	if a.Exists("id:panel") {
 		t.Fatal("interrupted download opened the file channel")
 	}
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 3*time.Second)
 	if a.Exists("id:error") {
 		t.Fatal("stale interruption reminder")

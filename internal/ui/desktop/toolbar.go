@@ -1,9 +1,10 @@
 package desktop
 
 import (
+	"strconv"
 	"time"
 
-	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -11,32 +12,42 @@ import (
 )
 
 func desktopMenu(id, label string, svg *core.SVG, blur func(), items ...core.Node) base.Menu {
-	trigger := button("", label, svg, nil)
-	trigger.Children = append(trigger.Children, icon(lucide.ChevronDown(), 12, muted))
-	trigger.Style.Gap = 5
+	trigger := toolbarButton(id, label, svg, nil)
 	return base.Menu{
-		TestID: id, Label: label, OnOpen: blur, Class: trigger.Class + " aria-expanded:bg-surface-hover", Style: trigger.Style, Trigger: core.Group(trigger.Children),
+		TestID: id, Label: label, Tooltip: trigger.Tooltip, OnOpen: blur,
+		Class: trigger.Class + " aria-expanded:bg-surface-hover", Style: trigger.Style, Trigger: core.Group(trigger.Children),
 		Offset: 5, Margin: 8, Children: items,
-		PopupClass: "bg-surface border-border text-text",
-		PopupStyle: core.Style{
-			Padding: core.All(5), CornerRadius: 9, BorderWidth: 1,
-			ShadowColor: core.RGBA(0x000000, .15), ShadowOffset: core.Point{Y: 3}, ShadowRadius: 10,
-		},
+		PopupClass: glassSurface, PopupStyle: glassPopup(5, 10),
+	}
+}
+
+const menuItemClass = "text-text hover:bg-surface-hover focus-visible:bg-secondary"
+
+func menuItemStyle() core.Style {
+	return core.Style{
+		Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween,
+		Width: core.Pt(176), Padding: core.Symmetric(7, 10), CornerRadius: 5, Cursor: core.CursorPointer,
+		Disabled: &core.Style{Opacity: core.Alpha(.45)},
 	}
 }
 
 func desktopMenuItem(id, label string, action func()) base.MenuItem {
 	return base.MenuItem{
 		TestID: id, Label: label, OnSelect: action, Children: []core.Node{text(label, 13, ink)},
-		Class: "text-text hover:bg-surface-hover focus-visible:bg-secondary",
-		Style: core.Style{
-			Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(176), Padding: core.Symmetric(7, 10),
-			CornerRadius: 5, Cursor: core.CursorPointer, Disabled: &core.Style{Opacity: core.Alpha(.45)},
-		},
+		Class: menuItemClass, Style: menuItemStyle(),
 	}
 }
 
-func displayMenu(cx *core.Scope, s *session.Session, input *controls, original *core.Signal[bool], feedback *core.Signal[string]) base.Menu {
+func moreMenu(blur, disconnect func(), display, input core.Group) base.Menu {
+	divider := base.MenuSeparator{Class: "bg-border", Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(4, 6)}}
+	end := desktopMenuItem("disconnect", "断开连接", disconnect)
+	end.Children = []core.Node{text(end.Label, 13, danger)}
+	menu := desktopMenu("more-menu", "更多", lucide.Ellipsis(), blur, display, divider, input, divider, end)
+	menu.Align = core.AlignEnd
+	return menu
+}
+
+func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], mode *core.Signal[display.Mode]) core.Group {
 	zoom := core.Dynamic(func(*core.Scope) core.Node {
 		label := "原始比例"
 		if original.Get() {
@@ -60,10 +71,55 @@ func displayMenu(cx *core.Scope, s *session.Session, input *controls, original *
 		}()
 	})
 	refresh.Disabled = refreshing.Get
-	return desktopMenu("display-menu", "显示", lucide.Monitor(), input.blur, zoom, refresh)
+	return core.Group{zoom, frameModeMenu(mode), refresh}
 }
 
-func inputMenu(input *controls, clip desktopClipboard, readOnly bool) base.Menu {
+func menuCheck(checked func() bool) core.Show {
+	return core.Show{When: checked, Then: func(*core.Scope) core.Node {
+		return icon(lucide.Check(), 15, teal)
+	}}
+}
+
+func frameModeMenu(mode *core.Signal[display.Mode]) base.Submenu {
+	choices := [...]struct {
+		value    display.Mode
+		id, name string
+	}{
+		{display.Auto, "mode-auto", "自动"},
+		{display.HighDefinition, "mode-hd", "高清"},
+		{display.Smooth, "mode-smooth", "流畅"},
+		{display.DataSaver, "mode-saver", "省流"},
+	}
+	current := func() string {
+		selected := mode.Get()
+		for _, choice := range choices {
+			if selected == choice.value {
+				return choice.name
+			}
+		}
+		return choices[0].name
+	}
+	value := core.Text{ContentFunc: current, Class: muted, Style: core.Style{FontSize: 12}}
+	menu := base.Submenu{
+		TestID: "frame-mode", LabelFunc: func() string { return "画面模式，" + current() },
+		Class: menuItemClass, Style: menuItemStyle(),
+		Trigger: core.Group{text("画面模式", 13, ink), row(4, value, icon(lucide.ChevronRight(), 13, muted))},
+	}
+	for _, choice := range choices {
+		fps := strconv.Itoa(choice.value.MaxFPS()) + " FPS"
+		if choice.value == display.Auto {
+			fps = strconv.Itoa(display.DataSaver.MaxFPS()) + "–" + fps
+		}
+		item := desktopMenuItem(choice.id, choice.name+"（"+fps+"）", func() { mode.Set(choice.value) })
+		item.Role = core.RoleMenuItemRadio
+		item.Checked = func() bool { return mode.Get() == choice.value }
+		item.Children = []core.Node{row(9, text(choice.name, 13, ink), text(fps, 12, muted)), menuCheck(item.Checked)}
+		menu.Children = append(menu.Children, item)
+	}
+	return menu
+}
+
+func inputActions(input *controls, clip desktopClipboard, readOnly bool) core.Group {
 	send := desktopMenuItem("send-text", "发送文本", clip.send)
 	send.Disabled = func() bool { return readOnly }
 	receive := core.Dynamic(func(*core.Scope) core.Node {
@@ -73,29 +129,26 @@ func inputMenu(input *controls, clip desktopClipboard, readOnly bool) base.Menu 
 		}
 		return desktopMenuItem("receive-text", label, clip.receive)
 	})
-	menu := desktopMenu("input-menu", "输入", lucide.Keyboard(), input.blur, send, receive)
+	items := core.Group{send, receive}
 	if readOnly {
-		return menu
+		return items
 	}
 	sync := desktopMenuItem("auto-clipboard", "自动同步文本", clip.toggle)
 	sync.Checked = clip.enabled.Get
 	sync.Tooltip = text("仅本次连接，自动同步 32 KiB 以内的新复制文本", 13, ink)
-	sync.Style.JustifyContent = core.JustifySpaceBetween
-	sync.Children = append(sync.Children, core.Show{When: sync.Checked, Then: func(*core.Scope) core.Node {
-		return icon(lucide.Check(), 15, teal)
-	}})
-	menu.Children = append(menu.Children, sync,
-		base.MenuSeparator{Class: "bg-border", Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(4, 6)}},
-		core.Text{TestID: "shortcuts", Content: "组合键", Class: "text-text-muted", Style: core.Style{FontSize: 12, Margin: core.Symmetric(4, 10)}},
-	)
-	for _, label := range []string{"Ctrl+Alt+Delete", "Ctrl+Alt+T", "Ctrl+Shift+Escape", "Ctrl+Escape", "Alt+Tab", "Alt+F4"} {
-		menu.Children = append(menu.Children, desktopMenuItem("", label, func() { input.shortcut(label) }))
+	sync.Children = append(sync.Children, menuCheck(sync.Checked))
+	shortcuts := base.Submenu{
+		TestID: "shortcuts", Label: "组合键", Class: menuItemClass, Style: menuItemStyle(),
+		Trigger: core.Group{text("组合键", 13, ink), icon(lucide.ChevronRight(), 13, muted)},
 	}
-	return menu
+	for _, label := range []string{"Ctrl+Alt+Delete", "Ctrl+Alt+T", "Ctrl+Shift+Escape", "Ctrl+Escape", "Alt+Tab", "Alt+F4"} {
+		shortcuts.Children = append(shortcuts.Children, desktopMenuItem("", label, func() { input.shortcut(label) }))
+	}
+	return append(items, sync, shortcuts)
 }
 
 func filesButton(p *filePanel, readOnly bool) base.Button {
-	files := button("files", "文件", lucide.PanelRight(), func() { p.blur(); p.toggle() })
+	files := toolbarButton("files", "文件", lucide.Folder(), func() { p.blur(); p.toggle() })
 	files.Selected = p.open.Get
 	files.Class += " selected:bg-secondary selected:text-accent"
 	if readOnly || !p.s.FilesAvailable() {
@@ -112,34 +165,6 @@ func filesButton(p *filePanel, readOnly bool) base.Button {
 		}})
 	}
 	return files
-}
-
-func sessionIdentity(key app.Profile, s *session.Session, dimensions core.Text, syncing func() bool) core.Node {
-	address, _ := key.Address()
-	security := "未加密"
-	if s.TemporaryTrust() {
-		security = "TLS 已加密（仅本次信任）"
-	} else if s.Secure() {
-		security = "TLS 已加密"
-	}
-	if key.Proxy.Kind != "" {
-		if !s.Secure() {
-			security = "VNC 未加密"
-		}
-		security = proxyName(key.Proxy.Kind) + " · " + security
-	}
-	host := core.Text{TestID: "address", Content: address, Class: "text-text", MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle,
-		Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, FlexShrink: core.Shrink(1)}}
-	title := row(8, host)
-	if key.ViewOnly {
-		title.Children = append(title.Children, text("只读", 12, teal))
-	} else {
-		title.Children = append(title.Children, core.Show{When: syncing, Then: func(*core.Scope) core.Node {
-			return text("剪贴板同步中", 12, teal)
-		}})
-	}
-	info := row(10, text("已连接 · "+security, 12, muted), dimensions)
-	return core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 2}, Children: []core.Node{title, info}}
 }
 
 func fileReminder(cx *core.Scope, message string, blur func()) core.Node {
@@ -176,7 +201,8 @@ func desktopFeedback(cx *core.Scope, clip desktopClipboard, feedback *core.Signa
 				return button("cancel-receive", "取消接收", nil, func() { blur(); clip.cancel() })
 			}})
 		card.Style.Position, card.Style.Left, card.Style.Bottom = core.Absolute, core.Pt(14), core.Pt(14)
-		card.Class = "bg-surface text-text"
+		card.Class = glassSurface
+		card.Style.BackdropFilters = []core.Filter{core.Blur(16)}
 		card.Style.Padding, card.Style.CornerRadius = core.Symmetric(8, 12), 8
 		card.Style.ShadowColor, card.Style.ShadowRadius = core.RGBA(0x000000, .2), 6
 		return card

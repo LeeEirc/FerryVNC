@@ -2,6 +2,8 @@
 package app
 
 import (
+	"strings"
+
 	"github.com/LeeEirc/FerryVNC/internal/config"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
 	"github.com/LeeEirc/FerryVNC/internal/session"
@@ -11,6 +13,7 @@ const FavoritesFile = "favorites.json"
 
 // Password deliberately has no place in the persisted schema.
 type Profile struct {
+	Name              string `json:",omitempty"`
 	Host, Port, User  string
 	TLS, Files        bool
 	ViewOnly          bool         `json:",omitempty"`
@@ -21,6 +24,23 @@ type Profile struct {
 
 func (p Profile) Address() (string, error) {
 	return proxy.Address(p.Host, p.Port)
+}
+
+// DisplayName also works for favorites saved before names were supported.
+func (p Profile) DisplayName() string {
+	if name := strings.TrimSpace(p.Name); name != "" {
+		return name
+	}
+	return p.DisplayAddress()
+}
+
+// DisplayAddress keeps even an invalid saved endpoint visible for editing.
+func (p Profile) DisplayAddress() string {
+	address, err := p.Address()
+	if err != nil {
+		return p.Host + " · " + p.Port
+	}
+	return address
 }
 
 // Validate checks a favorite without asking for either password.
@@ -34,6 +54,7 @@ func (p Profile) Validate() error {
 
 // Normalized also handles favorites saved before file options were dependent.
 func (p Profile) Normalized() Profile {
+	p.Name = strings.TrimSpace(p.Name)
 	p.Files = p.Files && !p.ViewOnly
 	p.SeparateDownloads = p.SeparateDownloads && p.Files
 	return p
@@ -41,6 +62,7 @@ func (p Profile) Normalized() Profile {
 
 // ReviewKey matches pending file operations across manual and automatic retries.
 func (p Profile) ReviewKey() Profile {
+	p.Name = ""
 	p.AutoReconnect = false
 	return p.Normalized()
 }
