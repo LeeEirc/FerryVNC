@@ -28,22 +28,38 @@ func row(gap core.Points, nodes ...core.Node) core.View {
 }
 
 func button(id, label string, svg *core.SVG, click func()) base.Button {
-	var children []core.Node
+	b := buttonBase(id, label, click)
 	if svg != nil {
-		children = append(children, icon(svg, 16, ""))
+		b.Children = append(b.Children, icon(svg, 16, ""))
 	}
-	children = append(children, core.Text{Content: label, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightMedium}, MaxLines: 1})
-	return base.Button{Class: "text-text hover:bg-surface-hover", TestID: id, Label: label, OnPress: func(core.PressEvent) { click() }, Children: children,
+	b.Children = append(b.Children, core.Text{Content: label, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightMedium}, MaxLines: 1})
+	return b
+}
+
+func buttonBase(id, label string, click func()) base.Button {
+	b := base.Button{Class: "text-text hover:bg-surface-hover", TestID: id, Label: label,
 		Style: core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 			Padding: core.Symmetric(6, 10), CornerRadius: 6, Cursor: core.CursorPointer,
 			Active:   &core.Style{Opacity: core.Alpha(.7)},
 			Disabled: &core.Style{Opacity: core.Alpha(.45)}, FocusVisible: &core.Style{OutlineColor: core.RGB(0x29978a), OutlineWidth: 2}}}
+	if click != nil {
+		b.OnPress = func(core.PressEvent) { click() }
+	}
+	return b
 }
 
 func iconButton(id, label string, svg *core.SVG, click func()) base.Button {
-	b := button(id, label, nil, click)
-	b.Children = []core.Node{icon(svg, 15, "")}
-	b.Style.Padding = core.All(6)
+	return iconButtonSize(id, label, svg, 16, 6, click)
+}
+
+func toolbarButton(id, label string, svg *core.SVG, click func()) base.Button {
+	return iconButtonSize(id, label, svg, 18, 8, click)
+}
+
+func iconButtonSize(id, label string, svg *core.SVG, size, padding core.Points, click func()) base.Button {
+	b := buttonBase(id, label, click)
+	b.Children = []core.Node{icon(svg, size, "")}
+	b.Style.Padding = core.All(padding)
 	b.Tooltip = text(label, 12, ink)
 	return b
 }

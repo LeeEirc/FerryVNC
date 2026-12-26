@@ -51,25 +51,59 @@ func remoteCursor(c rfb.CursorEvent) *core.CustomCursor {
 	}
 }
 
-func renderFrames(cx *core.Scope, s *session.Session, rescale <-chan display.Viewport, present func(*display.Frame, *core.CustomCursor)) {
+type renderSettings struct {
+	view display.Viewport
+	mode display.Mode
+}
+
+func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(*display.Frame, *core.CustomCursor, bool)) {
 	var prev *display.Frame
 	var cursor *core.CustomCursor
 	var shape *byte
-	var view display.Viewport
+	var cfg renderSettings
 	var ready bool
+	var pacer display.Pacer
+	var rtt func() (time.Duration, bool)
+	if direct {
+		rtt = s.TCPRTT
+	}
+	rate := display.NewFrameRate(display.Auto)
+	s.SetFrameInterval(rate.Interval())
+	frames := s.Frames()
+	timer := time.NewTimer(0)
+	timer.Stop()
+	defer timer.Stop()
 	for {
 		select {
 		case <-s.Done():
 			return
-		case <-s.Frames():
+		case <-frames:
 			ready = true
-		case view = <-rescale:
+		case next := <-settings:
+			if next.mode != cfg.mode {
+				rate = display.NewFrameRate(next.mode)
+				s.SetFrameInterval(rate.Interval())
+			}
+			cfg = next
+		case <-timer.C:
 		}
 		if cx.Disposed() {
 			return
 		}
+		view := cfg.view
 		if !ready || view.Width <= 0 || view.Height <= 0 {
 			continue
+		}
+		// Coalesce early updates, but keep accepting settings so a switch
+		// to a faster mode can shorten a pending wait. Idle time costs nothing.
+		if delay := pacer.Delay(time.Now(), rate.Interval()); delay > 0 {
+			frames = nil
+			timer.Reset(delay)
+			continue
+		}
+		if frames == nil {
+			timer.Stop()
+			frames = s.Frames()
 		}
 		// Drain before taking the frame lock. Any newer changes will be
 		// included in the next snapshot even if decoding races this one.
@@ -94,18 +128,25 @@ func renderFrames(cx *core.Scope, s *session.Session, rescale <-chan display.Vie
 		} else if frame == prev {
 			continue
 		}
+		// Only count remote pixel updates presented to the UI. A local zoom,
+		// scroll or cursor-only update can also require a presentation.
+		updated := frame != prev && len(dirty) > 0
 		prev = frame
 		shown := make(chan struct{})
-		cx.Post(func() { present(frame, cursor); close(shown) })
+		cx.Post(func() { present(frame, cursor, updated); close(shown) })
 		select {
 		case <-s.Done():
 			return
 		case <-shown:
 		}
-		select {
-		case <-s.Done():
-			return
-		case <-time.After(time.Second/30 - time.Since(start)):
+		pacer.Mark(start, rate.Interval())
+		if updated && cfg.mode == display.Auto {
+			now := time.Now()
+			before := rate.Interval()
+			rate.Observe(now, max(now.Sub(start), s.LastFrameTime()), rtt)
+			if rate.Interval() != before {
+				s.SetFrameInterval(rate.Interval())
+			}
 		}
 	}
 }

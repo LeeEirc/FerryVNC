@@ -292,3 +292,32 @@ func TestDownloadRateProbe(t *testing.T) {
 	s.Close()
 	wantClosed(t, files)
 }
+
+func TestTrafficIncludesSeparateDownload(t *testing.T) {
+	s, desktop, files, err := dialSeparate(t, testpeer.DesktopName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rx, tx := s.Traffic(); rx != 0 || tx != 0 {
+		t.Fatal("counted handshake or initial setup")
+	}
+	desktop.frame(s)
+	browse(t, s, desktop)
+	beforeRX, beforeTX := s.Traffic()
+	if beforeRX < 20 || beforeTX < 10 {
+		t.Fatal("missing desktop traffic")
+	}
+	done := make(chan error, 1)
+	dst := filepath.Join(t.TempDir(), "a")
+	go func() { done <- s.Download(t.Context(), "/a", dst, nil) }()
+	beginDownload(t, files, 2048)
+	files.FT(uvft.Block, 0, 0, strings.Repeat("x", 2048))
+	files.FT(uvft.End, 0, 0, "")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// The desktop channel was idle throughout the transfer.
+	if rx, tx := s.Traffic(); rx-beforeRX < 2048 || tx <= beforeTX {
+		t.Fatalf("missing file traffic: received %d, sent %d", rx-beforeRX, tx-beforeTX)
+	}
+}

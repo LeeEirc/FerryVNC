@@ -1,6 +1,27 @@
 package desktop
 
-import "github.com/nsgo-dev/nsgo/core"
+import (
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+)
+
+// Keep the desktop pixels and text opaque. Only tint the surfaces around them.
+const glassSurface = "bg-surface/80 border-border/70 text-text contrast-more:bg-surface contrast-more:border-border"
+
+func windowBackground(cx *core.Scope) string {
+	if desktop.ShowsMaterial(cx) && !cx.Env().IncreaseContrast() {
+		return "bg-background/30"
+	}
+	return "bg-background"
+}
+
+func glassPopup(padding, radius core.Points) core.Style {
+	return core.Style{
+		Padding: core.All(padding), CornerRadius: radius, BorderWidth: 1,
+		BackdropFilters: []core.Filter{core.Blur(18)}, GlassEffect: core.GlassRegular,
+		ShadowColor: core.RGBA(0x0a1925, .16), ShadowOffset: core.Point{Y: 4}, ShadowRadius: 12,
+	}
+}
 
 // Class colors follow the window's appearance without remounting the session.
 func ferryTheme() *core.Theme {

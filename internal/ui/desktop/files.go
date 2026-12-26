@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
@@ -51,7 +52,7 @@ type filePanel struct {
 	cx                                 *core.Scope
 	ctx                                context.Context
 	s                                  *session.Session
-	open, busy, editing                *core.Signal[bool]
+	open, pinned, busy, editing        *core.Signal[bool]
 	dir, draft, child, problem, action *core.Signal[string]
 	entries                            *core.Signal[[]uvft.Entry]
 	selected                           map[string]uvft.Entry
@@ -64,7 +65,8 @@ type filePanel struct {
 
 func newPanel(cx *core.Scope, s *session.Session, blur func()) *filePanel {
 	p := &filePanel{cx: cx, blur: blur, ctx: cx.Context(), s: s,
-		open: core.NewSignal(cx, false), busy: core.NewSignal(cx, false), editing: core.NewSignal(cx, false), action: core.NewSignal(cx, ""),
+		open: core.NewSignal(cx, false), pinned: core.NewSignal(cx, false),
+		busy: core.NewSignal(cx, false), editing: core.NewSignal(cx, false), action: core.NewSignal(cx, ""),
 		dir: core.NewSignal(cx, "/"), draft: core.NewSignal(cx, "/"), child: core.NewSignal(cx, ""), problem: core.NewSignal(cx, ""),
 		entries: core.NewSignalFunc[[]uvft.Entry](cx, nil, nil), selected: make(map[string]uvft.Entry),
 		selection: core.NewSignal(cx, 0), revision: core.NewSignal(cx, 0), unsupported: core.NewSignal(cx, 0),
@@ -124,6 +126,9 @@ func (p *filePanel) activity() string {
 
 // A path draft and the directory behind the current rows may differ.
 func (p *filePanel) directoryLocked() bool { return p.busy.Get() || p.editing.Get() }
+
+// A narrow window temporarily overrides the pin without changing the preference.
+func (p *filePanel) canPin() bool { return p.cx.Env().Window().Width >= 950 }
 
 func (p *filePanel) toggle() {
 	p.action.Set("")
@@ -281,13 +286,14 @@ func (p *filePanel) uploadMenu(disabled func() bool) core.Node {
 		desktopMenuItem("upload-file", "上传文件…", p.upload),
 		desktopMenuItem("upload-folder", "上传文件夹…", p.uploadFolder),
 		warning)
-	m.Style.Padding = core.Symmetric(6, 8)
+	m.Trigger = core.Group{icon(lucide.Upload(), 16, ""), icon(lucide.ChevronDown(), 11, muted)}
+	m.Style.Padding, m.Style.Gap = core.All(6), 3
 	return core.Dynamic(func(*core.Scope) core.Node {
 		// Menu has no Disabled property. Replace the trigger when locked
 		// to close an open popup and prevent selection on a stale listing.
 		if disabled() {
 			return base.Button{TestID: m.TestID, Label: m.Label, Class: m.Class, Disabled: disabled,
-				Children: []core.Node{m.Trigger}, Style: m.Style}
+				Children: []core.Node{m.Trigger}, Style: m.Style, Tooltip: m.Tooltip}
 		}
 		return m
 	})
@@ -303,16 +309,29 @@ func (p *filePanel) controls(cx *core.Scope) core.Node {
 	up.Disabled = func() bool { return disabled() || p.dir.Get() == "/" }
 	refresh := iconButton("refresh", "刷新目录", lucide.RefreshCw(), func() { p.load(p.dir.Get(), nil) })
 	refresh.Disabled = p.directoryLocked
-	mkdir := button("mkdir", "新建目录", lucide.FolderPlus(), func() {
+	mkdir := iconButton("mkdir", "新建目录", lucide.FolderPlus(), func() {
 		p.child.Set("")
 		p.action.Set("create")
 	})
 	mkdir.Disabled = noWrite
-	mkdir.Style.Padding = core.Symmetric(6, 8)
-	download := button("download", "下载", lucide.Download(), p.download)
+	download := iconButton("download", "下载", lucide.Download(), p.download)
 	download.Disabled = func() bool { return disabled() || p.selection.Get() == 0 }
-	download.Style.Padding = core.Symmetric(6, 8)
-	download.Style.FlexGrow = 1
+	single := core.NewMemo(cx, func() uvft.Entry {
+		if p.selection.Get() == 1 {
+			for _, item := range p.selected {
+				return item
+			}
+		}
+		return uvft.Entry{}
+	}).Get
+	itemActions := core.Show{When: func() bool {
+		return !noWrite() && single().Name != "" && p.action.Get() == ""
+	}, Then: func(*core.Scope) core.Node {
+		rename := iconButton("rename", "重命名", lucide.Pencil(), func() { p.child.Set(single().Name); p.action.Set("rename") })
+		remove := iconButton("delete", "删除", lucide.Trash(), func() { p.action.Set("delete") })
+		remove.Class = "text-danger hover:bg-surface-hover"
+		return core.Group{rename, remove}
+	}}
 	edit := core.Dynamic(func(*core.Scope) core.Node {
 		if noWrite() {
 			return nil
@@ -320,15 +339,12 @@ func (p *filePanel) controls(cx *core.Scope) core.Node {
 		if p.action.Get() == "create" {
 			return p.editName(uvft.Entry{})
 		}
-		if p.selection.Get() != 1 {
-			return nil
-		}
-		for _, item := range p.selected {
+		if item := single(); item.Name != "" {
 			return p.editItem(item)
 		}
 		return nil
 	})
-	actions := row(4, p.uploadMenu(noWrite), download, mkdir)
+	actions := row(4, p.uploadMenu(noWrite), download, mkdir, core.View{Style: grow}, itemActions)
 	actions.Style.Borders = core.Edges{Bottom: 1}
 	actions.Class = "border-border"
 	actions.Style.Padding = core.Edges{Bottom: 6}
@@ -352,10 +368,7 @@ func (p *filePanel) editItem(item uvft.Entry) core.Node {
 	case "rename":
 		return p.editName(item)
 	}
-	rename := button("rename", "重命名", lucide.Pencil(), func() { p.child.Set(name); p.action.Set("rename") })
-	remove := button("delete", "删除", lucide.Trash(), func() { p.action.Set("delete") })
-	remove.Class = "text-danger hover:bg-surface-hover"
-	return row(6, rename, remove)
+	return nil
 }
 
 func (p *filePanel) editName(item uvft.Entry) core.Node {
@@ -475,6 +488,22 @@ func (p *filePanel) entry(e uvft.Entry) core.Node {
 
 func (p *filePanel) view(cx *core.Scope) core.Node {
 	title := core.Text{Class: "text-text", Content: "远端文件", Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, FlexGrow: 1}}
+	pin := core.Show{When: p.canPin, Then: func(*core.Scope) core.Node {
+		b := iconButton("pin-files", "", lucide.Pin(), func() {
+			p.blur()
+			p.pinned.Set(!p.pinned.Get())
+		})
+		b.Selected = p.pinned.Get
+		b.Class += " selected:bg-secondary selected:text-accent"
+		b.LabelFunc = func() string {
+			if p.pinned.Get() {
+				return "取消固定"
+			}
+			return "固定到右侧"
+		}
+		b.Tooltip = core.Text{Class: ink, ContentFunc: b.LabelFunc, Style: core.Style{FontSize: 12}}
+		return b
+	}}
 	closePanel := iconButton("close-files", "收起文件面板", lucide.X(), p.toggle)
 	count := core.Text{Class: "text-text-muted", TestID: "count", Style: core.Style{FontSize: 12}, ContentFunc: func() string {
 		if p.busy.Get() {
@@ -517,10 +546,11 @@ func (p *filePanel) view(cx *core.Scope) core.Node {
 	tasks := core.Show{When: func() bool {
 		_ = p.revision.Get()
 		return len(p.tasks) > 0 || p.review.target != ""
-	}, Then: func(*core.Scope) core.Node { return p.taskView() }}
-	return core.View{TestID: "panel", Class: "bg-surface border-border", OnMouseDown: func(core.MouseButtonEvent) { p.blur() },
-		Style:    core.Style{Width: core.Pt(308), Height: core.Pct(100), FlexShrink: core.NoShrink, Padding: core.All(12), Gap: 8, Borders: core.Edges{Left: 1}},
-		Children: []core.Node{row(8, title, count, closePanel), p.controls(cx), fallback, errorView, unsupported, list, tasks}}
+	}, Then: p.taskView}
+	return core.View{TestID: "panel", Class: glassSurface, OnMouseDown: func(core.MouseButtonEvent) { p.blur() },
+		Style: core.Style{Width: core.Pt(308), Height: core.Pct(100), FlexShrink: core.NoShrink, Padding: core.All(12), Gap: 8,
+			Borders: core.Edges{Left: 1}, BackdropFilters: []core.Filter{core.Blur(18)}},
+		Children: []core.Node{row(4, title, count, pin, closePanel), p.controls(cx), fallback, errorView, unsupported, list, tasks}}
 }
 
 func byteSize(n int64) string {
@@ -533,7 +563,49 @@ func byteSize(n int64) string {
 	return fmt.Sprintf("%.2f MiB", float64(n)/(1<<20))
 }
 
-func (p *filePanel) taskView() core.Node {
+type taskRate struct {
+	task *session.Task
+	done int64
+	text string
+}
+
+// The queue runs one transfer at a time. Watch its identity so progress
+// updates and recycled list rows don't restart the sampling interval.
+func (p *filePanel) transferRate(cx *core.Scope) *core.Signal[taskRate] {
+	rate := core.NewSignal(cx, taskRate{})
+	core.Watch(cx, func() *session.Task {
+		_ = p.revision.Get()
+		if p.details.Get() == nil && p.firstPending < len(p.tasks) {
+			if t := p.tasks[p.firstPending]; t.Status().State == session.Running {
+				return t
+			}
+		}
+		return nil
+	}, func(t *session.Task) {
+		rate.Set(taskRate{})
+		if t == nil {
+			return
+		}
+		at, done := cx.Now(), t.Status().Done
+		var tick func()
+		tick = func() {
+			now, st := cx.Now(), t.Status()
+			elapsed := now.Sub(at).Seconds()
+			if st.State == session.Running && elapsed > 0 && st.Done >= done {
+				rate.Set(taskRate{t, st.Done, formatRate(float64(st.Done-done) / elapsed)})
+			} else {
+				rate.Set(taskRate{})
+			}
+			at, done = now, st.Done
+			cx.AfterFunc(time.Second, tick)
+		}
+		cx.AfterFunc(time.Second, tick)
+	})
+	return rate
+}
+
+func (p *filePanel) taskView(cx *core.Scope) core.Node {
+	rate := p.transferRate(cx)
 	title := core.Text{Class: "text-text", TestID: "tasks", Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold},
 		ContentFunc: func() string {
 			_ = p.revision.Get()
@@ -569,7 +641,7 @@ func (p *filePanel) taskView() core.Node {
 				}
 				i -= len(p.review.others)
 				if i >= 0 && i < len(p.tasks) {
-					return p.taskRow(p.tasks[len(p.tasks)-1-i])
+					return p.taskRow(p.tasks[len(p.tasks)-1-i], rate)
 				}
 				return nil
 			})
@@ -601,7 +673,7 @@ func (p *filePanel) taskView() core.Node {
 	}, Children: []core.Node{content}}
 }
 
-func (p *filePanel) taskRow(t *session.Task) core.Node {
+func (p *filePanel) taskRow(t *session.Task, rate *core.Signal[taskRate]) core.Node {
 	st := t.Status()
 	direction := "下载"
 	if st.Upload {
@@ -627,11 +699,11 @@ func (p *filePanel) taskRow(t *session.Task) core.Node {
 	var action base.Button
 	switch {
 	case st.State == session.Queued:
-		action = button("", "取消排队", nil, func() { p.cancel(t) })
+		action = iconButton("", "取消排队", lucide.X(), func() { p.cancel(t) })
 	case st.CanCancel:
-		action = button("", "取消", nil, func() { p.cancel(t) })
+		action = iconButton("", "取消", lucide.X(), func() { p.cancel(t) })
 	case (st.State == session.Failed || st.State == session.Canceled) && !st.FolderCreated && p.s.FilesAvailable() && (!st.Upload || p.review.target == ""):
-		action = button("", "重试", nil, func() { p.enqueue(st.File) })
+		action = iconButton("", "重试", lucide.RotateCw(), func() { p.enqueue(st.File) })
 		action.Disabled = p.directoryLocked
 	}
 	if action.OnPress != nil {
@@ -647,11 +719,20 @@ func (p *filePanel) taskRow(t *session.Task) core.Node {
 	bar := core.View{Class: "bg-inset", Style: core.Style{Height: core.Pt(4), CornerRadius: 2}, Children: []core.Node{
 		core.View{Class: "bg-accent", Style: core.Style{Height: core.Pt(4), Width: core.Pct(float32(ratio)), CornerRadius: 2}},
 	}}
-	detail := fmt.Sprintf("%s / %s", byteSize(st.Done), byteSize(st.Size))
+	total, ignored := byteSize(st.Size), ""
 	if st.Ignored > 0 {
-		detail += fmt.Sprintf(" · 已略过 %d 个隐藏项、链接或特殊文件", st.Ignored)
+		ignored = fmt.Sprintf(" · 已略过 %d 个隐藏项、链接或特殊文件", st.Ignored)
 	}
-	nodes := []core.Node{top, bar, text(detail, 12, muted)}
+	detail := core.Text{Class: muted, Style: core.Style{FontSize: 12, FontVariant: core.FontTabularNums}, ContentFunc: func() string {
+		done, speed := st.Done, ""
+		if st.State == session.Running {
+			if sample := rate.Get(); sample.task == t {
+				done, speed = max(done, sample.done), " · "+sample.text
+			}
+		}
+		return byteSize(done) + " / " + total + speed + ignored
+	}}
+	nodes := []core.Node{top, bar, detail}
 	if st.Err != nil {
 		msg := fileError(st.Err)
 		if n := len(st.Pending); n > 1 {

@@ -326,6 +326,7 @@ func TestFrameWhileWaitingForPixels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, p := openWire(t, 8, nil)
 		done := receive(c, rfb.UpdateEvent{Rects: []image.Rectangle{image.Rect(0, 0, 1, 1)}})
+		time.Sleep(time.Second) // idle before the first byte
 		p.Send(update(rect(0, 0, 0, 1, 1, 1, 2)))
 		synctest.Wait()
 		c.Frame(func(pix []byte, w, h int) {
@@ -336,9 +337,13 @@ func TestFrameWhileWaitingForPixels(t *testing.T) {
 				t.Fatal("partial pixel published before the read finished")
 			}
 		})
+		time.Sleep(25 * time.Millisecond)
 		p.Send([]byte{3, 0})
 		p.Want(incremental(3, 3))
 		check(t, <-done)
+		if elapsed := c.LastFrameTime(); elapsed != 25*time.Millisecond {
+			t.Fatalf("reading the frame took %v, want only the wait for pixels", elapsed)
+		}
 	})
 }
 

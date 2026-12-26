@@ -10,36 +10,33 @@ import (
 
 func (v *viewer) favoriteButton(*core.Scope) core.Node {
 	p, previous := v.profile(), v.editing.Get()
-	label := "收藏"
+	label, symbol := "收藏", lucide.Star()
 	next := &p
 	if previous != nil {
 		if p == *previous {
-			label, next = "已收藏", nil
+			label, symbol, next = "取消收藏", lucide.StarCheck(), nil
 		} else {
-			label = "更新收藏"
+			label, symbol = "更新收藏", lucide.Save()
 		}
 	}
-	save := button("favorite", label, lucide.Star(), func() { v.changeFavorite(previous, next) })
+	save := toolbarButton("favorite", label, symbol, func() { v.changeFavorite(previous, next) })
 	save.Disabled = v.busy.Get
-	save.Style.Padding = core.Symmetric(6, 4)
-	save.Class = "text-accent hover:bg-secondary"
+	save.Class = "text-accent hover:bg-secondary selected:bg-secondary"
 	if next == nil {
-		save.Label = "取消收藏"
-		save.Tooltip = text("取消收藏", 12, ink)
 		save.Selected = func() bool { return true }
 	} else {
-		save.Tooltip = text("保存连接设置，不保存密码", 12, ink)
+		save.Tooltip = text(label+"（不保存密码）", 12, ink)
 	}
 	return save
 }
 
 func (v *viewer) favoriteList() core.Node {
 	title := core.Text{Content: "收藏的连接", Class: "text-text", Style: core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold, FlexGrow: 1}}
-	add := button("new", "新建连接", lucide.Plus(), v.newConnection)
+	add := toolbarButton("new", "新建连接", lucide.Plus(), v.newConnection)
 	add.Class = "text-accent hover:bg-secondary"
 	header := row(12, title, add)
 	header.Style.Margin = core.Symmetric(4, 10)
-	return core.Scroll{TestID: "favorites", Style: grow, Class: "bg-surface", Children: []core.Node{
+	return core.Scroll{TestID: "favorites", Style: grow, Class: "bg-surface/40 contrast-more:bg-surface", Children: []core.Node{
 		core.View{Style: core.Style{AlignItems: core.AlignCenter, Padding: core.Symmetric(24, 12)}, Children: []core.Node{
 			core.View{Style: core.Style{MaxWidth: core.Pt(720), Width: core.Pct(100), Gap: 12}, Children: []core.Node{
 				header, core.Show{When: func() bool { return v.msg.Get() != "" }, Then: func(*core.Scope) core.Node {
@@ -58,11 +55,11 @@ func (v *viewer) favoriteList() core.Node {
 }
 
 func (v *viewer) favoriteRow(p app.Profile, i int) core.Node {
-	address, err := p.Address()
-	if err != nil {
-		address = p.Host + " · " + p.Port
-	}
+	name, address := p.DisplayName(), p.DisplayAddress()
 	var info []string
+	if name != address {
+		info = append(info, address)
+	}
 	if p.User != "" {
 		info = append(info, p.User)
 	}
@@ -84,7 +81,7 @@ func (v *viewer) favoriteRow(p app.Profile, i int) core.Node {
 		info = append(info, "自动重连")
 	}
 	choose := func() { v.choose(p, loginPage) }
-	pick := button("", address, nil, choose)
+	pick := button("", name, nil, choose)
 	pick.Style.FlexGrow = 1
 	pick.Style.FlexBasis = core.Pt(0)
 	pick.Style.JustifyContent = core.JustifyStart
@@ -93,23 +90,22 @@ func (v *viewer) favoriteRow(p app.Profile, i int) core.Node {
 	pick.Children = []core.Node{
 		core.Icon{Class: "text-accent", SVG: lucide.Monitor(), Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}},
 		core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 3}, Children: []core.Node{
-			core.Text{Content: address, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightMedium}},
+			core.Text{Content: name, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightMedium}},
 			core.Text{Content: strings.Join(info, " · "), Class: "text-text-muted", MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 12}},
 		}},
 	}
 	pick.Tooltip = text(address, 12, ink)
-	connect := button("", "连接", nil, choose)
+	connect := iconButton("", "连接", lucide.ArrowRight(), choose)
 	connect.Class = "text-accent hover:bg-secondary"
-	more := desktopMenu("", "更多操作", nil, nil,
+	more := desktopMenu("", "更多操作", lucide.Ellipsis(), nil,
 		desktopMenuItem("", "编辑连接", func() { v.choose(p, editPage) }),
 		desktopMenuItem("", "移除收藏", func() { v.changeFavorite(&p, nil) }))
-	more.Trigger = icon(lucide.Ellipsis(), 17, muted)
 	more.Align = core.AlignEnd
 	entry := row(6, pick, connect, more)
 	entry.Style.Padding.Right = 8
 	entry.Style.CornerRadius = 8
 	if i%2 == 1 {
-		entry.Class = "bg-background"
+		entry.Class = "bg-background/65 contrast-more:bg-background"
 	}
 	return entry
 }

@@ -6,12 +6,13 @@ import (
 )
 
 func (v *viewer) connectionForm(cx *core.Scope, edit bool) core.Node {
+	name := field("name", "可选", v.name)
 	host, port := field("host", "主机名或 IP 地址", v.host), field("port", "5900", v.port)
 	user, pass := field("user", "可选", v.user), field("password", "仅用于本次连接", v.password)
 	pass.Masked = true
 	host.AutoFocus = edit || v.editing.GetUntracked() == nil
 	pass.AutoFocus = !host.AutoFocus
-	v.loginFields(&host, &port, &user, &pass)
+	v.loginFields(&name, &host, &port, &user, &pass)
 	portField := labeled("端口", port)
 	portField.Style.FlexBasis, portField.Style.FlexGrow = core.Pt(80), 0
 
@@ -53,10 +54,10 @@ func (v *viewer) connectionForm(cx *core.Scope, edit bool) core.Node {
 			}},
 		}}
 	}}
-	form := core.View{TestID: "connection-form", Class: "bg-surface border-border text-text", Style: core.Style{
+	form := core.View{TestID: "connection-form", Class: glassSurface, Style: core.Style{
 		Gap: 14, Padding: core.All(24), CornerRadius: 14, BorderWidth: 1, ShadowColor: core.RGBA(0x142337, .05), ShadowRadius: 10, ShadowOffset: core.Point{Y: 3},
 	}, Children: []core.Node{
-		title, row(12, labeled("主机", host), portField),
+		title, row(0, labeled("名称", name)), row(12, labeled("主机", host), portField),
 		v.credentialFields(cx, labeled("用户名", user), labeled("密码", pass)),
 		core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 			core.Dynamic(v.advancedButton),
@@ -70,7 +71,7 @@ func (v *viewer) connectionForm(cx *core.Scope, edit bool) core.Node {
 		}},
 		errorBox, actions,
 	}}
-	return core.Scroll{Class: "bg-background", Style: grow, Children: []core.Node{
+	return core.Scroll{Style: grow, Children: []core.Node{
 		core.View{Style: core.Style{MinHeight: core.Pct(100), Padding: core.All(16), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(460), Gap: 8}, Children: []core.Node{
 				core.Show{When: func() bool { return !edit && len(v.favorites.Get()) > 0 }, Then: func(*core.Scope) core.Node { return row(0, back) }},

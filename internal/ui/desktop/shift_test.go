@@ -3,9 +3,7 @@ package desktop
 import (
 	"encoding/binary"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -77,7 +75,7 @@ func TestShiftDesktopInput(t *testing.T) {
 	}
 	a, p := mockDesktop(t)
 	desktopFrame(p)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	waitForPeerFrame(a)
 	key := func(sym uint32, down byte) {
 		t.Helper()
 		p.Want(binary.BigEndian.AppendUint32([]byte{4, down, 0, 0}, sym))

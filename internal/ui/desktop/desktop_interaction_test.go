@@ -18,8 +18,7 @@ func TestOriginalScrollAndFit(t *testing.T) {
 	// Resize to 3840 × 2160 before switching to original scale.
 	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 15, 0, 8, 112, 255, 255, 255, 33})
 	p.ReadN(10)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "3840") })
-	pressDesktopAction(a, "zoom")
+	zoomToOriginal4K(a)
 	x, y := a.Find("id:viewport-x"), a.Find("id:viewport-y")
 	a.TouchpadScroll("id:canvas", core.Point{}, core.Point{X: -150, Y: -50}, core.Point{X: -10, Y: -20})
 	a.Wheel("id:canvas", core.Point{Y: -99}, core.Modifiers{})
@@ -95,7 +94,7 @@ func TestManualClipboardDuringSync(t *testing.T) {
 	if a.Clipboard != large || !a.Exists("text:已复制到本机剪贴板") {
 		t.Fatal("manual receive lost its text or triggered a send warning")
 	}
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	if _, err := p.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("extra clipboard bytes or no disconnect: %v", err)
 	}
@@ -103,27 +102,65 @@ func TestManualClipboardDuringSync(t *testing.T) {
 
 func TestDesktopPanelLayout(t *testing.T) {
 	a, p := mockDesktop(t)
-	// Use a 16:9 frame so opening the panel changes the fitted scale.
+	checkIcon := func(id, label string) {
+		t.Helper()
+		selector := "id:" + id
+		if a.Find(selector).Props.Label != label || a.Exists(selector+" >> text:"+label) {
+			t.Fatalf("%s should have the accessible label %q without visible button text", id, label)
+		}
+	}
+	// Allow time for the native window to resize and capture each layout.
+	if nsgotest.Target() != "" {
+		if err := p.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A 16:9 frame changes fitted scale only when the panel is pinned.
 	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 7, 128, 4, 56, 255, 255, 255, 33})
 	p.ReadN(10)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "1920 × 1080") })
+	waitForCanvas(a, 3*time.Second)
+	withSessionInfo(a, func() {
+		if !strings.Contains(a.Find("id:dimensions").Text, "1920 × 1080") {
+			t.Fatal("incorrect resolution after desktop resize", a.Dump())
+		}
+	})
 	if a.Exists("id:send-text") || a.Exists("id:zoom") || a.Exists("id:feedback") {
 		t.Fatal("idle desktop should hide menu actions and feedback")
 	}
+	checkIcon("files", "文件")
+	checkIcon("fullscreen", "全屏")
+	checkIcon("more-menu", "更多")
 	if nsgotest.Target() != "" {
 		a.Screenshot("session")
 	}
 	width := a.Find("id:viewport-y").Frame.Size.Width
+	// The first tile's rendered size reflects the fitted scale even under the file sheet.
+	tileSize := func() core.Size { return a.Find("id:canvas").Children[0].Frame.Size }
+	fitted := tileSize()
 	a.Press("id:files")
 	p.Request(7)
 	p.FT(14, 0, 1, "")
 	listReport(p, 42)
 	a.WaitFor("role:button report", 3*time.Second)
-	if a.Exists("id:files-backdrop") || a.Find("id:viewport-y").Frame.Size.Width != width-308 {
-		t.Fatal("file panel should dock beside the desktop", a.Dump())
+	checkIcon("upload", "上传")
+	checkIcon("download", "下载")
+	checkIcon("mkdir", "新建目录")
+	if !a.Exists("id:files-backdrop") || a.Find("id:viewport-y").Frame.Size.Width != width || tileSize() != fitted {
+		t.Fatal("opening files should preserve the desktop size and scale", a.Dump())
 	}
 	if nsgotest.Target() != "" {
 		a.Screenshot("session-files")
+	}
+	a.Press("role:button report")
+	checkIcon("rename", "重命名")
+	checkIcon("delete", "删除")
+	a.Press("id:pin-files")
+	checkIcon("pin-files", "取消固定")
+	if a.Exists("id:files-backdrop") || a.Find("id:viewport-y").Frame.Size.Width != width-308 || tileSize().Width >= fitted.Width {
+		t.Fatal("file panel should dock beside the desktop", a.Dump())
+	}
+	if nsgotest.Target() != "" {
+		a.Screenshot("session-files-pinned")
 	} else {
 		a.MouseDown("id:canvas", core.MouseButtonLeft)
 		a.MouseUp("id:canvas", core.MouseButtonLeft)
@@ -133,7 +170,7 @@ func TestDesktopPanelLayout(t *testing.T) {
 	}
 	a.Resize(850, 560)
 	a.WaitFor("id:files-backdrop", 2*time.Second)
-	if !a.Exists("role:button report") || a.Find("id:viewport-y").Frame.Size.Width != 850 || a.Find("id:panel").Frame.Size.Width != 308 {
+	if a.Exists("id:pin-files") || !a.Exists("id:rename") || a.Find("id:viewport-y").Frame.Size.Width != 850 || a.Find("id:panel").Frame.Size.Width != 308 {
 		t.Fatal("narrow file sheet should leave the canvas at full width", a.Dump())
 	}
 	if nsgotest.Target() != "" {
@@ -141,6 +178,20 @@ func TestDesktopPanelLayout(t *testing.T) {
 	} else {
 		p.Want([]byte{4, 0, 0, 0, 0, 0, 0, 'a'})
 		a.KeyUp("a")
+	}
+	a.Resize(1120, 740)
+	a.WaitFor("id:pin-files", 2*time.Second)
+	if a.Exists("id:files-backdrop") || a.Find("id:viewport-y").Frame.Size.Width != width-308 {
+		t.Fatal("resizing back should restore the pinned panel")
+	}
+	a.Press("id:close-files")
+	a.Press("id:files")
+	if a.Exists("id:files-backdrop") || !a.Exists("id:rename") {
+		t.Fatal("reopening files lost the pin or selection")
+	}
+	a.Press("id:pin-files")
+	if !a.Exists("id:files-backdrop") || !a.Exists("id:rename") || tileSize() != fitted {
+		t.Fatal("unpinning should restore full canvas without losing selection", a.Dump())
 	}
 	a.Press("id:files-backdrop")
 	if a.Exists("id:panel") {

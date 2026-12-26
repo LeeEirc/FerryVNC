@@ -44,6 +44,7 @@ type Config struct {
 	Exclusive     bool
 	NoFramebuffer bool // Auxiliary channel. No backing pixels or regular updates.
 	JPEG          JPEGDecoder
+	Traffic       *Traffic // Optional counters shared by the session's streams.
 	// QueueUpdate schedules the next framebuffer request without blocking
 	// Receive. If nil the reader writes the request synchronously.
 	QueueUpdate func(full bool)
@@ -69,6 +70,7 @@ type BellEvent struct{}
 type Conn struct {
 	nc          net.Conn
 	r           *bufio.Reader
+	traffic     *Traffic
 	tx          sync.Mutex
 	txErr       error // a partial write permanently loses message boundaries
 	name        string
@@ -81,6 +83,7 @@ type Conn struct {
 	display       sync.RWMutex
 	width, height int
 	frame         []byte
+	frameTime     atomic.Int64
 	layout        *screen
 	clip          clipboard
 	compression   atomic.Bool
@@ -100,6 +103,10 @@ func (c *Conn) Close() error         { return c.nc.Close() }
 // x11vnc can use zlib for file transfers once it has advertised its
 // compression support by sending a Tight or ZRLE rectangle.
 func (c *Conn) ZlibEncodingSeen() bool { return c.compression.Load() }
+
+// LastFrameTime includes reading and decoding the most recent pixel
+// update. Waiting for the server to announce the next update is excluded.
+func (c *Conn) LastFrameTime() time.Duration { return time.Duration(c.frameTime.Load()) }
 
 func (c *Conn) SetWriteBuffer(n int) {
 	if socket, ok := c.nc.(interface{ SetWriteBuffer(int) error }); ok {
@@ -273,8 +280,12 @@ func (h *handshake) negotiate() (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	var src io.Reader = h.conn
+	if h.cfg.Traffic != nil {
+		src = trafficReader{h.conn, h.cfg.Traffic}
+	}
 	c := &Conn{
-		nc: h.conn, r: bufio.NewReaderSize(h.conn, 64<<10), name: name,
+		nc: h.conn, r: bufio.NewReaderSize(src, 64<<10), name: name, traffic: h.cfg.Traffic,
 		minor: h.minor, encrypted: h.secure, filesOnly: h.cfg.NoFramebuffer,
 		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
 	}

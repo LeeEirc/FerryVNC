@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
 )
@@ -29,6 +30,7 @@ type Session struct {
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
 	conn                 *rfb.Conn
+	traffic              rfb.Traffic
 	temporaryTrust       bool
 	viewOnly             bool
 	workers              sync.WaitGroup
@@ -41,6 +43,7 @@ type Session struct {
 	input                []input
 	inputClosed          bool // no new input while the writer drains the final batch
 	wantUpdate, wantFull bool
+	frameInterval        time.Duration
 	dispatch             sync.Mutex
 	buttons              byte
 	wake                 chan struct{}
@@ -50,7 +53,8 @@ type Session struct {
 	downloads            *uvft.Client
 	stopDownloads        context.CancelCauseFunc
 	downloading          bool
-	lastRequest          time.Time // guarded by dispatch
+	lastRequest          time.Time     // guarded by dispatch
+	requestPacer         display.Pacer // guarded by dispatch
 	answerProbe          func()
 	probeTimer           *time.Timer
 	probeUntil           time.Time
@@ -71,6 +75,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	}
 	cfg := rfb.Config{
 		QueueUpdate: s.queueUpdate,
+		Traffic:     &s.traffic,
 		Dial:        opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
 		Password: func() (string, error) { return opt.Password, nil },
 	}
@@ -154,6 +159,11 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 	})
 }
 
+// Traffic includes the desktop and any separate file download stream.
+func (s *Session) Traffic() (received, sent uint64) { return s.traffic.Bytes() }
+func (s *Session) TCPRTT() (time.Duration, bool)    { return s.conn.TCPRTT() }
+func (s *Session) LastFrameTime() time.Duration     { return s.conn.LastFrameTime() }
+
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 func (s *Session) Err() error            { return context.Cause(s.ctx) }
 func (s *Session) Close() {
@@ -166,7 +176,6 @@ func (s *Session) Close() {
 func (s *Session) Secure() bool                   { return s.conn.Secure() }
 func (s *Session) TemporaryTrust() bool           { return s.temporaryTrust }
 func (s *Session) Frames() <-chan struct{}        { return s.frames }
-func (s *Session) Refresh() error                 { return s.conn.Refresh() }
 func (s *Session) Frame(f func([]byte, int, int)) { s.conn.Frame(f) }
 
 // TakeDamage returns all changes since the renderer's last snapshot.

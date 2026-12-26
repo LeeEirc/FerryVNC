@@ -169,7 +169,7 @@ func TestRejectedUploadNoReviewAfterReconnect(t *testing.T) {
 	if dump := a.Dump(); !strings.Contains(dump, "服务器拒绝上传") || strings.Contains(dump, ".part") {
 		t.Fatal(dump)
 	}
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 3*time.Second)
 	if a.Exists("id:error") {
 		t.Fatal(a.Dump())
@@ -198,7 +198,7 @@ func TestCanceledUploadReviewAfterReconnect(t *testing.T) {
 	a.Press("role:button 取消")
 	p.Request(7)
 	a.WaitFor("text:已取消", 3*time.Second)
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 3*time.Second)
 	a.Press("id:connect")
 	next := testpeer.Accept(t, ln, 6)

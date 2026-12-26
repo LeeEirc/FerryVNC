@@ -13,19 +13,27 @@ func TestAutoReconnect(t *testing.T) {
 	a, ln := mockLogin(t)
 	defer ln.Close()
 	const timeout = 4 * time.Second
+	a.Type("id:name", "工作室")
 	a.Press("id:advanced")
 	a.Press("id:auto-reconnect")
 	a.Press("id:advanced")
 	a.Press("id:connect")
 	p := testpeer.Accept(t, ln, 6)
-	a.WaitFor("id:disconnect", timeout)
+	a.WaitFor("id:more-menu", timeout)
+	pressDesktopAction(a, "frame-mode")
+	a.Press("id:mode-saver")
 	p.Close()
 	a.WaitFor("id:cancel", timeout)
 	second := testpeer.Accept(t, ln, 6)
-	a.WaitFor("id:disconnect", timeout)
-	if a.Exists("id:panel") {
-		t.Fatal("unexpected file activity on reconnect")
+	a.WaitFor("id:more-menu", timeout)
+	if a.Exists("id:panel") || a.Find("id:session-name").Text != "工作室" {
+		t.Fatal("reconnect lost the name or opened the file panel")
 	}
+	pressDesktopAction(a, "frame-mode")
+	if !a.Find("id:mode-saver").Props.Checked {
+		t.Fatal("automatic reconnect lost the frame mode")
+	}
+	a.Press("id:mode-saver")
 	// A connection cut in the middle of a Tight block is also retryable.
 	second.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 7, 0, 16, 0x78, 0x9c, 0x01})
 	second.Close()
@@ -34,8 +42,13 @@ func TestAutoReconnect(t *testing.T) {
 	a.WaitFor("id:connect", timeout)
 	a.Press("id:connect")
 	testpeer.Accept(t, ln, 6)
-	a.WaitFor("id:disconnect", timeout)
-	a.Press("id:disconnect")
+	a.WaitFor("id:more-menu", timeout)
+	pressDesktopAction(a, "frame-mode")
+	if !a.Find("id:mode-auto").Props.Checked {
+		t.Fatal("new login inherited the previous frame mode")
+	}
+	a.Press("id:mode-auto")
+	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", timeout)
 	if a.Exists("id:error") {
 		t.Fatal("manual disconnect triggered retry")

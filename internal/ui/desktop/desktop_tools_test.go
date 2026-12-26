@@ -17,11 +17,7 @@ import (
 )
 
 func pressDesktopAction(a *nsgotest.App, id string) {
-	menu := "input-menu"
-	if id == "zoom" || id == "refresh-screen" {
-		menu = "display-menu"
-	}
-	a.Press("id:" + menu)
+	a.Press("id:more-menu")
 	a.Press("id:" + id)
 }
 
@@ -33,13 +29,24 @@ func desktopFrame(p testpeer.Peer) {
 func TestDesktopShortcutsAndRefresh(t *testing.T) {
 	a, p := mockDesktop(t)
 	a.Resize(850, 560)
+	if !a.Exists("id:session-name") || !a.Exists("id:session-info") || a.Exists("id:dimensions") ||
+		!a.Exists("id:files") || !a.Exists("id:fullscreen") || !a.Exists("id:more-menu") ||
+		a.Exists("id:display-menu") || a.Exists("id:input-menu") || a.Exists("id:disconnect") {
+		t.Fatal("expected session name and info, files, full screen and more on the toolbar", a.Dump())
+	}
 	pressDesktopAction(a, "refresh-screen")
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
-	a.Press("id:input-menu")
-	if nsgotest.Target() != "" {
-		a.Screenshot("input-menu")
+	a.Press("id:more-menu")
+	for _, id := range []string{"zoom", "refresh-screen", "send-text", "receive-text", "auto-clipboard", "shortcuts", "disconnect"} {
+		if !a.Exists("id:" + id) {
+			t.Fatalf("missing action %s in More", id)
+		}
 	}
+	a.Press("id:shortcuts")
 	a.Press("text:Ctrl+Alt+Delete")
+	if a.Exists("id:disconnect") || a.Exists("id:shortcuts") {
+		t.Fatal("a shortcut must close both menu levels")
+	}
 	p.Want([]byte{
 		4, 1, 0, 0, 0, 0, 0xff, 0xe3,
 		4, 1, 0, 0, 0, 0, 0xff, 0xe9,
@@ -50,13 +57,28 @@ func TestDesktopShortcutsAndRefresh(t *testing.T) {
 	})
 }
 
+func TestFullscreenToolbar(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulate system-driven fullscreen changes")
+	}
+	a, _ := mockDesktop(t)
+	a.SetEnvironment(core.Environment{OS: "macos", FullScreen: true})
+	if !a.Exists("role:button 退出全屏") {
+		t.Fatal("toolbar did not follow entry into fullscreen")
+	}
+	a.SetEnvironment(core.Environment{OS: "macos"})
+	if !a.Exists("role:button 全屏") {
+		t.Fatal("toolbar did not follow exit from fullscreen")
+	}
+}
+
 func TestDesktopCursorOnlyUpdate(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("inspect the simulated cursor")
 	}
 	a, p := mockDesktop(t)
 	desktopFrame(p)
-	a.WaitUntil(time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	waitForPeerFrame(a)
 	a.Hover("id:canvas")
 	p.Send([]byte{0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 0, 1, 255, 255, 255, 17, 1, 2, 3, 0, 4, 5, 6, 0, 0x40})
 	p.ReadN(10)
@@ -78,18 +100,21 @@ func TestReadOnlyDesktop(t *testing.T) {
 	a.Press("id:connect")
 	p := testpeer.Accept(t, ln, 6)
 	a.WaitFor("id:files", 3*time.Second)
-	a.Press("id:input-menu")
-	if !a.Exists("text:只读") || !a.Find("id:files").Props.Disabled || !a.Find("id:send-text").Props.Disabled || a.Exists("id:auto-clipboard") || a.Exists("id:shortcuts") {
+	withSessionInfo(a, func() {
+		a.WaitFor("text:只读", time.Second)
+	})
+	a.Press("id:more-menu")
+	if !a.Find("id:files").Props.Disabled || !a.Find("id:send-text").Props.Disabled || a.Exists("id:auto-clipboard") || a.Exists("id:shortcuts") {
 		t.Fatal("unexpected write controls on read-only desktop")
 	}
 	a.Press("id:receive-text")
 	desktopFrame(p)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "2 × 2") })
+	waitForPeerFrame(a)
 	a.MouseDown("id:canvas", core.MouseButtonLeft)
 	a.MouseUp("id:canvas", core.MouseButtonLeft)
 	a.KeyDown("a")
 	a.KeyUp("a")
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	if _, err := p.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("read-only session sent input or remained open: %v", err)
 	}
@@ -161,6 +186,20 @@ func TestDelayedClipboard(t *testing.T) {
 			t.Fatal("menu cancellation left a pending copy or a stale message")
 		}
 	})
+	t.Run("cancel with files open", func(t *testing.T) {
+		a, p := start(t)
+		a.Press("id:files")
+		p.Request(7)
+		p.FT(14, 0, 1, "")
+		listReport(p, 42)
+		a.WaitFor("id:files-backdrop", time.Second)
+		a.Press("id:cancel-receive")
+		send(p)
+		a.Advance(time.Second)
+		if a.Clipboard != "local" || !a.Exists("id:files-backdrop") || a.Exists("id:cancel-receive") {
+			t.Fatal("the file overlay consumed the cancel action")
+		}
+	})
 	t.Run("send cancels receive", func(t *testing.T) {
 		a, p := start(t)
 		pressDesktopAction(a, "send-text")
@@ -189,7 +228,7 @@ func TestDelayedClipboard(t *testing.T) {
 	t.Run("disconnect", func(t *testing.T) {
 		a, p := start(t)
 		send(p)
-		a.Press("id:disconnect")
+		pressDesktopAction(a, "disconnect")
 		a.Advance(time.Second)
 		if a.Clipboard != "local" {
 			t.Fatal("pending receive wrote to the clipboard after disconnect")
@@ -215,7 +254,7 @@ func TestDelayedClipboard(t *testing.T) {
 		defer ln.Close()
 		a.Press("id:connect")
 		testpeer.Accept(t, ln, 3)
-		a.WaitFor("id:input-menu", 3*time.Second)
+		a.WaitFor("id:more-menu", 3*time.Second)
 		pressDesktopAction(a, "receive-text")
 		if !a.Exists("text:尚未收到远端剪贴板文本") {
 			t.Fatal("unexpected wait on a non-3.6 server")
@@ -241,9 +280,12 @@ func TestAutomaticClipboard(t *testing.T) {
 	copyLocal("keep")
 	copyRemote("old")
 	pressDesktopAction(a, "auto-clipboard")
-	if !a.Exists("text:剪贴板同步中") || a.Exists("id:auto-clipboard") {
-		t.Fatal("the session must show active clipboard sync after the menu closes")
+	if a.Exists("id:auto-clipboard") {
+		t.Fatal("enabling sync must close the menu")
 	}
+	withSessionInfo(a, func() {
+		a.WaitFor("text:同步中", time.Second)
+	})
 	a.Advance(time.Second)
 	if a.Clipboard != "keep" {
 		t.Fatal("replaced clipboard on enable")
@@ -275,9 +317,11 @@ func TestAutomaticClipboard(t *testing.T) {
 	pressDesktopAction(a, "auto-clipboard")
 	copyLocal("local")
 	copyRemote("off")
-	if a.Clipboard != "local" || a.Exists("text:剪贴板同步中") {
-		t.Fatal("clipboard sync did not stop")
-	}
+	withSessionInfo(a, func() {
+		if a.Clipboard != "local" || !a.Exists("text:手动") || a.Exists("text:同步中") {
+			t.Fatal("clipboard sync did not stop")
+		}
+	})
 }
 
 func TestAutomaticClipboardLimit(t *testing.T) {
@@ -369,7 +413,7 @@ func TestClipboardDuringDisconnect(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("missing key")
 	}
-	a.Press("id:disconnect")
+	pressDesktopAction(a, "disconnect")
 	// The session is still alive until the pending key write completes.
 	p.Send(append([]byte{3, 0, 0, 0, 0, 0, 0, 6}, "remote"...))
 	a.WaitUntil(time.Second, func() bool { return s.Clipboard() == "remote" })
