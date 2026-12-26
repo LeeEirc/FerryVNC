@@ -13,7 +13,7 @@ func (c *deviceCenter) deviceDetails(cx *core.Scope, p app.Profile, remove bool)
 	if remove {
 		heading = "删除设备"
 	}
-	title := core.Text{Content: heading, Class: ink, Style: core.Style{FontSize: 17, FontWeight: core.FontWeightSemibold, FlexGrow: 1}}
+	title := core.Text{Content: heading, Class: ink, Style: panelType.Merge(core.Style{FlexGrow: 1})}
 	closePanel := iconButton("close-details", "关闭", lucide.X(), c.closeDrawer)
 	content := core.View{Style: core.Style{Gap: 18, FlexGrow: 1}, Children: []core.Node{row(8, title, closePanel)}}
 	if !remove {
@@ -23,13 +23,13 @@ func (c *deviceCenter) deviceDetails(cx *core.Scope, p app.Profile, remove bool)
 		})
 	}
 	name, address := p.DisplayName(), p.DisplayAddress()
-	identity := core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
+	identity := core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
 		core.Text{Content: name, Class: ink, Selectable: core.SelectableOn, MaxLines: 2, EllipsizeMode: core.EllipsizeMiddle,
-			Style: core.Style{FontSize: 20, FontWeight: core.FontWeightSemibold}},
+			Style: deviceNameType(22)},
 	}}
 	if address != name {
 		identity.Children = append(identity.Children, core.Text{Content: address, Class: muted, Selectable: core.SelectableOn,
-			Style: core.Style{FontSize: 13}})
+			Style: addressType})
 	}
 	if remove && p.User != "" {
 		identity.Children = append(identity.Children, infoRow("用户名", core.Text{Content: p.User, MaxLines: 2}))
@@ -115,7 +115,7 @@ func deviceSettingsSummary(p app.Profile) core.Node {
 		reconnect = "开启"
 	}
 	summary := core.View{Style: core.Style{Gap: 11}, Children: []core.Node{
-		infoRow("最近连接", core.Text{Content: last}),
+		infoRow("最近连接", core.Text{Content: last, Style: core.Style{FontVariant: core.FontTabularNums}}),
 		core.View{Class: "bg-border", Style: core.Style{Height: core.Pt(1)}},
 	}}
 	if p.User != "" {

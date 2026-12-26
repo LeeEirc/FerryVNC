@@ -45,7 +45,7 @@ func (v *viewer) identityPage(w *identityWarning) core.Node {
 	fingerprints := core.View{Class: "bg-background", Style: core.Style{Gap: 7, Padding: core.All(14), CornerRadius: 8}}
 	add := func(id, label, value string) {
 		fingerprints.Children = append(fingerprints.Children, text(label, 13, muted),
-			core.Text{TestID: w.Kind + id, Content: value, Selectable: core.SelectableOn, Style: core.Style{FontFamily: "Menlo, Consolas, monospace", FontSize: 13}})
+			core.Text{TestID: w.Kind + id, Content: value, Selectable: core.SelectableOn, Style: core.Style{FontFamily: monoFamily, FontSize: 13}})
 	}
 	label := "证书指纹 · SHA-256"
 	switch w.Kind {
@@ -63,7 +63,7 @@ func (v *viewer) identityPage(w *identityWarning) core.Node {
 		Width: core.Pct(100), MaxWidth: core.Pt(500), BorderWidth: 1, CornerRadius: 14, Padding: core.All(24), Gap: 16,
 	}, Children: []core.Node{
 		row(10, icon(lucide.ShieldAlert(), 22, "text-warning"),
-			core.Text{Content: w.Title, Style: core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold}}),
+			core.Text{Content: w.Title, Style: panelType}),
 		core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
 			text(w.Address, 14, ink), text(w.Reason, 14, danger), text(w.Details, 13, muted),
 		}},

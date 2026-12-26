@@ -90,7 +90,7 @@ func (c *deviceCenter) rememberOption() core.Node {
 }
 
 func (c *deviceCenter) authHintText(*core.Scope) core.Node {
-	return core.Text{TestID: "auth-hint", Class: muted, Style: core.Style{FontSize: 12}, ContentFunc: c.authHint}
+	return core.Text{TestID: "auth-hint", Class: muted, Style: hintType, ContentFunc: c.authHint}
 }
 
 func (c *deviceCenter) authHint() string {

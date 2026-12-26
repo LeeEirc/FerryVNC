@@ -61,7 +61,7 @@ func (c *deviceCenter) launch(p app.Profile, address string, opt session.Options
 }
 
 func (v *viewer) sessionView(p app.Profile) core.Node {
-	return core.View{ClassFunc: func() string { return windowBackground(v.cx) }, Style: grow, Children: []core.Node{
+	return core.View{ClassFunc: func() string { return windowBackground(v.cx) }, Style: windowStyle, Children: []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			if active := v.active.Get(); active.session != nil {
 				return v.desktop(cx, active.session, active.profile)
@@ -71,7 +71,7 @@ func (v *viewer) sessionView(p app.Profile) core.Node {
 			}
 			return core.View{TestID: "connecting", Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 				Children: []core.Node{
-					icon(lucide.Monitor(), 36, teal), text(p.DisplayName(), 18, ink),
+					icon(lucide.Monitor(), 36, teal), core.Text{Content: p.DisplayName(), Class: ink, Style: deviceNameType(20)},
 					core.Text{Class: muted, Style: core.Style{FontSize: 13}, ContentFunc: func() string {
 						if msg := v.msg.Get(); msg != "" {
 							return msg
