@@ -44,6 +44,96 @@ func windowTestCenter(t *testing.T) (*nsgotest.App, net.Listener) {
 	return a, ln
 }
 
+func revealToolbar(a *nsgotest.App, w *nsgotest.Surface) {
+	surface := w.WaitFor("id:session-desktop", 4*time.Second)
+	w.HoverAt("id:session-desktop", core.Point{X: surface.Frame.Size.Width / 2, Y: 4})
+	a.Advance(toolbarRevealDelay + 150*time.Millisecond)
+	w.WaitFor("id:more-menu", time.Second)
+}
+
+func TestFloatingToolbar(t *testing.T) {
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 3)
+	p.SetDeadline(time.Now().Add(30 * time.Second)) // Native screenshots and popups take several seconds.
+	w := a.Surface("title:工作室")
+	size := w.WaitFor("id:session-desktop", 4*time.Second).Frame.Size
+	viewport := w.Find("id:viewport-y").Frame
+	if w.Exists("id:session-toolbar") || viewport.Origin.Y != 0 || viewport.Size != size {
+		t.Fatalf("the hidden toolbar reserved space: desktop %v, viewport %v", size, viewport)
+	}
+	top := core.Point{X: size.Width / 2, Y: 4}
+	w.HoverAt("id:session-desktop", top)
+	w.Hover("id:canvas")
+	a.Advance(toolbarRevealDelay + time.Millisecond)
+	if w.Exists("id:session-toolbar") {
+		t.Fatal("crossing the top edge revealed the toolbar")
+	}
+	if nsgotest.Target() != "" {
+		w.Screenshot("toolbar-hidden")
+	}
+	revealToolbar(a, w)
+	bar := w.Find("id:session-toolbar").Frame
+	center := bar.Origin.X + bar.Size.Width/2
+	if center < top.X-1 || center > top.X+1 || bar.Size.Width > 220 || w.Find("id:viewport-y").Frame != viewport {
+		t.Fatalf("expected a compact centered toolbar over the same viewport: %v", bar)
+	}
+	if nsgotest.Target() != "" {
+		w.Screenshot("toolbar-visible")
+	} else {
+		desktopFrame(p)
+		w.WaitUntil(time.Second, func() bool { return len(w.Find("id:canvas").Children) > 0 })
+		padding := core.Point{X: 2, Y: bar.Size.Height / 2}
+		w.MouseDownAt("id:session-toolbar", padding, core.MouseButtonLeft)
+		w.MouseUpAt("id:session-toolbar", padding, core.MouseButtonLeft)
+	}
+	w.Hover("id:session-info")
+	a.Advance(toolbarHideDelay + 150*time.Millisecond)
+	w.Press("id:session-info")
+	w.Hover("id:session-details")
+	a.Advance(toolbarHideDelay + 150*time.Millisecond)
+	if !w.Exists("id:session-toolbar") || w.Find("id:address").Text != ln.Addr().String() || w.Find("id:viewport-y").Frame != viewport {
+		t.Fatal("connection details should stay open without resizing the desktop")
+	}
+	if nsgotest.Target() != "" {
+		w.Screenshot("toolbar-details")
+	}
+	w.Press("id:session-info")
+	w.Press("id:more-menu")
+	w.Hover("id:refresh-screen")
+	a.Advance(toolbarHideDelay + 150*time.Millisecond)
+	w.Press("id:refresh-screen")
+	// No pointer events from the toolbar or its popups should precede the refresh.
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	w.Hover("id:canvas")
+	a.Advance(toolbarHideDelay + 150*time.Millisecond)
+	if w.Exists("id:session-toolbar") || w.Find("id:viewport-y").Frame != viewport {
+		t.Fatal("the toolbar should disappear without resizing the canvas")
+	}
+	if nsgotest.Target() != "" {
+		return
+	}
+
+	w.HoverAt("id:canvas", top)
+	w.MouseDownAt("id:canvas", top, core.MouseButtonLeft)
+	a.Advance(time.Second)
+	if w.Exists("id:session-toolbar") {
+		t.Fatal("a remote mouse press should cancel the pending reveal")
+	}
+	w.HoverAt("id:canvas", core.Point{X: top.X + 5, Y: 5})
+	a.Advance(time.Second)
+	if w.Exists("id:session-toolbar") {
+		t.Fatal("the toolbar interrupted a remote drag")
+	}
+	w.MouseUpAt("id:canvas", top, core.MouseButtonLeft)
+	for _, mask := range []byte{1, 1, 0} {
+		if event := p.ReadN(6); event[0] != 5 || event[1] != mask {
+			t.Fatalf("remote drag mask %d: %x", mask, event)
+		}
+	}
+}
+
 func TestSessionWindows(t *testing.T) {
 	a, ln := windowTestCenter(t)
 	center := a.Surface("index:0")
@@ -56,9 +146,9 @@ func TestSessionWindows(t *testing.T) {
 		peer := testpeer.Accept(t, ln, 3)
 		peer.SetDeadline(time.Now().Add(30 * time.Second)) // Allow time for native menu and window transitions.
 		w := a.Surface("title:" + name)
-		w.WaitFor("id:more-menu", timeout)
-		if w.Find("id:session-name").Text != name || a.Exists("id:password") {
-			t.Fatal("session did not get its own title and window")
+		revealToolbar(a, w)
+		if w.Exists("id:session-name") || w.Exists("text:"+name) || !w.Exists("id:session-info") || a.Exists("id:password") {
+			t.Fatal("a separate session window should show the name only in its native title")
 		}
 		return w, peer
 	}
@@ -73,6 +163,7 @@ func TestSessionWindows(t *testing.T) {
 	}
 	refresh := func(w *nsgotest.Surface, peer testpeer.Peer) {
 		t.Helper()
+		revealToolbar(a, w)
 		w.Press("id:more-menu")
 		w.Press("id:refresh-screen")
 		peer.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
@@ -110,6 +201,7 @@ func TestSessionWindows(t *testing.T) {
 		t.Fatal("closing the center ended the app during a session")
 	}
 	windowAction(center, nsgotest.WindowHide)
+	revealToolbar(a, first)
 	first.Press("id:more-menu")
 	first.Press("id:show-center")
 	windowAction(center, nsgotest.WindowOrderFront)
@@ -125,6 +217,7 @@ func TestSessionWindows(t *testing.T) {
 	}
 	windowAction(center, nsgotest.WindowHide)
 	refresh(second, q)
+	revealToolbar(a, second)
 	second.Press("id:more-menu")
 	second.Press("id:disconnect")
 	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
@@ -215,7 +308,7 @@ func TestSessionWindowRememberedDevice(t *testing.T) {
 	closeSession := func(p testpeer.Peer) {
 		t.Helper()
 		w := a.Surface("title:工作室")
-		w.WaitFor("id:more-menu", timeout)
+		revealToolbar(a, w)
 		w.Press("id:more-menu")
 		w.Press("id:disconnect")
 		a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
