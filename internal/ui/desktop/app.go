@@ -66,6 +66,7 @@ type connectionDraft struct {
 	auth                                *core.Signal[rfb.AuthMode]
 	tls, files, viewOnly, autoReconnect *core.Signal[bool]
 	advanced, separateDownloads         *core.Signal[bool]
+	remember                            *core.Signal[bool]
 	editing                             *core.Signal[*app.Profile]
 }
 
@@ -77,7 +78,8 @@ func newDraft(cx *core.Scope) connectionDraft {
 		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
 		viewOnly: core.NewSignal(cx, false), autoReconnect: core.NewSignal(cx, false),
 		advanced: core.NewSignal(cx, false), separateDownloads: core.NewSignal(cx, false),
-		editing: core.NewSignal[*app.Profile](cx, nil),
+		remember: core.NewSignal(cx, false),
+		editing:  core.NewSignal[*app.Profile](cx, nil),
 	}
 	cx.Effect(func() {
 		if !d.files.Get() {
@@ -99,9 +101,15 @@ func (c *deviceCenter) profile() app.Profile {
 		Proxy:             c.proxy.config(),
 		SeparateDownloads: c.separateDownloads.Get(),
 	}.Normalized()
+	p.RememberPassword = c.remember.Get()
+	p.PasswordPending = p.RememberPassword
 	if saved := c.editing.Get(); saved != nil {
 		p.ID, p.Starred, p.LastConnected = saved.ID, saved.Starred, saved.LastConnected
-		p.RememberPassword = saved.RememberPassword && saved.SameLogin(p)
+		if !saved.SameLogin(p) {
+			p.RememberPassword, p.PasswordPending = false, false
+		} else if saved.RememberPassword && p.RememberPassword {
+			p.PasswordPending = saved.PasswordPending
+		}
 	}
 	return p
 }
@@ -127,6 +135,7 @@ func (c *deviceCenter) choose(p app.Profile, page connectionPage) {
 }
 
 func (c *deviceCenter) fill(p app.Profile) {
+	c.remember.Set(p.RememberPassword)
 	c.name.Set(p.Name)
 	c.host.Set(p.Host)
 	c.port.Set(p.Port)
@@ -144,20 +153,23 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.msg.Set("")
 }
 
-func (c *deviceCenter) saveDevice(previous, next *app.Profile) {
+func (c *deviceCenter) saveDevice(previous, next *app.Profile) bool {
 	list, err := app.ChangeFavorite(c.devices.Get(), previous, next)
 	if err == nil {
 		err = c.save(list)
 	}
 	if err != nil {
 		c.msg.Set(err.Error())
-		return
+		return false
 	}
 	c.devices.Set(list)
 	if next != nil && previous == nil {
 		next = &list[len(list)-1]
 	}
 	c.editing.Set(next)
+	if next != nil {
+		c.remember.Set(next.RememberPassword)
+	}
 	c.msg.Set("")
 	if previous != nil && previous.RememberPassword {
 		store := c.cx.Secrets()
@@ -174,6 +186,7 @@ func (c *deviceCenter) saveDevice(previous, next *app.Profile) {
 	if next == nil || c.editingSettings() {
 		c.closeDrawer()
 	}
+	return true
 }
 
 func (c *deviceCenter) submit() {
@@ -195,7 +208,15 @@ func (c *deviceCenter) submit() {
 		c.msg.Set(err.Error())
 		return
 	}
-	if p.RememberPassword && options.Password == "" {
+	// Quick connect only creates a device when explicitly requested. Give
+	// the session a stable ID before opening its window or saving a password.
+	if c.editing.Get() == nil && p.RememberPassword {
+		if !c.saveDevice(nil, &p) {
+			return
+		}
+		p = *c.editing.Get()
+	}
+	if p.CanUseSavedPassword() && options.Password == "" {
 		store := c.cx.Secrets()
 		options.SavedPassword = func(n rfb.Negotiation) (string, error) {
 			return p.LoadPassword(store, n)

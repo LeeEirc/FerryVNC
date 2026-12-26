@@ -117,7 +117,8 @@ func (c *deviceCenter) showDetails(p app.Profile) { c.choose(p, detailPage) }
 func (c *deviceCenter) editDevice(p app.Profile)  { c.choose(p, editPage) }
 func (c *deviceCenter) duplicateDevice(p app.Profile) {
 	p.Name = p.DisplayName() + " 副本"
-	p.ID, p.LastConnected, p.Starred, p.RememberPassword = "", 0, false, false
+	p.ID, p.LastConnected, p.Starred = "", 0, false
+	p.RememberPassword, p.PasswordPending = false, false
 	c.addDevice()
 	c.fill(p)
 }
@@ -130,7 +131,7 @@ func (c *deviceCenter) removeDevice(p app.Profile) {
 func (c *deviceCenter) deviceOpen(p app.Profile) bool { return c.windows.Get()[p.ID] != nil }
 
 func autoLogin(p app.Profile) bool {
-	return p.RememberPassword && p.LastConnected > 0 && p.Proxy.Kind == ""
+	return p.CanUseSavedPassword() && p.LastConnected > 0 && p.Proxy.Kind == ""
 }
 
 func (c *deviceCenter) connectDevice(p app.Profile) {
@@ -169,6 +170,15 @@ func (c *deviceCenter) connected(p app.Profile) {
 	c.updateDevice(p.ID, func(current *app.Profile) {
 		if current.SameLogin(p) {
 			current.LastConnected = time.Now().Unix()
+			if current.RememberPassword && p.RememberPassword {
+				current.PasswordPending = p.PasswordPending
+			}
 		}
 	})
+	// The single-surface viewer keeps its login form across disconnects.
+	if saved := c.editing.Get(); c.main == nil && saved != nil && saved.ID == p.ID && saved.SameLogin(p) {
+		next := *saved
+		next.PasswordPending = p.PasswordPending
+		c.editing.Set(&next)
+	}
 }

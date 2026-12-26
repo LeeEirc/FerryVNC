@@ -359,7 +359,7 @@ GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./internal/app ./internal/display
 以下测试使用本机模拟服务端和内存凭据库，检查旧收藏默认值、手动认证限制、Type 17 后的二次选择、TLS 子类型、RA2 登录类型与连接信息。另验证认证被拒时不保存密码、变更认证方式后不复用凭据，以及移除最后一个使用该密码的收藏后删除密码。
 
 ```sh
-go test -race -count=1 -run 'Test(ProfileAuthentication|AuthenticationPicker|Manual|Password|RememberedLogin|SessionInfo|SessionNegotiation|VeNCrypt|RA2)' ./internal/app ./internal/rfb ./internal/ui/desktop
+go test -race -count=1 -run 'Test(ProfileAuthentication|AuthenticationPicker|Manual|Password|RememberedLogin|DevicePasswordPreference|QuickConnectRememberPassword|SessionWindowRememberedDevice|SessionInfo|SessionNegotiation|VeNCrypt|RA2)' ./internal/app ./internal/rfb ./internal/ui/desktop
 ```
 
 ### TLS 自动协商

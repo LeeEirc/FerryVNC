@@ -143,9 +143,35 @@ func TestPasswordUnavailable(t *testing.T) {
 	p := Profile{Host: "desktop.example", Port: "5900", RememberPassword: true}
 	_, readErr := p.LoadPassword(store, rfb.Negotiation{SecurityType: 2})
 	writeErr := p.SavePassword(store, "secret", rfb.Negotiation{SecurityType: 2})
+	if p.CanUseSavedPassword() {
+		t.Fatal("a failed write should require manual login")
+	}
 	for _, err := range []error{readErr, writeErr, p.ForgetPassword(store, nil)} {
 		if err == nil || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), p.Host) {
 			t.Fatal("expected a private error for an unavailable system store")
 		}
+	}
+}
+
+func TestPasswordPending(t *testing.T) {
+	p := Profile{Host: "test.example", Port: "5900", RememberPassword: true, LastConnected: 100}
+	ready := p
+	p.PasswordPending = true
+	if p.ReviewKey() != ready.ReviewKey() || p.CanUseSavedPassword() || !ready.CanUseSavedPassword() {
+		t.Fatal("only a completed write should enable saved login, without changing the review key")
+	}
+	store := memoryPasswords{}
+	vnc := rfb.Negotiation{SecurityType: 2}
+	if err := ready.SavePassword(store, "shared", vnc); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.LoadPassword(store, vnc); err != nil || got != "" {
+		t.Fatal("a pending device reused another device's password")
+	}
+	if err := p.SavePassword(store, "unused", rfb.Negotiation{SecurityType: 1}); err != nil || p.CanUseSavedPassword() {
+		t.Fatal("a login without authentication should leave the request pending")
+	}
+	if err := p.SavePassword(store, "verified", vnc); err != nil || !p.CanUseSavedPassword() {
+		t.Fatal("a successful password login should complete the request")
 	}
 }
