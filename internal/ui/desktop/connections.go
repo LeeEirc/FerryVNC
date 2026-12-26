@@ -135,11 +135,11 @@ func (v *viewer) advancedOptions(*core.Scope) core.Node {
 				if v.viewOnly.Get() {
 					return toggle("enable-files", "只读查看已停用文件传输", core.NewSignal(cx, false), func() bool { return true })
 				}
-				return toggle("enable-files", "x11vnc 文件传输", v.files, v.busy.Get)
+				return toggle("enable-files", "UltraVNC 文件传输", v.files, v.busy.Get)
 			}),
 			core.Show{When: func() bool { return v.files.Get() && !v.viewOnly.Get() }, Then: func(*core.Scope) core.Node {
 				return core.View{Style: core.Style{Margin: core.Edges{Left: 22}, Gap: 4}, Children: []core.Node{
-					toggle("separate-downloads", "独立下载连接（需 x11vnc -shared）", v.separateDownloads, v.busy.Get),
+					toggle("separate-downloads", "独立下载连接（需允许多连接）", v.separateDownloads, v.busy.Get),
 					core.Show{When: v.separateDownloads.Get, Then: func(*core.Scope) core.Node {
 						return text("使用相同凭据再次连接，减少下载时的画面延迟。若服务器不允许共享，可能断开桌面连接。", 12, muted)
 					}},

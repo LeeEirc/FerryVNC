@@ -67,10 +67,10 @@ func openWire(t *testing.T, minor int, cfg *rfb.Config) (*rfb.Conn, testpeer.Pee
 		p.Want([]byte("RFB 003.003\n"))
 		p.Send([]byte{0, 0, 0, 1})
 	} else {
-		p.Want(fmt.Appendf(nil, "RFB 003.%03d\n", minor))
+		p.Want(fmt.Appendf(nil, "RFB 003.%03d\n", min(minor, 8)))
 		p.Send([]byte{1, 1})
 		p.Want([]byte{1})
-		if minor == 8 {
+		if minor >= 8 {
 			p.Send([]byte{0, 0, 0, 0})
 		}
 	}
@@ -100,9 +100,16 @@ func openWire(t *testing.T, minor int, cfg *rfb.Config) (*rfb.Conn, testpeer.Pee
 }
 
 func TestProtocolVersions(t *testing.T) {
-	for _, minor := range []int{3, 6, 7, 8} {
+	for _, minor := range []int{3, 6, 7, 8, 889} {
 		t.Run(fmt.Sprint(minor), func(t *testing.T) {
 			c, _ := openWire(t, minor, &rfb.Config{Exclusive: minor == 7})
+			version := min(8, minor)
+			if version < 7 {
+				version = 3
+			}
+			if got := c.Negotiated(); got.Minor != version || got.SecurityType != 1 || got.UltraVNC != (minor == 6) {
+				t.Fatalf("unexpected negotiation for banner 3.%d: %+v", minor, got)
+			}
 			if w, h := c.Size(); w != 3 || h != 3 || c.Name() != "VM" || c.AdvertisedMinor() != minor {
 				t.Fatalf("desktop %q %dx%d, advertised 3.%d", c.Name(), w, h, c.AdvertisedMinor())
 			}

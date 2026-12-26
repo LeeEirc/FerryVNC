@@ -25,7 +25,7 @@ func (c *Client) Mkdir(ctx context.Context, dir, child string) error {
 	if _, err := wirePath(dir); err != nil {
 		return err
 	}
-	name, err := wirePath(path.Join(dir, child))
+	name, err := c.wirePath(path.Join(dir, child))
 	if err != nil {
 		return err
 	}
@@ -52,9 +52,9 @@ func (c *Client) command(ctx context.Context, action, reply byte, payload string
 	return nil
 }
 
-func lookup(entries []Entry, name string) *Entry {
+func (c *Client) lookup(entries []Entry, name string) *Entry {
 	for i := range entries {
-		if entries[i].Name == name {
+		if entries[i].Name == name || c.ultra && strings.EqualFold(entries[i].Name, name) {
 			return &entries[i]
 		}
 	}
@@ -123,21 +123,37 @@ func (c *Client) UploadBatch(ctx context.Context, files []UploadFile, h UploadHo
 		return nil
 	}
 	dir := path.Dir(files[0].pending.Remote)
+	// WinVNC strips the first instance of its temporary prefix from the
+	// entire path on completion. Reject ambiguous parent directories.
+	const partialPrefix = "!UVNCPFT-"
+	if c.ultra && strings.Contains(dir, partialPrefix) {
+		return errors.New("UltraVNC 无法安全上传到包含 !UVNCPFT- 的目录")
+	}
 	entries, err := c.List(ctx, dir)
 	if err != nil {
 		return err
 	}
-	index := uploadIndex(entries)
+	index := c.uploadIndex(entries)
 	var done, total int64
 	for _, file := range files {
 		if path.Dir(file.pending.Remote) != dir {
 			return errors.New("同批上传须在同一目录")
 		}
-		for _, name := range []string{path.Base(file.pending.Remote), path.Base(file.pending.Temporary)} {
-			if _, exists := index[name]; exists {
+		names := []string{path.Base(file.pending.Remote), path.Base(file.pending.Temporary)}
+		if c.ultra {
+			if err := c.checkUltraPath(file.pending.Remote); err != nil {
+				return err
+			}
+			// WinVNC adds a second temporary prefix before receiving data.
+			// Never start a delta transfer against an existing partial file.
+			names = append(names, partialPrefix+names[1])
+		}
+		for _, name := range names {
+			key := c.uploadKey(name)
+			if _, exists := index[key]; exists {
 				return fmt.Errorf("%s：%w", file.pending.Remote, ErrExists)
 			}
-			index[name] = Entry{} // reserve against collisions within this batch
+			index[key] = Entry{} // reserve against collisions within this batch
 		}
 		total += file.size
 	}
@@ -168,10 +184,17 @@ func (c *Client) UploadBatch(ctx context.Context, files []UploadFile, h UploadHo
 	return nil
 }
 
-func uploadIndex(entries []Entry) map[string]Entry {
+func (c *Client) uploadKey(name string) string {
+	if c.ultra {
+		return strings.ToUpper(name)
+	}
+	return name
+}
+
+func (c *Client) uploadIndex(entries []Entry) map[string]Entry {
 	index := make(map[string]Entry, len(entries))
 	for _, e := range entries {
-		index[e.Name] = e
+		index[c.uploadKey(e.Name)] = e
 	}
 	return index
 }
@@ -188,13 +211,14 @@ func (c *Client) confirmUploads(ctx context.Context, dir string, files []UploadF
 	if err != nil {
 		return files[0].failed(err)
 	}
-	index := uploadIndex(entries)
+	index := c.uploadIndex(entries)
 	for _, file := range files {
-		part, exists := index[path.Base(file.pending.Temporary)]
-		if !exists || part.Dir || part.Size != file.size {
+		tmp := path.Base(file.pending.Temporary)
+		part, exists := index[c.uploadKey(tmp)]
+		if !exists || part.Name != tmp || part.Dir || part.Size != file.size {
 			return file.failed(errors.New("远端临时文件不存在或长度不符"))
 		}
-		if _, exists := index[path.Base(file.pending.Remote)]; exists {
+		if _, exists := index[c.uploadKey(path.Base(file.pending.Remote))]; exists {
 			return file.failed(ErrExists)
 		}
 	}

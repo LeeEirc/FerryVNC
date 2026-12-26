@@ -168,7 +168,7 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 		extended := hasText && flags&clipNotify != 0 && flags&clipProvide != 0
 		// LibVNCServer's 3.6 file-transfer mode can accept UTF-8 CutText
 		// even though its capability set omits Notify.
-		legacyUTF8 := c.minor == 6 && flags == 0x17000001
+		legacyUTF8 := c.AdvertisedMinor() == 6 && flags == 0x17000001
 		c.clip.Lock()
 		c.clip.extended, c.clip.utf8 = extended, extended || legacyUTF8
 		c.clip.Unlock()

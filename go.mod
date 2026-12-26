@@ -3,6 +3,7 @@ module github.com/LeeEirc/FerryVNC
 go 1.27.5
 
 require (
+	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/nsgo-dev/nsgo v0.7.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.64.0

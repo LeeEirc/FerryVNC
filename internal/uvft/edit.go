@@ -22,7 +22,7 @@ func (c *Client) editTarget(ctx context.Context, dir string, selected Entry) (st
 	if strings.HasPrefix(selected.Name, ".") {
 		return "", nil, errors.New("不能修改根目录或隐藏项")
 	}
-	name, err := wirePath(path.Join(dir, selected.Name))
+	name, err := c.wirePath(path.Join(dir, selected.Name))
 	if err != nil {
 		return "", nil, err
 	}
@@ -30,7 +30,7 @@ func (c *Client) editTarget(ctx context.Context, dir string, selected Entry) (st
 	if err != nil {
 		return "", nil, err
 	}
-	if current := lookup(entries, selected.Name); current == nil || *current != selected {
+	if current := c.lookup(entries, selected.Name); current == nil || *current != selected {
 		return "", nil, ErrEntryChanged
 	}
 	return name, entries, nil
@@ -40,7 +40,7 @@ func (c *Client) Rename(ctx context.Context, dir string, selected Entry, newName
 	if err := CheckNewName(newName); err != nil {
 		return err
 	}
-	dst, err := wirePath(path.Join(dir, newName))
+	dst, err := c.wirePath(path.Join(dir, newName))
 	if err != nil {
 		return err
 	}
@@ -48,15 +48,23 @@ func (c *Client) Rename(ctx context.Context, dir string, selected Entry, newName
 	if err != nil {
 		return err
 	}
-	if lookup(entries, newName) != nil {
+	if c.lookup(entries, newName) != nil {
 		return ErrExists
 	}
 	return c.edit(ctx, 5, 8, src+"*"+dst)
 }
 
+// WinVNC deletes recursively, even if the directory changed after List.
+func (c *Client) CanDelete(selected Entry) bool {
+	return !(c.ultra && selected.Dir) && !strings.HasPrefix(selected.Name, ".")
+}
+
 // LibVNCServer uses the same command for unlink and rmdir. Check for
 // visible children first. The server also rejects nonempty directories.
 func (c *Client) Delete(ctx context.Context, dir string, selected Entry) error {
+	if c.ultra && selected.Dir {
+		return errors.New("UltraVNC 会递归删除目录，已停用此操作")
+	}
 	src, _, err := c.editTarget(ctx, dir, selected)
 	if err != nil {
 		return err
