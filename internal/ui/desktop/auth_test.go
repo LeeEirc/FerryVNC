@@ -3,11 +3,13 @@ package desktop
 import (
 	"bytes"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/config"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -112,7 +114,7 @@ func TestManualAuthenticationFailure(t *testing.T) {
 }
 
 // Complete RFB 3.8 VNC authentication against a loopback test server.
-func passwordLogin(t *testing.T, ln net.Listener, accept bool) (testpeer.Peer, []byte) {
+func passwordLogin(t *testing.T, ln net.Listener, accept bool, methods ...byte) (testpeer.Peer, []byte) {
 	t.Helper()
 	nc, err := ln.Accept()
 	if err != nil {
@@ -123,7 +125,10 @@ func passwordLogin(t *testing.T, ln net.Listener, accept bool) (testpeer.Peer, [
 	p := testpeer.New(t, nc)
 	p.Send([]byte("RFB 003.008\n"))
 	p.Want([]byte("RFB 003.008\n"))
-	p.Send([]byte{3, 1, 2, 130})
+	if len(methods) == 0 {
+		methods = []byte{1, 2, 130}
+	}
+	p.Send(append([]byte{byte(len(methods))}, methods...))
 	p.Want([]byte{2})
 	p.Send([]byte("test challenge 1"))
 	response := p.ReadN(16)
@@ -135,6 +140,50 @@ func passwordLogin(t *testing.T, ln net.Listener, accept bool) (testpeer.Peer, [
 	p.Want([]byte{1})
 	p.Send(append([]byte{0, 2, 0, 2}, make([]byte, 20)...))
 	return p, response
+}
+
+func TestQuickConnectRememberPassword(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("temporary device configuration and in-memory credentials")
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(key, dir)
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	if a.Find("id:remember-password").Props.Checked || a.Exists("id:auth-mode") {
+		t.Fatal("remembering a password should be optional and visible without advanced settings")
+	}
+	a.Type("id:password", "verified")
+	a.Press("id:remember-password")
+	a.Press("id:connect")
+	if len(a.Secrets.Items()) != 0 {
+		t.Fatal("saved a password before authentication")
+	}
+	first, initial := passwordLogin(t, ln, true, 2)
+	a.WaitFor("id:session-info", 3*time.Second)
+	devices, err := app.LoadProfiles()
+	if err != nil || len(devices) != 1 || !autoLogin(devices[0]) || len(a.Secrets.Items()) != 1 {
+		t.Fatal("quick connect did not create a device with a remembered login", err)
+	}
+	path, err := config.Path(app.FavoritesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || bytes.Contains(data, []byte("verified")) {
+		t.Fatal("device settings should never contain a password", err)
+	}
+	first.Close()
+	a.WaitFor("id:connect", 3*time.Second)
+	a.Press("id:show-favorites")
+	a.Press("id:device-connect-" + devices[0].ID)
+	second, again := passwordLogin(t, ln, true, 2)
+	defer second.Close()
+	a.WaitFor("id:session-info", 3*time.Second)
+	if !bytes.Equal(initial, again) {
+		t.Fatal("the quick connection did not reuse its verified password")
+	}
 }
 
 func TestRememberedLogin(t *testing.T) {

@@ -18,6 +18,7 @@ type Profile struct {
 	Host, Port, User  string
 	Auth              rfb.AuthMode `json:",omitempty"`
 	RememberPassword  bool         `json:",omitempty"`
+	PasswordPending   bool         `json:",omitempty"` // Opted in, awaiting a successful credential write.
 	TLS, Files        bool
 	ViewOnly          bool         `json:",omitempty"`
 	AutoReconnect     bool         `json:",omitempty"`
@@ -70,7 +71,7 @@ func (p Profile) Normalized() Profile {
 // otherwise identical saved connections.
 func (p Profile) favoriteKey() Profile {
 	p.ID, p.Starred, p.LastConnected = "", false, 0
-	p.RememberPassword = false
+	p.RememberPassword, p.PasswordPending = false, false
 	return p.Normalized()
 }
 

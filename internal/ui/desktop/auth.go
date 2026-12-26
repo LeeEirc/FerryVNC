@@ -67,26 +67,31 @@ func (c *deviceCenter) authOptions(cx *core.Scope) core.Node {
 	})
 	return core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
 		row(8, text("认证方式", 13, muted), core.View{Style: grow}, picker),
-		tls, c.authHintText(cx), c.rememberOption(),
+		tls, c.authHintText(cx),
 	}}
 }
 
-// Only a saved favorite can own a password. Changing the destination, route,
-// user or authentication settings requires updating the favorite first.
-func (c *deviceCenter) rememberOption() core.Node {
-	return core.Show{When: func() bool {
-		p := c.editing.Get()
-		return c.page.Get() == loginPage && p != nil && p.SameLogin(c.profile())
-	}, Then: func(*core.Scope) core.Node {
-		return checkbox("remember-password", "登录成功后将密码存入系统凭据库", func() bool {
-			return c.profile().RememberPassword
-		}, func(on bool) {
-			saved := c.editing.Get()
+func (c *deviceCenter) rememberOption(*core.Scope) core.Node {
+	saved := c.editing.Get()
+	if saved != nil && !saved.SameLogin(c.profile()) {
+		return text("登录信息已更改，保存设备后可重新选择记住密码。", 12, muted)
+	}
+	label := "记住密码"
+	if c.editingSettings() {
+		if saved == nil || !saved.RememberPassword || saved.PasswordPending {
+			label = "下次登录成功后记住密码"
+		}
+	} else if saved == nil {
+		label = "保存设备并记住密码"
+	} else {
+		// Saved devices can also forget a password without starting a session.
+		return checkbox("remember-password", label, c.remember.Get, func(on bool) {
 			next := *saved
-			next.RememberPassword = on
+			next.RememberPassword, next.PasswordPending = on, on
 			c.saveDevice(saved, &next)
 		}, c.busy.Get)
-	}}
+	}
+	return toggle("remember-password", label, c.remember, c.busy.Get)
 }
 
 func (c *deviceCenter) authHintText(*core.Scope) core.Node {

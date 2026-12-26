@@ -89,6 +89,48 @@ func TestDeviceCenterViews(t *testing.T) {
 	}
 }
 
+func TestDevicePasswordPreference(t *testing.T) {
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		c := newDeviceCenter(cx, []app.Profile{{
+			ID: "a", Host: "studio.local", Port: "5900", Name: "工作室", LastConnected: 100,
+		}}, nil)
+		c.save = func([]app.Profile) error { return nil }
+		return c.view()
+	})
+	a.Press("id:device-connect-a")
+	if a.Exists("id:auth-mode") || a.Find("id:remember-password").Props.Checked {
+		t.Fatal("an existing device must offer opt-in without expanding advanced settings")
+	}
+	a.Press("id:remember-password")
+	a.Press("id:show-favorites")
+	a.Press("id:device-connect-a")
+	if !a.Exists("id:password") || !a.Find("id:remember-password").Props.Checked {
+		t.Fatal("a previous connection is not proof that a password was saved")
+	}
+	if nsgotest.Target() != "" {
+		a.Screenshot("password-device")
+	}
+	a.Press("id:show-favorites")
+	a.Press("id:device-more-a")
+	a.Press("id:device-edit-a")
+	a.Press("id:remember-password")
+	a.Press("id:cancel-edit")
+	a.Press("id:device-connect-a")
+	if !a.Find("id:remember-password").Props.Checked {
+		t.Fatal("cancelling an edit changed the password preference")
+	}
+	a.Press("id:show-favorites")
+	a.Press("id:add-device")
+	a.Type("id:host", "example.test")
+	a.Press("id:remember-password")
+	a.Press("id:update-favorite")
+	a.Press("role:button example.test:5900")
+	a.Press("id:detail-connect")
+	if !a.Find("id:remember-password").Props.Checked || a.Find("id:password").Text != "" {
+		t.Fatal("new device should prompt for a password and remember it after login")
+	}
+}
+
 func TestDeviceCenterLoadFailure(t *testing.T) {
 	a := startUI(t, func(cx *core.Scope) core.Node {
 		return newDeviceCenter(cx, nil, errors.New("unreadable")).view()

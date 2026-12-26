@@ -56,9 +56,15 @@ type savedPassword struct {
 	Password     string
 }
 
+// A device can opt in before its first password login. Existing devices
+// written before PasswordPending was added retain their saved credentials.
+func (p Profile) CanUseSavedPassword() bool {
+	return p.RememberPassword && !p.PasswordPending
+}
+
 // LoadPassword is called only after the server has selected a login method.
 func (p Profile) LoadPassword(store PasswordStore, n rfb.Negotiation) (string, error) {
-	if !p.RememberPassword || !n.UsesPassword() {
+	if !p.CanUseSavedPassword() || !n.UsesPassword() {
 		return "", nil
 	}
 	account := passwordAccount(p)
@@ -81,17 +87,19 @@ func (p Profile) LoadPassword(store PasswordStore, n rfb.Negotiation) (string, e
 
 // Call only after login succeeds. A server accepting unauthenticated access
 // has not verified the password entered in the form.
-func (p Profile) SavePassword(store PasswordStore, password string, n rfb.Negotiation) error {
+func (p *Profile) SavePassword(store PasswordStore, password string, n rfb.Negotiation) error {
 	if !p.RememberPassword || password == "" || !n.UsesPassword() {
 		return nil
 	}
 	value, err := json.Marshal(savedPassword{
 		SecurityType: n.SecurityType, RA2Subtype: n.RA2Subtype, VeNCrypt: n.VeNCrypt, Password: password,
 	})
-	account := passwordAccount(p)
+	account := passwordAccount(*p)
 	if err != nil || account == "" || store.Set(account, string(value)) != nil {
+		p.PasswordPending = true
 		return errors.New("系统未能保存 VNC 密码，下次连接请手动输入")
 	}
+	p.PasswordPending = false
 	return nil
 }
 

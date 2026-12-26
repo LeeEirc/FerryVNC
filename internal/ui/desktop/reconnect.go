@@ -32,8 +32,10 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		var auto bool
 		var notice string
 		if err == nil {
-			if retry == 0 && ctx.Err() == nil {
-				if e := p.SavePassword(store, opt.Password, s.Negotiated()); e != nil {
+			if retry == 0 && ctx.Err() == nil && p.RememberPassword && opt.Password != "" {
+				if !s.Negotiated().UsesPassword() {
+					notice = "本次连接未使用密码，未保存输入的密码"
+				} else if e := p.SavePassword(store, opt.Password, s.Negotiated()); e != nil {
 					notice = e.Error()
 				}
 			}

@@ -17,8 +17,11 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 		return "可选"
 	}
 	pass.PlaceholderFunc = func() string {
-		if c.profile().RememberPassword {
-			return "已保存密码时可留空"
+		if p := c.profile(); p.RememberPassword {
+			if p.PasswordPending {
+				return "登录成功后保存"
+			}
+			return "留空使用已保存密码"
 		}
 		return "仅用于本次连接"
 	}
@@ -77,6 +80,7 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	}, Children: []core.Node{
 		title, row(0, labeled("名称", name)), row(12, labeled("主机", host), portField),
 		c.credentialFields(cx, labeled("用户名", user), labeled("密码", pass)),
+		core.Dynamic(c.rememberOption),
 		core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 			core.Dynamic(c.advancedButton),
 			core.Show{When: c.advanced.Get, Then: c.advancedOptions, Else: c.authHintText},
