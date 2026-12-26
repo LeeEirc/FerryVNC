@@ -85,6 +85,9 @@ func Dial(ctx context.Context, address string, opt session.Options, confirm Conf
 	}
 	s, err := dialWithSSH(ctx, address, opt, confirm)
 	if opt.RequireTLS && errors.Is(err, rfb.ErrSecurity) {
+		if opt.Auth == rfb.AuthVNC {
+			return nil, errors.New("无法协商 X509VNC。严格 TLS 下的 VNC 密码认证需要服务器支持 X509VNC。")
+		}
 		return nil, errors.New("服务器无法协商受支持的 TLS 连接。请检查服务器配置和高级选项。")
 	}
 	var failure *tls.CertificateVerificationError

@@ -179,16 +179,22 @@ func readRA2Proof(r io.Reader, aead cipher.AEAD, expected []byte) (byte, error) 
 }
 
 func (h *handshake) sendRA2Login(out cipher.AEAD, subtype byte) error {
+	if subtype != 1 && subtype != 2 {
+		return invalid("RA2 login subtype %d", subtype)
+	}
+	h.negotiated.RA2Subtype = subtype
+	if expected := h.cfg.Match; expected != nil && *expected != h.negotiated {
+		return fmt.Errorf("%w: auxiliary connection negotiated a different RA2 login subtype", ErrSecurity)
+	}
 	var user string
-	switch subtype {
-	case 1:
+	if subtype == 1 {
 		user = h.cfg.User
-		if user == "" || len(user) > 255 || !utf8.ValidString(user) {
+		if user == "" {
+			return fmt.Errorf("%w for RA2", ErrUsernameRequired)
+		}
+		if len(user) > 255 || !utf8.ValidString(user) {
 			return fmt.Errorf("%w: RA2 requires a UTF-8 username of 1–255 bytes", ErrAuth)
 		}
-	case 2: // Password only, even if the profile has a username.
-	default:
-		return invalid("RA2 login subtype %d", subtype)
 	}
 	password, err := h.password()
 	if err != nil {

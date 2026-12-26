@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/config"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 )
 
@@ -15,6 +16,8 @@ const FavoritesFile = "favorites.json"
 type Profile struct {
 	Name              string `json:",omitempty"`
 	Host, Port, User  string
+	Auth              rfb.AuthMode `json:",omitempty"`
+	RememberPassword  bool         `json:",omitempty"`
 	TLS, Files        bool
 	ViewOnly          bool         `json:",omitempty"`
 	AutoReconnect     bool         `json:",omitempty"`
@@ -48,6 +51,9 @@ func (p Profile) Validate() error {
 	if _, err := p.Address(); err != nil {
 		return err
 	}
+	if err := p.Auth.Validate(p.TLS, p.User); err != nil {
+		return err
+	}
 	_, err := p.Proxy.Gateway()
 	return err
 }
@@ -60,11 +66,18 @@ func (p Profile) Normalized() Profile {
 	return p
 }
 
+// Password storage preferences do not distinguish two
+// otherwise identical saved connections.
+func (p Profile) favoriteKey() Profile {
+	p.RememberPassword = false
+	return p.Normalized()
+}
+
 // ReviewKey matches pending file operations across manual and automatic retries.
 func (p Profile) ReviewKey() Profile {
 	p.Name = ""
 	p.AutoReconnect = false
-	return p.Normalized()
+	return p.favoriteKey()
 }
 
 // Connection validates the settings and builds session-only options.
@@ -73,13 +86,16 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 	if err != nil {
 		return "", session.Options{}, err
 	}
+	if err := p.Auth.Validate(p.TLS, p.User); err != nil {
+		return "", session.Options{}, err
+	}
 	dial, err := p.Proxy.Dialer(proxyPassword)
 	if err != nil {
 		return "", session.Options{}, err
 	}
 	p = p.Normalized()
 	return address, session.Options{
-		Dial: dial, User: p.User, Password: password, RequireTLS: p.TLS,
+		Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS,
 		ViewOnly: p.ViewOnly, Files: p.Files, SeparateDownloads: p.SeparateDownloads,
 	}, nil
 }

@@ -188,6 +188,9 @@ func testCertificateConfirmation(t *testing.T, viaProxy bool) {
 	a.WaitFor("id:more-menu", timeout)
 	withSessionInfo(a, func() {
 		a.WaitFor("text:TLS（仅本次信任）", timeout)
+		if a.Find("id:authentication").Text != "VeNCrypt · X509None（免登录）" || a.Exists("id:server-extension") {
+			t.Fatal("automatic negotiation must report the actual VeNCrypt subtype")
+		}
 	})
 	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", timeout)

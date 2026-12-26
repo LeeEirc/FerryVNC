@@ -373,10 +373,13 @@ func TestCancelDuringGreeting(t *testing.T) {
 // A negotiated subtype with no supported transport may require reconnecting.
 // A pinned or strict connection must never take that plaintext path.
 func TestDialFallback(t *testing.T) {
-	for _, mode := range []string{"auto", "strict", "pinned"} {
+	for _, mode := range []string{"auto", "strict", "pinned", "vencrypt"} {
 		t.Run(mode, func(t *testing.T) {
 			const target = "desktop.invalid:5900"
 			cfg := &rfb.Config{RequireTLS: mode == "strict", NoFramebuffer: true}
+			if mode == "vencrypt" {
+				cfg.Auth = rfb.AuthVeNCrypt
+			}
 			if mode == "pinned" {
 				cfg.CertificatePin = new([32]byte)
 			}

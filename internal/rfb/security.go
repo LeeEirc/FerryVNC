@@ -65,6 +65,7 @@ func (h *handshake) verifyRA2(method uint32, serverKeyWire []byte) error {
 // RFC 6143 §§7.1–7.2. Only the original None handshake skips
 // SecurityResult in RFB 3.3 and 3.7.
 func (h *handshake) authenticate() error {
+	h.negotiated = Negotiation{AdvertisedMinor: h.minor, Minor: h.version, UltraVNC: h.minor == 6}
 	method, err := h.securityType()
 	if err != nil {
 		return err
@@ -75,18 +76,22 @@ func (h *handshake) authenticate() error {
 		if err := h.securityResult(authContinue); err != nil {
 			return err
 		}
-		h.ultra = true
+		h.negotiated.UltraVNC = true
 		method, err = h.securityType()
 		if err != nil {
 			return err
 		}
 	}
-	h.negotiated = Negotiation{
-		AdvertisedMinor: h.minor, Minor: h.version,
-		SecurityType: method, UltraVNC: h.ultra || h.minor == 6,
-	}
-	if expected := h.cfg.Match; expected != nil && *expected != h.negotiated {
-		return fmt.Errorf("%w: auxiliary connection negotiated different security or protocol", ErrSecurity)
+	h.negotiated.SecurityType = method
+	if h.cfg.Match != nil {
+		expected := *h.cfg.Match
+		if method == secRA2ne || method == secRA2ne256 {
+			// The server sends its login subtype after the key exchange.
+			expected.RA2Subtype = 0
+		}
+		if expected != h.negotiated {
+			return fmt.Errorf("%w: auxiliary connection negotiated different security or protocol", ErrSecurity)
+		}
 	}
 	switch method {
 	case secNone:
@@ -139,7 +144,7 @@ func (h *handshake) securityType() (uint32, error) {
 		if method == 0 {
 			return 0, fmt.Errorf("%w: %s", ErrSecurity, h.reason())
 		}
-		if h.cfg.tlsOnly() || (method != secNone && method != secVNC) {
+		if h.cfg.tlsOnly() || !h.cfg.Auth.allows(method) || (method != secNone && method != secVNC) {
 			return 0, fmt.Errorf("%w: server requires security type %d", ErrSecurity, method)
 		}
 		return method, nil
@@ -157,38 +162,42 @@ func (h *handshake) securityType() (uint32, error) {
 		return 0, err
 	}
 
+	has := func(method byte) bool {
+		return h.cfg.Auth.allows(uint32(method)) && slices.Contains(offered, method)
+	}
 	var method byte
 	// The marker may precede VeNCrypt. Enforce the TLS policy again
 	// against the actual authentication list after AuthContinue.
-	if h.version == 8 && h.minor != 889 && !h.ultra && slices.Contains(offered, secUltra) {
+	if h.version == 8 && h.minor != 889 && !h.negotiated.UltraVNC && slices.Contains(offered, secUltra) {
 		method = secUltra
 	} else if !h.cfg.tlsOnly() {
 		switch {
-		case h.minor == 889 && h.cfg.User != "" && slices.Contains(offered, secApple):
+		case h.minor == 889 && h.cfg.User != "" && has(secApple):
 			method = secApple
-		case slices.Contains(offered, secRA2ne256):
+		case has(secRA2ne256):
 			method = secRA2ne256
-		case slices.Contains(offered, secRA2ne):
+		case has(secRA2ne):
 			method = secRA2ne
-		case h.cfg.User != "" && slices.Contains(offered, secApple):
+		case h.cfg.User != "" && has(secApple):
 			method = secApple
-		case h.cfg.Password != nil && slices.Contains(offered, secVNC):
+		case h.cfg.Password != nil && has(secVNC):
 			method = secVNC
-		case slices.Contains(offered, secNone):
+		case has(secNone):
 			method = secNone
-		case slices.Contains(offered, secVNC):
+		case has(secVNC):
 			method = secVNC
 		}
 	}
-	if !h.retry && slices.Contains(offered, secVeNCrypt) {
+	if !h.retry && has(secVeNCrypt) {
 		if _, err := h.conn.Write([]byte{secVeNCrypt}); err != nil {
 			return 0, err
 		}
+		h.negotiated.VeNCrypt = true
 		return h.veNCrypt(method != 0 && !h.cfg.tlsOnly())
 	}
 	if method == 0 {
-		if !h.cfg.tlsOnly() && slices.Contains(offered, secApple) {
-			return 0, fmt.Errorf("%w: Apple screen sharing requires a username", ErrAuth)
+		if !h.cfg.tlsOnly() && has(secApple) {
+			return 0, fmt.Errorf("%w for Apple screen sharing", ErrUsernameRequired)
 		}
 		return 0, fmt.Errorf("%w: available security types %v", ErrSecurity, offered)
 	}
@@ -232,7 +241,7 @@ func (h *handshake) veNCrypt(canRetry bool) (uint32, error) {
 		if h.cfg.tlsOnly() && (candidate == secVNC || candidate == secNone) {
 			continue
 		}
-		if slices.Contains(offered, candidate) {
+		if h.cfg.Auth.allows(candidate) && slices.Contains(offered, candidate) {
 			method = candidate
 			break
 		}
@@ -241,8 +250,8 @@ func (h *handshake) veNCrypt(canRetry bool) (uint32, error) {
 		if canRetry {
 			return 0, errRetryPlain
 		}
-		if slices.Contains(offered, subX509Plain) {
-			return 0, fmt.Errorf("%w: X509Plain requires a username", ErrAuth)
+		if h.cfg.Auth.allows(subX509Plain) && slices.Contains(offered, subX509Plain) {
+			return 0, fmt.Errorf("%w for X509Plain", ErrUsernameRequired)
 		}
 		return 0, fmt.Errorf("%w: available VeNCrypt subtypes %v", ErrSecurity, offered)
 	}
