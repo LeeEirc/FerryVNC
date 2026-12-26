@@ -23,10 +23,11 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 		a.Press("id:connect")
 		p := testpeer.Accept(t, ln, 6)
 		w := a.Surface("title:" + name)
-		w.WaitFor("id:more-menu", time.Second)
+		w.WaitFor("id:session-desktop", time.Second)
 		return w, p
 	}
 	press := func(w *nsgotest.Surface, action string) {
+		revealToolbar(a, w)
 		w.Press("id:more-menu")
 		w.Press("id:" + action)
 	}

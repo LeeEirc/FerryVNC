@@ -8,6 +8,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -156,14 +157,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	})
 	more := moreMenu(input.blur, func() { v.disconnect(s) },
 		displayActions(cx, s, original, feedback, mode), inputActions(input, clip, key.ViewOnly))
-	if v.window != nil {
-		more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
-	}
 	identity := sessionInfo{profile: profile, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented}
-	toolbar := row(4, identity.title(infoOpen),
-		filesButton(p, key.ViewOnly), full, more)
-	toolbar.Class = "bg-surface/40 contrast-more:bg-surface"
-	toolbar.Style.Padding = core.Symmetric(5, 12)
 
 	// Keep both the canvas and the file list mounted across width changes.
 	backdrop := core.Show{When: covered, Then: func(*core.Scope) core.Node {
@@ -189,6 +183,25 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Style:    core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0)},
 		Children: []core.Node{viewport, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
-	return core.View{Class: "text-text", Style: core.Style{FlexGrow: 1},
-		Children: []core.Node{toolbar, fileReminder(cx, reminder, input.blur), content}}
+	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
+		Children: []core.Node{fileReminder(cx, reminder, input.blur), content}}
+	info := identity.control(infoOpen, v.window == nil)
+	files := filesButton(p, key.ViewOnly)
+	if v.window == nil {
+		// Single-surface devices may have neither a title bar nor a mouse.
+		bar := row(4, info, files, full, more)
+		bar.Class = "bg-surface/40 contrast-more:bg-surface"
+		bar.Style.Padding = core.Symmetric(5, 12)
+		surface.Children = append([]core.Node{bar}, surface.Children...)
+		return surface
+	}
+	menuOpen := core.NewSignal(cx, false)
+	more.OnOpenChange = func(open bool, _ base.Reason) { menuOpen.Set(open) }
+	more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
+	divider := core.View{Class: "bg-text/15", Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Margin: core.Symmetric(0, 2)}}
+	bar := row(3, info, divider, files, full, more)
+	// The gaps between buttons belong to the toolbar, too.
+	bar.OnMouseDown = func(core.MouseButtonEvent) { input.blur() }
+	bar.OnWheel = func(core.WheelEvent) {}
+	return withFloatingToolbar(cx, surface, bar, func() bool { return infoOpen.Get() || menuOpen.Get() })
 }

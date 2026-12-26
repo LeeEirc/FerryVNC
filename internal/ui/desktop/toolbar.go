@@ -11,6 +11,75 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
+const (
+	toolbarRevealDelay = 160 * time.Millisecond
+	toolbarHideDelay   = 380 * time.Millisecond
+)
+
+func withFloatingToolbar(cx *core.Scope, surface, bar core.View, popupOpen func() bool) core.View {
+	near := core.NewSignal(cx, false)
+	visible := core.NewSignal(cx, false)
+
+	// Observe the surface instead of covering the remote desktop with an
+	// invisible hit target. The top edge remains usable for clicks and drags.
+	var edge core.Bounds
+	var barRef core.Ref
+	surface.OnLayout = func(b core.Bounds) {
+		edge = core.Bounds{Origin: core.Point{X: b.Size.Width/2 - 96}, Size: core.Size{Width: 192, Height: 14}}
+	}
+	surface.OnMouseMove = func(e core.MouseEvent) {
+		bounds, mounted := barRef.Bounds()
+		overBar := mounted && bounds.Contains(e.PagePosition)
+		near.Set(overBar || e.PressedButton == core.MouseButtonNone && edge.Contains(e.Position))
+	}
+	surface.OnMouseLeave = func(core.MouseEvent) { near.Set(false) }
+	cx.Effect(func() {
+		if cx.Env().Lifecycle() != core.LifecycleActive {
+			near.Set(false)
+		}
+	})
+	// Each change cancels the previous timer. Keep the anchor mounted while
+	// the pointer is in an overlay or a native menu in another window.
+	cx.Effect(func() {
+		if popupOpen() {
+			return
+		}
+		show := near.Get()
+		if show == visible.Get() {
+			return
+		}
+		delay := toolbarHideDelay
+		if show {
+			if len(core.MouseButtonsDown(cx)) != 0 {
+				near.Set(false)
+				return
+			}
+			delay = toolbarRevealDelay
+		}
+		cx.AfterFunc(delay, func() { visible.Set(show) })
+	})
+
+	bar.TestID, bar.Ref, bar.Class = "session-toolbar", &barRef, glassSurface
+	bar.Style = bar.Style.Merge(glassPopup(4, 15))
+	bar.Style.Position, bar.Style.Top, bar.Style.AlignSelf = core.Absolute, core.Pt(8), core.AlignCenter
+	bar.Style.BorderCurve = core.BorderCurveContinuous
+	surface.Children = append(surface.Children, core.Presence{When: visible.Get, Wait: true, Then: func(cx *core.Scope) core.Node {
+		enter, exit := core.FadeIn.Spec(), core.FadeOut.Spec()
+		enter.Timing.Duration, exit.Timing.Duration = 120*time.Millisecond, 100*time.Millisecond
+		motion := core.NewMotion(cx, &enter)
+		motion.Exit(exit)
+		bar.Style.Animated = motion.Style()
+		bar.StyleFunc = func() core.Style {
+			if !cx.Present() {
+				return core.Style{PointerEvents: core.PointerEventsNone}
+			}
+			return core.Style{}
+		}
+		return bar
+	}})
+	return surface
+}
+
 func desktopMenu(id, label string, svg *core.SVG, blur func(), items ...core.Node) base.Menu {
 	trigger := toolbarButton(id, label, svg, nil)
 	return base.Menu{

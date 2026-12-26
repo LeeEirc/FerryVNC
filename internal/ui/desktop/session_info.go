@@ -20,28 +20,35 @@ type sessionInfo struct {
 	presented  *uint64
 }
 
-func (info sessionInfo) title(open *core.Signal[bool]) core.Node {
-	name := core.Text{TestID: "session-name", Content: info.profile.DisplayName(), Class: ink, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle,
-		Style: deviceNameType(15).Merge(core.Style{FlexShrink: core.Shrink(1)})}
-	trigger := iconButtonSize("session-info", "连接信息", lucide.Info(), 17, 7, func() { open.Set(!open.Get()) })
+func (info sessionInfo) control(open *core.Signal[bool], inline bool) core.Node {
+	var name core.Node
+	if inline {
+		name = core.Text{TestID: "session-name", Content: info.profile.DisplayName(), Class: ink, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle,
+			Style: deviceNameType(15).Merge(core.Style{FlexShrink: core.Shrink(1)})}
+	}
+	trigger := toolbarButton("session-info", "连接信息", lucide.Info(), func() { open.Set(!open.Get()) })
 	trigger.Style.FlexShrink = core.NoShrink
 	trigger.Class = "text-text-muted hover:bg-surface-hover hover:text-text aria-expanded:bg-secondary aria-expanded:text-accent"
 	trigger.Expanded = open.Get
 	trigger.Ref = &core.Ref{}
-	name.Ref = &core.Ref{}
+	var anchor core.Ref
 	// Leave the overlay in the main window so it samples the remote frame.
 	// Anchored overlays may be promoted to separate native windows.
 	popup := core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
-		label, _ := name.Ref.Bounds()
-		button, _ := trigger.Ref.Bounds()
-		left, top := label.Origin.X, button.Origin.Y+button.Size.Height+12
+		const width = 290
+		bounds, _ := anchor.Bounds()
+		top := bounds.Origin.Y + bounds.Size.Height + 12
 		style := glassPopup(16, 15)
-		style.Left, style.Top, style.Width = core.Pt(left), core.Pt(top), core.Pt(290)
+		style.Top, style.Width = core.Pt(top), core.Pt(width)
 		return core.Overlay{
 			Role: core.RoleDialog, Label: trigger.Label, Class: glassSurface, Style: style,
 			StyleFunc: func() core.Style {
 				window := cx.Env().Window()
-				return core.Style{MaxWidth: core.Pt(max(0, window.Width-left-12)), MaxHeight: core.Pt(max(0, window.Height-top-12))}
+				left := bounds.Origin.X
+				if !inline {
+					left = max(12, (window.Width-width)/2)
+				}
+				return core.Style{Left: core.Pt(left), MaxWidth: core.Pt(max(0, window.Width-left-12)), MaxHeight: core.Pt(max(0, window.Height-top-12))}
 			},
 			OnCancel: func() { open.Set(false) },
 			OnPressOutside: func(at core.Point) {
@@ -55,7 +62,10 @@ func (info sessionInfo) title(open *core.Signal[bool]) core.Node {
 		}
 	}}
 	title := row(3, name, trigger, popup)
-	title.Style.FlexGrow, title.Style.FlexBasis = 1, core.Pt(0)
+	title.Ref = &anchor
+	if inline {
+		title.Style.FlexGrow, title.Style.FlexBasis = 1, core.Pt(0)
+	}
 	return title
 }
 
