@@ -165,10 +165,16 @@ func (h *handshake) securityType() (uint32, error) {
 	has := func(method byte) bool {
 		return h.cfg.Auth.allows(uint32(method)) && slices.Contains(offered, method)
 	}
+	ultra := h.version == 8 && !h.negotiated.UltraVNC && slices.Contains(offered, secUltra)
+	if ultra && h.minor == 889 {
+		// Some UltraVNC-compatible servers also advertise RFB 3.889.
+		// Skip Type 17 whenever the server offers Apple authentication.
+		ultra = !slices.Contains(offered, secApple) && (has(secRA2ne256) || has(secRA2ne))
+	}
 	var method byte
 	// The marker may precede VeNCrypt. Enforce the TLS policy again
 	// against the actual authentication list after AuthContinue.
-	if h.version == 8 && h.minor != 889 && !h.negotiated.UltraVNC && slices.Contains(offered, secUltra) {
+	if ultra {
 		method = secUltra
 	} else if !h.cfg.tlsOnly() {
 		switch {
