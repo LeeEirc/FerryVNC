@@ -11,16 +11,32 @@ import (
 
 // Do not depend on (or include in test screenshots) the user's own favorites.
 func newConnectionRoot(cx *core.Scope) core.Node {
-	return connectionRoot(cx, nil, nil)
+	// Exercise the single-surface fallback, including the same connection drawer.
+	c := newDeviceCenter(cx, nil, nil)
+	c.main = nil
+	c.newConnection()
+	return c.view()
+}
+
+func connectionRoot(cx *core.Scope, profiles []app.Profile, err error) core.Node {
+	c := newDeviceCenter(cx, profiles, err)
+	return c.view()
+}
+
+func removeSavedDevice(a *nsgotest.App) {
+	a.Press("id:show-favorites")
+	a.Press("role:button 更多操作")
+	a.Press("text:删除设备")
+	a.Press("id:confirm-remove")
 }
 
 func TestConnectionLibrary(t *testing.T) {
 	a := startUI(t, func(cx *core.Scope) core.Node {
 		return connectionRoot(cx, []app.Profile{
-			{Name: "工作室", Host: "studio.local", Port: "5900", User: "dev", Files: true, TLS: true},
-			{Host: "build.local", Port: "5901", User: "alex", Proxy: proxy.Config{Kind: proxy.SSH, Host: "gateway.local", Port: "22", User: "dev"}},
-			{Host: "192.0.2.38", Port: "5900", ViewOnly: true},
-			{Host: "2001:db8::18", Port: "5900", Files: true},
+			{ID: "a", Name: "工作室", Host: "studio.local", Port: "5900", User: "dev", Files: true, TLS: true},
+			{ID: "b", Host: "build.local", Port: "5901", User: "alex", Proxy: proxy.Config{Kind: proxy.SSH, Host: "gateway.local", Port: "22", User: "dev"}},
+			{ID: "c", Host: "192.0.2.38", Port: "5900", ViewOnly: true},
+			{ID: "d", Host: "2001:db8::18", Port: "5900", Files: true},
 		}, nil)
 	})
 	if a.Exists("id:host") || !a.Exists("role:button [2001:db8::18]:5900") {
@@ -29,16 +45,17 @@ func TestConnectionLibrary(t *testing.T) {
 	if nsgotest.Target() != "" {
 		a.Screenshot("favorites")
 	}
-	if !a.Exists("text:studio.local:5900 · dev · 直连 · 严格 TLS") {
+	if !a.Exists("text:studio.local:5900") {
 		t.Fatal("named favorite lost the endpoint", a.Dump())
 	}
 	a.Press("role:button 工作室")
+	a.Press("id:detail-connect")
 	if !a.Exists("id:tls") || a.Find("id:user").Text != "dev" || a.Find("id:name").Text != "工作室" {
 		t.Fatal(a.Dump())
 	}
 	a.Type("id:password", "temporary")
 	a.Press("id:show-favorites")
-	a.Press("id:new")
+	a.Press("id:quick-connect")
 	if a.Find("id:name").Text != "" || a.Find("id:host").Text != "" || a.Find("id:password").Text != "" || a.Exists("id:tls") {
 		t.Fatal("new connection kept settings or credentials")
 	}
@@ -79,7 +96,7 @@ func TestCancelEditFavorite(t *testing.T) {
 		}}, nil)
 	})
 	a.Press("role:button 更多操作")
-	a.Press("text:编辑连接")
+	a.Press("text:编辑设备")
 	if a.Exists("id:password") || a.Exists("id:proxy-password") || a.Exists("id:connect") || !a.Exists("id:proxy-host") {
 		t.Fatal("editing should only expose saved settings", a.Dump())
 	}
@@ -89,6 +106,7 @@ func TestCancelEditFavorite(t *testing.T) {
 	a.Clear("id:user")
 	a.Press("id:cancel-edit")
 	a.Press("role:button studio.local:5900")
+	a.Press("id:detail-connect")
 	if a.Find("id:user").Text != "dev" || !a.Exists("id:password") || !a.Exists("id:proxy-password") {
 		t.Fatal("canceling an edit changed the saved connection")
 	}
@@ -102,12 +120,12 @@ func TestEditFavorite(t *testing.T) {
 		t.Setenv(name, t.TempDir())
 	}
 	a := startUI(t, Root)
+	a.Press("id:add-device")
 	a.Type("id:name", "原名")
 	a.Type("id:host", "studio.local")
-	a.Press("id:favorite")
-	a.Press("id:show-favorites")
+	a.Press("id:update-favorite")
 	a.Press("role:button 更多操作")
-	a.Press("text:编辑连接")
+	a.Press("text:编辑设备")
 	if a.Find("id:name").Text != "原名" {
 		t.Fatal("favorite name missing in editor")
 	}
@@ -115,7 +133,7 @@ func TestEditFavorite(t *testing.T) {
 	a.Type("id:name", "  工作室  ")
 	a.Type("id:user", "dev")
 	a.Submit("id:user")
-	if !a.Exists("id:favorites") || a.Exists("id:cancel") {
+	if !a.Exists("id:device-grid") || a.Exists("id:cancel") {
 		t.Fatal("submitting changes should return to the library without dialing")
 	}
 	saved, err := app.LoadProfiles()
@@ -123,8 +141,9 @@ func TestEditFavorite(t *testing.T) {
 		t.Fatal(saved, err)
 	}
 	a.Press("role:button 更多操作")
-	a.Press("text:移除收藏")
-	if a.Exists("id:favorites") || a.Find("id:host").Text != "" {
+	a.Press("text:删除设备")
+	a.Press("id:confirm-remove")
+	if !a.Exists("id:empty-devices") || a.Exists("id:host") {
 		t.Fatal(a.Dump())
 	}
 	if saved, err = app.LoadProfiles(); err != nil || len(saved) != 0 {

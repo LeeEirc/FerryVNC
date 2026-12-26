@@ -6,9 +6,9 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/display"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 )
 
 // Keep the active desktop bound to the settings used to dial it. Editing a
@@ -24,175 +24,199 @@ const (
 	loginPage connectionPage = iota
 	libraryPage
 	editPage
+	addPage
+	detailPage
+	removePage
 )
 
 type viewer struct {
-	panel                       *filePanel
-	frameMode                   display.Mode
-	proxy                       proxyForm
-	reviews                     map[app.Profile]fileReview
-	cx                          *core.Scope
-	life                        context.Context
-	name, host, port, user      *core.Signal[string]
-	password, msg               *core.Signal[string]
-	tls, files, busy            *core.Signal[bool]
-	viewOnly, autoReconnect     *core.Signal[bool]
-	advanced, separateDownloads *core.Signal[bool]
-	active                      *core.Signal[activeDesktop]
-	warning                     *core.Signal[*identityWarning]
-	favorites                   *core.Signal[[]app.Profile]
-	page                        *core.Signal[connectionPage]
-	editing                     *core.Signal[*app.Profile]
-	cancel                      context.CancelFunc
-	disconnecting               bool
+	center            *deviceCenter
+	window            *core.Window
+	releaseInput      func()
+	panel             *filePanel
+	frameMode         display.Mode
+	reviews           map[app.Profile]fileReview
+	cx                *core.Scope
+	life              context.Context
+	msg               *core.Signal[string]
+	busy              *core.Signal[bool]
+	retryWithoutFiles *core.Signal[bool]
+	active            *core.Signal[activeDesktop]
+	warning           *core.Signal[*identityWarning]
+	cancel            context.CancelFunc
+	disconnecting     bool
+	loginNotice       string
 }
 
-// Root opens the saved connection list or a new connection form.
-func Root(cx *core.Scope) core.Node {
-	profiles, err := app.LoadProfiles()
-	return connectionRoot(cx, profiles, err)
-}
-
-func connectionRoot(cx *core.Scope, profiles []app.Profile, err error) core.Node {
-	desktop.SetTitle(cx, "FerryVNC")
+func newViewer(cx *core.Scope) *viewer {
 	cx.SetTheme(ferryTheme())
-	v := &viewer{
-		cx: cx, life: cx.Context(), proxy: newProxyForm(cx),
-		reviews: make(map[app.Profile]fileReview),
-		name:    core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, ""),
-		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
+	return &viewer{
+		cx: cx, life: cx.Context(),
 		msg: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
-		tls: core.NewSignal(cx, false), files: core.NewSignal(cx, false),
+		retryWithoutFiles: core.NewSignal(cx, false),
+		active:            core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
+	}
+}
+
+// A device form belongs to the center. Session windows never hold the
+// contents of open inputs or write to another device's draft.
+type connectionDraft struct {
+	proxy                               proxyForm
+	name, host, port, user, password    *core.Signal[string]
+	auth                                *core.Signal[rfb.AuthMode]
+	tls, files, viewOnly, autoReconnect *core.Signal[bool]
+	advanced, separateDownloads         *core.Signal[bool]
+	editing                             *core.Signal[*app.Profile]
+}
+
+func newDraft(cx *core.Scope) connectionDraft {
+	d := connectionDraft{
+		proxy: newProxyForm(cx),
+		name:  core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
+		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
+		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
 		viewOnly: core.NewSignal(cx, false), autoReconnect: core.NewSignal(cx, false),
 		advanced: core.NewSignal(cx, false), separateDownloads: core.NewSignal(cx, false),
-		active: core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
-		favorites: core.NewSignalFunc[[]app.Profile](cx, nil, nil),
-		page:      core.NewSignal(cx, loginPage), editing: core.NewSignal[*app.Profile](cx, nil),
+		editing: core.NewSignal[*app.Profile](cx, nil),
 	}
-	v.newConnection()
 	cx.Effect(func() {
-		if !v.files.Get() {
-			v.separateDownloads.Set(false)
+		if !d.files.Get() {
+			d.separateDownloads.Set(false)
 		}
 	})
-	if err != nil {
-		v.msg.Set("无法读取收藏：" + err.Error())
-	} else {
-		v.favorites.Set(profiles)
-		if len(profiles) > 0 {
-			v.page.Set(libraryPage)
-		}
-	}
-	page := core.Dynamic(func(cx *core.Scope) core.Node {
-		if active := v.active.Get(); active.session != nil {
-			return v.desktop(cx, active.session, active.profile)
-		}
-		if w := v.warning.Get(); w != nil {
-			return v.identityPage(w)
-		}
-		if v.page.Get() == libraryPage {
-			return v.favoriteList()
-		}
-		return v.connectionForm(cx, v.page.Get() == editPage)
-	})
-	return core.View{ClassFunc: func() string { return windowBackground(cx) }, Style: grow, Children: []core.Node{page}}
+	return d
 }
 
-func (v *viewer) profile() app.Profile {
-	return app.Profile{
-		Name: v.name.Get(), Host: v.host.Get(), Port: v.port.Get(), User: v.user.Get(), TLS: v.tls.Get(), Files: v.files.Get(),
-		ViewOnly: v.viewOnly.Get(), AutoReconnect: v.autoReconnect.Get(),
-		Proxy:             v.proxy.config(),
-		SeparateDownloads: v.separateDownloads.Get(),
+func (c *deviceCenter) editingSettings() bool {
+	return c.page.Get() == editPage || c.page.Get() == addPage
+}
+
+func (c *deviceCenter) profile() app.Profile {
+	p := app.Profile{
+		Name: c.name.Get(), Host: c.host.Get(), Port: c.port.Get(), User: c.user.Get(), TLS: c.tls.Get(), Files: c.files.Get(),
+		Auth:     c.auth.Get(),
+		ViewOnly: c.viewOnly.Get(), AutoReconnect: c.autoReconnect.Get(),
+		Proxy:             c.proxy.config(),
+		SeparateDownloads: c.separateDownloads.Get(),
 	}.Normalized()
+	if saved := c.editing.Get(); saved != nil {
+		p.ID, p.Starred, p.LastConnected = saved.ID, saved.Starred, saved.LastConnected
+		p.RememberPassword = saved.RememberPassword && saved.SameLogin(p)
+	}
+	return p
 }
 
-func (v *viewer) newConnection() {
-	v.fill(app.Profile{Port: "5900", Files: true})
-	v.editing.Set(nil)
-	v.page.Set(loginPage)
+func (c *deviceCenter) newConnection() {
+	c.fill(app.Profile{Port: "5900", Files: true})
+	c.editing.Set(nil)
+	c.page.Set(loginPage)
 }
 
-func (v *viewer) showFavorites() {
-	v.newConnection()
-	v.page.Set(libraryPage)
+func (c *deviceCenter) closeDrawer() {
+	c.newConnection()
+	c.page.Set(libraryPage)
 }
 
-func (v *viewer) choose(p app.Profile, page connectionPage) {
-	v.fill(p)
-	v.editing.Set(&p)
+func (c *deviceCenter) choose(p app.Profile, page connectionPage) {
+	c.fill(p)
+	c.editing.Set(&p)
 	if page == editPage {
-		v.advanced.Set(true)
+		c.advanced.Set(true)
 	}
-	v.page.Set(page)
+	c.page.Set(page)
 }
 
-func (v *viewer) fill(p app.Profile) {
-	v.name.Set(p.Name)
-	v.host.Set(p.Host)
-	v.port.Set(p.Port)
-	v.user.Set(p.User)
-	v.tls.Set(p.TLS)
-	v.viewOnly.Set(p.ViewOnly)
-	v.autoReconnect.Set(p.AutoReconnect)
-	v.files.Set(p.Files)
-	v.proxy.load(p.Proxy)
-	v.advanced.Set(p.Proxy.Kind != "" || p.TLS || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
-	v.separateDownloads.Set(p.Files && p.SeparateDownloads)
-	v.password.Set("")
-	v.msg.Set("")
+func (c *deviceCenter) fill(p app.Profile) {
+	c.name.Set(p.Name)
+	c.host.Set(p.Host)
+	c.port.Set(p.Port)
+	c.user.Set(p.User)
+	c.auth.Set(p.Auth)
+	c.tls.Set(p.TLS)
+	c.viewOnly.Set(p.ViewOnly)
+	c.autoReconnect.Set(p.AutoReconnect)
+	c.files.Set(p.Files)
+	c.proxy.load(p.Proxy)
+	c.advanced.Set(p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto || p.TLS || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
+	c.separateDownloads.Set(p.Files && p.SeparateDownloads)
+	c.retryWithoutFiles.Set(false)
+	c.password.Set("")
+	c.msg.Set("")
 }
 
-func (v *viewer) changeFavorite(previous, next *app.Profile) {
-	list, err := app.ChangeFavorite(v.favorites.Get(), previous, next)
+func (c *deviceCenter) saveDevice(previous, next *app.Profile) {
+	list, err := app.ChangeFavorite(c.devices.Get(), previous, next)
 	if err == nil {
-		err = app.SaveProfiles(list)
+		err = c.save(list)
 	}
 	if err != nil {
-		v.msg.Set(err.Error())
+		c.msg.Set(err.Error())
 		return
 	}
-	v.favorites.Set(list)
-	v.editing.Set(next)
-	v.msg.Set("")
-	if len(list) == 0 {
-		v.page.Set(loginPage)
-	} else if v.page.Get() == editPage {
-		v.showFavorites()
+	c.devices.Set(list)
+	if next != nil && previous == nil {
+		next = &list[len(list)-1]
+	}
+	c.editing.Set(next)
+	c.msg.Set("")
+	if previous != nil && previous.RememberPassword {
+		store := c.cx.Secrets()
+		go func() {
+			if err := previous.ForgetPassword(store, list); err != nil {
+				c.cx.Post(func() { c.notice.Set(err.Error()) })
+			}
+		}()
+	}
+	if next != nil && previous == nil {
+		c.section.Set(app.AllDevices)
+		c.query.Set("")
+	}
+	if next == nil || c.editingSettings() {
+		c.closeDrawer()
 	}
 }
 
-func (v *viewer) submit() {
-	if v.busy.Get() || v.active.Get().session != nil {
+func (c *deviceCenter) submit() {
+	if c.busy.Get() || c.active.Get().session != nil {
 		return
 	}
-	p := v.profile()
-	if v.page.Get() == editPage {
-		v.changeFavorite(v.editing.Get(), &p)
+	p := c.profile()
+	c.retryWithoutFiles.Set(false)
+	if c.editingSettings() {
+		c.saveDevice(c.editing.Get(), &p)
 		return
 	}
-	address, options, err := p.Connection(v.password.Get(), v.proxy.password.Get())
+	if saved := c.editing.Get(); saved != nil && !saved.SameLogin(p) {
+		// An unsaved change of target is a one-off connection.
+		p.ID, p.Starred, p.LastConnected = "", false, 0
+	}
+	address, options, err := p.Connection(c.password.Get(), c.proxy.password.Get())
 	if err != nil {
-		v.msg.Set(err.Error())
+		c.msg.Set(err.Error())
 		return
 	}
-	v.password.Set("")
-	v.proxy.password.Set("")
+	if p.RememberPassword && options.Password == "" {
+		store := c.cx.Secrets()
+		options.SavedPassword = func(n rfb.Negotiation) (string, error) {
+			return p.LoadPassword(store, n)
+		}
+	}
+	c.password.Set("")
+	c.proxy.password.Set("")
+	if c.main != nil {
+		if c.launch(p, address, options) {
+			c.closeDrawer()
+		}
+		return
+	}
 	// Automatic retries keep the selection. A new login starts in Auto.
-	v.frameMode = display.Auto
-	v.startSession(p, address, options, 0)
+	c.frameMode = display.Auto
+	c.startSession(p, address, options, 0)
 }
 
-func (v *viewer) cancelDial() {
-	v.cancel()
-	v.warning.Set(nil)
-	v.msg.Set(v.reviews[v.profile().ReviewKey()].message())
-	v.busy.Set(false)
-}
-
-func (v *viewer) loginFields(fields ...*core.Input) {
+func (c *deviceCenter) loginFields(fields ...*core.Input) {
 	for _, f := range fields {
-		f.Disabled = v.busy.Get
-		f.OnSubmit = func(string) { v.submit() }
+		f.Disabled = c.busy.Get
+		f.OnSubmit = func(string) { c.submit() }
 	}
 }

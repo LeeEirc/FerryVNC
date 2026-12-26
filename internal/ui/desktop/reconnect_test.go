@@ -75,13 +75,17 @@ func TestReconnectFavorite(t *testing.T) {
 	a.Press("id:favorite")
 	saved, err := app.LoadProfiles()
 	want := app.Profile{Host: "localhost", Port: "5900", AutoReconnect: true, ViewOnly: true}
-	if err != nil || len(saved) != 1 || saved[0] != want {
+	if len(saved) == 1 {
+		want.ID = saved[0].ID
+	}
+	if err != nil || len(saved) != 1 || want.ID == "" || saved[0] != want {
 		t.Fatal("saved view-only profile", saved, err)
 	}
 	a.Press("id:new")
 	a.Press("id:show-favorites")
 	a.Press("role:button localhost:5900")
-	a.Press("id:favorite")
+	a.Press("id:detail-connect")
+	removeSavedDevice(a)
 	if saved, err := app.LoadProfiles(); err != nil || len(saved) != 0 {
 		t.Fatal("favorite did not restore view-only and reconnect settings", err)
 	}

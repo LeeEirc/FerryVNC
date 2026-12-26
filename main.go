@@ -1,4 +1,4 @@
-// FerryVNC is a native, single-session VNC viewer.
+// FerryVNC is a native, multi-window VNC viewer.
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 )
 
 func main() {
-	nsgo.Run(desktop.Root, nsgo.WindowSize(1120, 740),
+	nsgo.Run(func(cx *core.Scope) { nsgo.SetMainView(cx, desktop.Root) }, nsgo.WindowSize(1120, 740),
 		nsgo.WindowMaterial(core.WindowMaterialPopover),
-		nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 850, MinHeight: 560}))
+		nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 660, MinHeight: 480}))
 }

@@ -1,0 +1,181 @@
+package desktop
+
+import (
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func clipboardText(p testpeer.Peer, value string) {
+	p.Send(append([]byte{3, 0, 0, 0, 0, 0, 0, byte(len(value))}, value...))
+	desktopFrame(p) // The session has processed ServerCutText before replying.
+}
+
+func TestClipboardAcrossSessionWindows(t *testing.T) {
+	a, ln := windowTestCenter(t)
+	open := func(id, name string) (*nsgotest.Surface, testpeer.Peer) {
+		t.Helper()
+		a.Press("id:device-connect-" + id)
+		a.Type("id:password", "test")
+		a.Press("id:connect")
+		p := testpeer.Accept(t, ln, 6)
+		w := a.Surface("title:" + name)
+		w.WaitFor("id:more-menu", time.Second)
+		return w, p
+	}
+	press := func(w *nsgotest.Surface, action string) {
+		w.Press("id:more-menu")
+		w.Press("id:" + action)
+	}
+	first, p := open("a", "工作室")
+	if nsgotest.Target() != "" {
+		// The native host does not implement the simulated clipboard or its
+		// clock. Exercise the guard with both windows open and no data transfer.
+		second, _ := open("b", "测试机")
+		for _, w := range []*nsgotest.Surface{first, second} {
+			press(w, "auto-clipboard")
+			w.WaitFor("text:多个远程窗口同时打开时，请手动发送或接收文本", 3*time.Second)
+		}
+		return
+	}
+	press(first, "receive-text")
+	first.WaitFor("id:cancel-receive", time.Second)
+	a.Press("id:device-info-b")
+	if first.Exists("id:cancel-receive") {
+		t.Fatal("opening another device's details left a delayed receive pending")
+	}
+	a.Press("id:close-details")
+
+	press(first, "auto-clipboard")
+	a.Press("id:device-info-b")
+	a.Press("id:detail-edit")
+	a.Clipboard = "form"
+	a.ClipboardChangeCount++
+	a.Advance(time.Second)
+	clipboardText(p, "remote")
+	a.Advance(time.Second)
+	a.Press("id:cancel-edit")
+	a.Advance(time.Second)
+	desktopFrame(p)
+	if a.Clipboard != "form" {
+		t.Fatal("active device form did not isolate clipboard changes")
+	}
+	clipboardText(p, "resumed")
+	a.Advance(time.Second)
+	if a.Clipboard != "resumed" {
+		t.Fatal("synchronization did not resume after closing the form")
+	}
+
+	second, q := open("b", "测试机")
+	press(second, "receive-text")
+	if second.Exists("id:cancel-receive") {
+		t.Fatal("waiting for clipboard text with multiple sessions")
+	}
+	press(second, "auto-clipboard")
+	a.Clipboard = "other"
+	a.ClipboardChangeCount++
+	a.Advance(time.Second)
+	clipboardText(p, "one")
+	clipboardText(q, "two")
+	a.Advance(time.Second)
+	if a.Clipboard != "other" {
+		t.Fatal("a second session left automatic clipboard transfer active")
+	}
+	press(second, "send-text")
+	q.Want(append([]byte{6, 0, 0, 0, 0, 0, 0, 5}, "other"...))
+	press(second, "receive-text")
+	if a.Clipboard != "two" {
+		t.Fatal("explicit receive should still work in a second window")
+	}
+	second.Close()
+	a.WaitUntil(time.Second, func() bool { return len(a.Surfaces()) == 2 })
+	a.Advance(time.Second)
+	clipboardText(p, "ignored")
+	a.Advance(time.Second)
+	if a.Clipboard != "two" {
+		t.Fatal("closing another window silently restarted synchronization")
+	}
+	press(first, "auto-clipboard")
+	clipboardText(p, "enabled")
+	a.Advance(time.Second)
+	if a.Clipboard != "enabled" {
+		t.Fatal("could not opt back in with one session")
+	}
+}
+
+func TestAutomaticClipboardWindowChange(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use only the mock clipboard and simulated window lifecycle")
+	}
+	for _, tc := range []struct {
+		name      string
+		lifecycle core.Lifecycle
+		minimized bool
+	}{
+		{"inactive", core.LifecycleInactive, false},
+		{"background", core.LifecycleBackground, false},
+		{"minimized", core.LifecycleActive, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, p := mockDesktop(t)
+			pressDesktopAction(a, "auto-clipboard")
+			a.Advance(time.Second)
+			a.SetWindowEnvironment("", func(env *core.Environment) {
+				env.Lifecycle, env.Minimized = tc.lifecycle, tc.minimized
+			})
+			a.Clipboard = "another window"
+			a.ClipboardChangeCount++
+			a.Advance(time.Second)
+			clipboardText(p, "while away")
+			a.Advance(time.Second)
+			if a.Clipboard != "another window" {
+				t.Fatal("inactive session overwrote the local clipboard")
+			}
+			a.SetWindowEnvironment("", func(env *core.Environment) {
+				env.Lifecycle, env.Minimized = core.LifecycleActive, false
+			})
+			a.Advance(time.Second)
+			desktopFrame(p) // No local copy sent while inactive or on reactivation.
+			if a.Clipboard != "another window" {
+				t.Fatal("reactivation copied stale remote text")
+			}
+			a.Clipboard = "new"
+			a.ClipboardChangeCount++
+			a.Advance(time.Second)
+			p.Want(append([]byte{6, 0, 0, 0, 0, 0, 0, 3}, "new"...))
+			clipboardText(p, "back")
+			a.Advance(time.Second)
+			if a.Clipboard != "back" {
+				t.Fatal("foreground synchronization did not resume")
+			}
+		})
+	}
+}
+
+func TestDelayedClipboardWindowChange(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use only the mock clipboard and simulated window lifecycle")
+	}
+	a, p := mockDesktop(t)
+	a.Clipboard = "local"
+	a.ClipboardChangeCount++
+	pressDesktopAction(a, "receive-text")
+	a.WaitFor("id:cancel-receive", time.Second)
+	a.SetWindowEnvironment("", func(env *core.Environment) { env.Lifecycle = core.LifecycleInactive })
+	if a.Exists("id:cancel-receive") {
+		t.Fatal("waiting continued after the window lost focus")
+	}
+	a.SetWindowEnvironment("", func(env *core.Environment) { env.Lifecycle = core.LifecycleActive })
+	clipboardText(p, "late")
+	a.Advance(time.Second)
+	if a.Clipboard != "local" {
+		t.Fatal("a delayed receive survived a window switch")
+	}
+	pressDesktopAction(a, "receive-text")
+	if a.Clipboard != "late" {
+		t.Fatal("explicit receive failed after switching back")
+	}
+}

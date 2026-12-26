@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -15,6 +16,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 	v.cancel = cancel
 	v.busy.Set(true)
 	v.msg.Set("")
+	store := v.cx.Secrets()
 	reminder := v.reviews[p.ReviewKey()].message()
 	if reminder != "" {
 		reminder = "\n" + reminder
@@ -28,7 +30,13 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		}
 		s, err := app.Dial(ctx, address, opt, v.confirm)
 		var auto bool
+		var notice string
 		if err == nil {
+			if retry == 0 && ctx.Err() == nil {
+				if e := p.SavePassword(store, opt.Password, s.Negotiated()); e != nil {
+					notice = e.Error()
+				}
+			}
 			opt, auto = p.ReconnectOptions(s, opt)
 		}
 		v.cx.Post(func() {
@@ -42,13 +50,19 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 					return
 				}
 				v.busy.Set(false)
-				v.msg.Set("连接失败，" + err.Error() + reminder)
+				v.retryWithoutFiles.Set(errors.Is(err, session.ErrSeparateDownloads))
+				v.msg.Set("连接失败，" + loginError(err, p.Auth) + reminder)
+				v.returnToCenter(p)
 				return
 			}
 			v.busy.Set(false)
 			v.msg.Set("")
 			v.disconnecting = false
+			v.loginNotice = notice
 			v.active.Set(activeDesktop{session: s, profile: p})
+			if v.center != nil {
+				v.center.connected(p)
+			}
 		})
 		if err != nil {
 			return
@@ -63,20 +77,37 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			}
 			v.active.Set(activeDesktop{})
 			if !v.disconnecting {
+				v.retryWithoutFiles.Set(p.Files && s.Negotiated().UltraVNC)
 				v.msg.Set(fmt.Sprintf("已断开，%v", s.Err()))
 			}
 			v.finishFiles(p)
 			if next := retry.AfterDisconnect(s.Err(), time.Since(started)); auto && !v.disconnecting && next != 0 {
 				v.startSession(p, address, opt, next)
+				return
 			}
+			v.returnToCenter(p)
 		})
 	}()
 }
 
 func (v *viewer) disconnect(s *session.Session) {
 	// Mark intent before flushing pending key releases, which can also fail.
+	if v.disconnecting {
+		return
+	}
 	v.disconnecting = true
+	if v.releaseInput != nil {
+		v.releaseInput()
+	}
 	s.Disconnect()
+	if v.window != nil {
+		// A blocked socket must not leave the native close button stuck.
+		v.cx.AfterFunc(2*time.Second, func() {
+			if v.active.Get().session == s {
+				v.cancel()
+			}
+		})
+	}
 }
 
 func (v *viewer) finishFiles(p app.Profile) {

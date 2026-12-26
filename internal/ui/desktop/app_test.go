@@ -167,12 +167,9 @@ func TestSeparateDownloadOption(t *testing.T) {
 	checkDefaults()
 	a.Press("id:show-favorites")
 	a.Press("role:button localhost:5900")
+	a.Press("id:detail-connect")
 	if !a.Exists(option) {
 		t.Fatal("favorite hid the second login")
-	}
-	a.Press("id:favorite") // The same profile removes the existing favorite.
-	if saved, err := app.LoadProfiles(); err != nil || len(saved) != 0 {
-		t.Fatal("favorite did not restore both options", err)
 	}
 	a.Press("id:enable-files")
 	// Strict TLS must remain available and survive saving a desktop-only profile.
@@ -182,10 +179,10 @@ func TestSeparateDownloadOption(t *testing.T) {
 	checkDefaults()
 	a.Press("id:show-favorites")
 	a.Press("role:button localhost:5900")
+	a.Press("id:detail-connect")
 	if !a.Exists("id:tls") || a.Exists(option) || !a.Exists("text:严格模式下只连接证书受信任的 TLS 服务器。") {
 		t.Fatal("desktop-only favorite lost its strict TLS settings")
 	}
-	a.Press("id:favorite")
 	a.Press("id:tls")
 	a.Press("id:enable-files")
 	a.Press("id:advanced")
