@@ -85,13 +85,17 @@ func labeled(label string, input core.Input) core.View {
 }
 
 func toggle(id, label string, on *core.Signal[bool], disabled func() bool) core.Node {
+	return checkbox(id, label, on.Get, on.Set, disabled)
+}
+
+func checkbox(id, label string, checked func() bool, change func(bool), disabled func() bool) core.Node {
 	return base.Checkbox{
-		TestID: id, Label: label, Checked: on.Get, OnChange: on.Set, Disabled: disabled,
+		TestID: id, Label: label, Checked: checked, OnChange: change, Disabled: disabled,
 		Class: "text-text", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(4, 0), Cursor: core.CursorPointer,
 			Disabled: &core.Style{Opacity: core.Alpha(.5)}, FocusVisible: &core.Style{OutlineColor: core.RGB(0x29978a), OutlineWidth: 2}},
 		IndicatorClass: "border-border checked:bg-accent checked:border-accent",
 		IndicatorStyle: core.Style{Width: core.Pt(15), Height: core.Pt(15), BorderWidth: 1, CornerRadius: 4, JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter},
-		Indicator: core.Show{When: on.Get, Then: func(*core.Scope) core.Node {
+		Indicator: core.Show{When: checked, Then: func(*core.Scope) core.Node {
 			return core.Icon{Class: "text-accent-text", SVG: lucide.Check(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13)}}
 		}},
 		Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 13}}},

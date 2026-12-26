@@ -20,7 +20,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	frame := core.NewSignal[*display.Frame](cx, nil)
 	cursor := core.NewSignal[*core.CustomCursor](cx, nil)
 	original := core.NewSignal(cx, false)
-	feedback := core.NewSignal(cx, "")
+	feedback := core.NewSignal(cx, v.loginNotice)
 	var horizontal, vertical core.Ref
 	scrollX := core.NewSignal(cx, core.Points(0))
 	scrollY := core.NewSignal(cx, core.Points(0))
@@ -53,6 +53,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		}
 		settings <- next
 	})
+	v.releaseInput = input.release
 	cx.Cleanup(input.release)
 	p := newPanel(cx, s, input.blur)
 	v.panel = p
@@ -155,6 +156,9 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	})
 	more := moreMenu(input.blur, func() { v.disconnect(s) },
 		displayActions(cx, s, original, feedback, mode), inputActions(input, clip, key.ViewOnly))
+	if v.window != nil {
+		more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
+	}
 	identity := sessionInfo{profile: profile, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented}
 	toolbar := row(4, identity.title(infoOpen),
 		filesButton(p, key.ViewOnly), full, more)

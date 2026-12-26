@@ -332,15 +332,16 @@ CGO_ENABLED=1 go test -race -count=1 ./...
 
 最后一条需要原生 C 编译器。命令使用 POSIX shell 语法。未配置隔离环境时，`TestX11VNCRoundTrip` 和 `TestX11VNCDesktop` 会跳过。
 
-桌面界面测试位于 `./internal/ui/desktop`。以下命令分别复测收藏与外观、键鼠与会话操作、协议与文件传输。
+桌面界面测试位于 `./internal/ui/desktop`。设备中心测试使用临时配置或内存数据。双窗口测试在本机回环地址启动两个模拟会话，验证独立刷新、窗口复用、单独断开、中心隐藏与恢复，以及后台连接失败时保留其他编辑草稿。剪贴板隔离使用模拟剪贴板。
 
 ```sh
+go test -count=1 -run 'TestDevice|TestSessionWindow|TestClipboardAcrossSessionWindows' ./internal/app ./internal/ui/desktop
 go test -count=1 -run 'TestConnectionLibrary|TestConnectionAppearance|TestCancelEditFavorite|TestEditFavorite' ./internal/ui/desktop
 go test -count=1 -run 'TestShift|TestConnectRetry|TestAutoReconnect|TestFilePanel|ReviewAfterReconnect|TestDesktop|TestReadOnlyDesktop|TestAutomaticClipboard|TestTouchpadWheel|TestInterrupted|TestCanceledBatch|TestDeleteRefreshFailed' ./internal/ui/desktop
 go test -count=1 -run 'Clipboard|SeparateDownload|Probe|Folder|StalledDownload|CursorAlone|Backlog|UploadBatch' ./internal/session ./internal/uvft
 ```
 
-在 macOS 上运行原生界面测试，可查看连接表单、收藏、身份确认和文件面板的截图。测试使用本机模拟服务器，截图中的远程画面为空白。
+在 macOS 上运行原生界面测试，可查看设备卡片、列表、详情、独立窗口、连接表单、身份确认和文件面板的截图。测试使用本机模拟服务器，截图中的远程画面为空白。
 
 ```sh
 go tool nsgo test -target macos -screenshots .nsgo/test/screenshots/redesign ./internal/ui/desktop
@@ -351,6 +352,14 @@ go tool nsgo test -target macos -screenshots .nsgo/test/screenshots/redesign ./i
 ```sh
 GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./internal/app ./internal/display
 GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./internal/app ./internal/display
+```
+
+### 认证方式与凭据
+
+以下测试使用本机模拟服务端和内存凭据库，检查旧收藏默认值、手动认证限制、Type 17 后的二次选择、TLS 子类型、RA2 登录类型与连接信息。另验证认证被拒时不保存密码、变更认证方式后不复用凭据，以及移除最后一个使用该密码的收藏后删除密码。
+
+```sh
+go test -race -count=1 -run 'Test(ProfileAuthentication|AuthenticationPicker|Manual|Password|RememberedLogin|SessionInfo|SessionNegotiation|VeNCrypt|RA2)' ./internal/app ./internal/rfb ./internal/ui/desktop
 ```
 
 ### TLS 自动协商

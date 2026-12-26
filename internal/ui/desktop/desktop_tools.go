@@ -35,10 +35,31 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 	enabled := core.NewSignal(cx, false)
 	waiting := core.NewSignal(cx, false)
 	manualCopies := core.NewSignal(cx, 0)
+	window := cx.CurrentWindow()
+	active := func() bool {
+		return !v.disconnecting && s.Err() == nil && cx.Env().Lifecycle() == core.LifecycleActive &&
+			!cx.Env().Minimized() && (window == nil || window.Visible())
+	}
+	// The device form can contain credentials for a different computer.
+	formOpen := func() bool {
+		return v.center != nil && v.center.main != nil && v.center.page.Get() != libraryPage
+	}
+	// ReadClipboard answers asynchronously, even if the menu or the window
+	// that requested the text has gone away by then.
+	var generation int
+	cx.Effect(func() {
+		if !active() || v.multipleSessions() || formOpen() {
+			generation++
+		}
+	})
 	send := func() {
 		waiting.Set(false)
+		if !active() {
+			return
+		}
+		started := generation
 		cx.ReadClipboard(func(value string) {
-			if v.disconnecting || s.Err() != nil {
+			if started != generation || !active() {
 				return
 			}
 			if err := s.SetClipboard(value); err != nil {
@@ -63,7 +84,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		feedback.Set("已取消接收")
 	}
 	receive := func() {
-		if v.disconnecting || s.Err() != nil {
+		if !active() {
 			return
 		}
 		if waiting.Get() {
@@ -84,9 +105,45 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 			feedback.Set("尚未收到远端剪贴板文本")
 		}
 	}
+	toggle := func() {
+		waiting.Set(false)
+		enabled.Set(!enabled.Get())
+		if enabled.Get() {
+			feedback.Set("仅在应用处于前台时双向同步新复制的文本，限 32 KiB")
+		} else {
+			feedback.Set("已关闭自动同步")
+		}
+	}
+	const paused = "设备面板打开期间，已暂停自动同步"
 	cx.Effect(func() {
+		if !enabled.Get() && !waiting.Get() {
+			return
+		}
+		// NSGo reports all visible windows as active while the app has
+		// focus. Never choose an automatic clipboard owner by guessing.
+		if v.multipleSessions() {
+			enabled.Set(false)
+			waiting.Set(false)
+			feedback.Set("多个远程窗口同时打开时，请手动发送或接收文本")
+			return
+		}
+		if !active() || formOpen() {
+			if waiting.Get() {
+				cancel()
+			} else if formOpen() {
+				feedback.Set(paused)
+			}
+			return
+		}
+		if feedback.GetUntracked() == paused {
+			feedback.Set("")
+		}
+		// This effect owns the timers. Native callbacks can arrive after
+		// the effect restarts, so check the original lifetime as well.
+		ctx := cx.Context()
+		current := func() bool { return ctx.Err() == nil && active() && !v.multipleSessions() && !formOpen() }
 		if waiting.Get() {
-			v.waitForClipboard(cx, s, deadline, func(value, message string) {
+			waitForClipboard(cx, s, deadline, current, func(value, message string) {
 				waiting.Set(false)
 				if value != "" {
 					copyRemote(value)
@@ -94,35 +151,16 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 					feedback.Set(message)
 				}
 			})
-		}
-	})
-
-	toggle := func() {
-		waiting.Set(false)
-		enabled.Set(!enabled.Get())
-		if enabled.Get() {
-			feedback.Set("本次连接将双向同步新复制的文本，限 32 KiB")
 		} else {
-			feedback.Set("已关闭自动同步")
-		}
-	}
-	cx.Effect(func() {
-		if enabled.Get() {
-			// A manual copy already transferred this change. Reset both baselines.
+			// Start fresh after activation and every explicit transfer.
 			manualCopies.Get()
-			v.syncClipboard(cx, s, feedback)
+			syncClipboard(cx, s, feedback, current)
 		}
 	})
 	return desktopClipboard{enabled: enabled, waiting: waiting, send: send, receive: receive, cancel: cancel, toggle: toggle}
 }
 
-// The effect owns both the timer and the native requests. Cancelling a
-// receive invalidates its callbacks even if another wait starts immediately.
-func (v *viewer) waitForClipboard(cx *core.Scope, s *session.Session, deadline time.Time, finish func(value, message string)) {
-	ctx := cx.Context()
-	active := func() bool {
-		return ctx.Err() == nil && s.Err() == nil && !v.disconnecting
-	}
+func waitForClipboard(cx *core.Scope, s *session.Session, deadline time.Time, active func() bool, finish func(value, message string)) {
 	cx.AfterFunc(deadline.Sub(cx.Now()), func() {
 		if active() {
 			finish("", "尚未收到远端剪贴板文本")
@@ -161,18 +199,16 @@ func (v *viewer) waitForClipboard(cx *core.Scope, s *session.Session, deadline t
 
 // Establish both baselines on opt-in. Poll serially so a slow native clipboard
 // never queues up reads. Local changes win if both sides copy at once.
-func (v *viewer) syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[string]) {
-	ctx := cx.Context()
-	// The session can still be draining input after the disconnect click.
-	active := func() bool {
-		return ctx.Err() == nil && s.Err() == nil && !v.disconnecting
-	}
+func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[string], active func() bool) {
 	var local string
 	var sequence int64
 	var remoteRevision uint64
 	var ready bool
 	var poll func()
 	next := func(n int64) {
+		if !active() {
+			return
+		}
 		sequence = n
 		cx.AfterFunc(500*time.Millisecond, poll)
 	}
@@ -209,6 +245,9 @@ func (v *viewer) syncClipboard(cx *core.Scope, s *session.Session, feedback *cor
 		next(n)
 	}
 	poll = func() {
+		if !active() {
+			return
+		}
 		cx.ClipboardChangeCount(func(n int64) {
 			if !active() {
 				return

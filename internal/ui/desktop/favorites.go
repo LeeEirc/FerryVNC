@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"hash/fnv"
+	"slices"
 	"strings"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
@@ -8,104 +10,302 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
-func (v *viewer) favoriteButton(*core.Scope) core.Node {
-	p, previous := v.profile(), v.editing.Get()
-	label, symbol := "收藏", lucide.Star()
-	next := &p
+func (c *deviceCenter) saveDeviceButton(*core.Scope) core.Node {
+	p, previous := c.profile(), c.editing.Get()
+	label := "保存为设备"
 	if previous != nil {
-		if p == *previous {
-			label, symbol, next = "取消收藏", lucide.StarCheck(), nil
-		} else {
-			label, symbol = "更新收藏", lucide.Save()
-		}
+		label = "更新设备"
 	}
-	save := toolbarButton("favorite", label, symbol, func() { v.changeFavorite(previous, next) })
-	save.Disabled = v.busy.Get
-	save.Class = "text-accent hover:bg-secondary selected:bg-secondary"
-	if next == nil {
-		save.Selected = func() bool { return true }
-	} else {
-		save.Tooltip = text(label+"（不保存密码）", 12, ink)
-	}
+	save := toolbarButton("favorite", label, lucide.Save(), func() { c.saveDevice(previous, &p) })
+	save.Disabled = func() bool { return c.busy.Get() || previous != nil && *previous == p }
+	save.Class = "text-accent hover:bg-secondary"
 	return save
 }
 
-func (v *viewer) favoriteList() core.Node {
-	title := core.Text{Content: "收藏的连接", Class: "text-text", Style: core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold, FlexGrow: 1}}
-	add := toolbarButton("new", "新建连接", lucide.Plus(), v.newConnection)
-	add.Class = "text-accent hover:bg-secondary"
-	header := row(12, title, add)
-	header.Style.Margin = core.Symmetric(4, 10)
-	return core.Scroll{TestID: "favorites", Style: grow, Class: "bg-surface/40 contrast-more:bg-surface", Children: []core.Node{
-		core.View{Style: core.Style{AlignItems: core.AlignCenter, Padding: core.Symmetric(24, 12)}, Children: []core.Node{
-			core.View{Style: core.Style{MaxWidth: core.Pt(720), Width: core.Pct(100), Gap: 12}, Children: []core.Node{
-				header, core.Show{When: func() bool { return v.msg.Get() != "" }, Then: func(*core.Scope) core.Node {
-					return core.Text{Class: "text-danger", ContentFunc: v.msg.Get, Style: core.Style{FontSize: 13}}
-				}},
-				core.Dynamic(func(*core.Scope) core.Node {
-					var rows core.Group
-					for i, p := range v.favorites.Get() {
-						rows = append(rows, v.favoriteRow(p, i))
-					}
-					return rows
-				}),
-			}},
-		}},
-	}}
+var sections = []struct {
+	id, label string
+	symbol    *core.SVG
+}{
+	app.AllDevices:     {"devices-all", "设备", lucide.Monitor()},
+	app.StarredDevices: {"devices-starred", "收藏", lucide.Star()},
+	app.RecentDevices:  {"devices-recent", "最近", lucide.Clock3()},
 }
 
-func (v *viewer) favoriteRow(p app.Profile, i int) core.Node {
-	name, address := p.DisplayName(), p.DisplayAddress()
-	var info []string
-	if name != address {
-		info = append(info, address)
+func (c *deviceCenter) navigation(compact bool) core.View {
+	nav := core.View{Class: "bg-surface/40 contrast-more:bg-surface", Style: core.Style{Width: core.Pt(82), Gap: 8, Padding: core.Symmetric(22, 10)}}
+	if compact {
+		nav.Style = core.Style{Direction: core.Row, Gap: 4, Padding: core.Symmetric(8, 12)}
 	}
-	if p.User != "" {
-		info = append(info, p.User)
+	for i, item := range sections {
+		section := app.DeviceSection(i)
+		b := buttonBase(item.id, item.label, func() { c.section.Set(section) })
+		b.Children = []core.Node{icon(item.symbol, 20, ""), text(item.label, 12, "")}
+		b.Selected = func() bool { return c.section.Get() == section }
+		b.Class = "text-text-muted hover:bg-surface-hover selected:bg-secondary selected:text-accent"
+		b.Style.Direction = core.Column
+		b.Style.Padding = core.Symmetric(10, 0)
+		b.Style.CornerRadius = 10
+		if compact {
+			b.Style.FlexGrow = 1
+		}
+		nav.Children = append(nav.Children, b)
 	}
-	via := proxyName(p.Proxy.Kind)
-	if p.Proxy.Kind != "" {
-		via += " " + p.Proxy.Host
+	quick := buttonBase("quick-connect", "快速连接", c.newConnection)
+	quick.Style.Direction = core.Column
+	quick.Style.Padding = core.Symmetric(10, 0)
+	quick.Class = "text-text-muted hover:bg-surface-hover"
+	quick.Children = []core.Node{icon(lucide.Zap(), 20, ""), text("快速连接", 12, "")}
+	if compact {
+		quick.Style.FlexGrow = 1
+	} else {
+		nav.Children = append(nav.Children, core.View{Style: grow})
 	}
-	info = append(info, via)
-	if p.ViewOnly {
-		info = append(info, "只读")
+	nav.Children = append(nav.Children, quick)
+	return nav
+}
+
+func (c *deviceCenter) header(compact bool) core.View {
+	title := core.Text{Class: ink, Style: core.Style{FontSize: 22, FontWeight: core.FontWeightSemibold, FlexGrow: 1}, ContentFunc: func() string { return sections[c.section.Get()].label }}
+	search := field("device-search", "搜索名称或地址", c.query)
+	search.Label = "搜索设备"
+	search.Style.FlexGrow = 1
+	search.Style.FlexBasis = core.Pt(0)
+	search.Style.BorderWidth = 0
+	search.Style.Padding = core.Symmetric(4, 0)
+	search.Style.FontSize = 13
+	search.Class = ink
+	box := row(7, icon(lucide.Search(), 16, muted), search, core.Show{When: func() bool { return c.query.Get() != "" }, Then: func(*core.Scope) core.Node {
+		return iconButton("clear-search", "清空搜索", lucide.X(), func() { c.query.Set("") })
+	}})
+	box.Style.Width = core.Pt(230)
+	box.Style.Padding = core.Symmetric(0, 10)
+	box.Style.CornerRadius = 9
+	box.Style.BorderWidth = 1
+	box.Class = "bg-surface/70 border-border/70 contrast-more:bg-surface focus-within:border-accent"
+	choose := func(list bool) func() {
+		return func() {
+			if list == c.list.Get() {
+				return
+			}
+			c.list.Set(list)
+			if err := c.saveView(list); err != nil {
+				c.notice.Set("无法保存视图偏好：" + err.Error())
+			}
+		}
 	}
-	if p.TLS {
-		info = append(info, "严格 TLS")
+	grid := iconButton("view-grid", "卡片视图", lucide.LayoutGrid(), choose(false))
+	list := iconButton("view-list", "列表视图", lucide.List(), choose(true))
+	grid.Selected = func() bool { return !c.list.Get() }
+	list.Selected = c.list.Get
+	grid.Class = "text-text-muted hover:bg-surface-hover selected:bg-surface selected:text-accent"
+	list.Class = grid.Class
+	grid.Style.Padding = core.Symmetric(6, 10)
+	list.Style.Padding = grid.Style.Padding
+	switcher := row(2, grid, list)
+	switcher.Class = "bg-inset border-border/60"
+	switcher.Style.Padding = core.All(3)
+	switcher.Style.CornerRadius = 9
+	switcher.Style.BorderWidth = 1
+	add := primary(button("add-device", "添加设备", lucide.Plus(), c.addDevice))
+	add.Style.Padding = core.Symmetric(9, 14)
+	add.Style.CornerRadius = 8
+	if compact {
+		box.Style.Width = core.Pct(100)
+		return core.View{Style: core.Style{Gap: 12}, Children: []core.Node{row(8, title, switcher, add), box}}
 	}
-	if p.SeparateDownloads {
-		info = append(info, "独立下载")
+	return row(12, title, box, switcher, add)
+}
+
+func (c *deviceCenter) library(cx *core.Scope, compact bool) core.Node {
+	columns := core.NewMemo(cx, func() int {
+		width := cx.Env().Window().Width
+		if c.list.Get() {
+			if width >= 780 {
+				return 2
+			}
+			return 1
+		}
+		return max(1, min(5, int((width-110)/255)))
+	})
+	padding := core.Points(26)
+	if compact {
+		padding = 14
 	}
-	if p.AutoReconnect {
-		info = append(info, "自动重连")
-	}
-	choose := func() { v.choose(p, loginPage) }
-	pick := button("", name, nil, choose)
-	pick.Style.FlexGrow = 1
-	pick.Style.FlexBasis = core.Pt(0)
-	pick.Style.JustifyContent = core.JustifyStart
-	pick.Style.Gap = 12
-	pick.Style.Padding = core.Symmetric(10, 12)
-	pick.Children = []core.Node{
-		core.Icon{Class: "text-accent", SVG: lucide.Monitor(), Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}},
-		core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 3}, Children: []core.Node{
-			core.Text{Content: name, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightMedium}},
-			core.Text{Content: strings.Join(info, " · "), Class: "text-text-muted", MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 12}},
+	body := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 18, Padding: core.All(padding)}, Children: []core.Node{
+		c.header(compact),
+		core.Show{When: func() bool { return c.notice.Get() != "" }, Then: func(*core.Scope) core.Node {
+			return row(6, core.Text{TestID: "center-notice", Class: danger, Style: core.Style{FontSize: 13, FlexGrow: 1, FlexBasis: core.Pt(0)}, ContentFunc: c.notice.Get}, iconButton("dismiss-notice", "关闭提示", lucide.X(), func() { c.notice.Set("") }))
 		}},
+		core.Dynamic(func(*core.Scope) core.Node { return c.collection(columns.Get()) }),
+	}}
+	layout := grow
+	if !compact {
+		layout.Direction = core.Row
 	}
+	return core.View{TestID: "device-center", Style: layout, Children: []core.Node{c.navigation(compact), body}}
+}
+
+func (c *deviceCenter) collection(cols int) core.Node {
+	profiles := app.Devices(c.devices.Get(), c.section.Get(), c.query.Get())
+	if len(profiles) == 0 {
+		return c.emptyDevices()
+	}
+	list := c.list.Get()
+	content := core.View{Style: core.Style{Gap: 16, Padding: core.Edges{Bottom: 8}}}
+	id := "device-grid"
+	if list {
+		id = "device-list"
+		content.Style.Gap = 7
+		for _, p := range profiles {
+			content.Children = append(content.Children, c.deviceTile(p, true, cols > 1))
+		}
+	} else {
+		for chunk := range slices.Chunk(profiles, cols) {
+			line := row(16)
+			line.Style.AlignItems = core.AlignStretch
+			for _, p := range chunk {
+				line.Children = append(line.Children, c.deviceTile(p, false, false))
+			}
+			for len(line.Children) < cols {
+				line.Children = append(line.Children, core.View{Style: grow})
+			}
+			content.Children = append(content.Children, line)
+		}
+	}
+	return core.Scroll{TestID: id, Style: grow, Children: []core.Node{content}}
+}
+
+func (c *deviceCenter) emptyDevices() core.Node {
+	label, symbol := "添加第一台设备", lucide.MonitorUp()
+	action := button("empty-quick", "快速连接", lucide.Zap(), c.newConnection)
+	if strings.TrimSpace(c.query.Get()) != "" {
+		label, symbol = "未找到匹配的设备", lucide.SearchX()
+		action = button("empty-clear", "清空搜索", nil, func() { c.query.Set("") })
+	} else if c.section.Get() != app.AllDevices {
+		label, symbol = "还没有收藏的设备", lucide.Star()
+		if c.section.Get() == app.RecentDevices {
+			label, symbol = "还没有最近连接的设备", lucide.Clock3()
+		}
+		action = button("empty-all", "查看全部设备", nil, func() { c.section.Set(app.AllDevices) })
+	} else {
+		add := primary(button("empty-add", "添加设备", lucide.Plus(), c.addDevice))
+		return core.View{TestID: "empty-devices", Style: core.Style{FlexGrow: 1, Gap: 16, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+			Children: []core.Node{icon(symbol, 48, teal), text(label, 18, ink), row(8, action, add)}}
+	}
+	action.Class = "text-accent hover:bg-secondary"
+	return core.View{TestID: "empty-devices", Style: core.Style{FlexGrow: 1, Gap: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+		Children: []core.Node{icon(symbol, 46, muted), text(label, 17, ink), action}}
+}
+
+// Keep the same cover when filtering, renaming or sorting a device.
+func (c *deviceCenter) artIndex(p app.Profile) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(p.ID))
+	return int(h.Sum32() % uint32(len(deviceCovers)))
+}
+
+func deviceLine(value string, style core.Style, class string) core.Text {
+	return core.Text{Content: value, Class: class, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: style}
+}
+
+func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
+	name, address := p.DisplayName(), p.DisplayAddress()
+	pick := buttonBase("device-info-"+p.ID, name, func() { c.showDetails(p) })
+	pick.Style.Padding = core.All(0)
+	pick.Style.Gap = 0
+	pick.Style.CornerRadius = 0
+	pick.Style.Direction = core.Column
+	pick.Style.AlignItems = core.AlignStretch
 	pick.Tooltip = text(address, 12, ink)
-	connect := iconButton("", "连接", lucide.ArrowRight(), choose)
-	connect.Class = "text-accent hover:bg-secondary"
-	more := desktopMenu("", "更多操作", lucide.Ellipsis(), nil,
-		desktopMenuItem("", "编辑连接", func() { v.choose(p, editPage) }),
-		desktopMenuItem("", "移除收藏", func() { v.changeFavorite(&p, nil) }))
-	more.Align = core.AlignEnd
-	entry := row(6, pick, connect, more)
-	entry.Style.Padding.Right = 8
-	entry.Style.CornerRadius = 8
-	if i%2 == 1 {
-		entry.Class = "bg-background/65 contrast-more:bg-background"
+	title := deviceLine(name, core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold}, ink)
+	if name == address {
+		address = proxyName(p.Proxy.Kind)
 	}
-	return entry
+	detail := deviceLine(address, core.Style{FontSize: 12}, muted)
+	identity := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 3}, Children: []core.Node{title, detail}}
+	copyRow := row(10, icon(lucide.Monitor(), 21, muted), identity)
+	copyRow.Style.Padding = core.Symmetric(10, 14)
+	if list {
+		pick.Style.FlexGrow, pick.Style.FlexBasis = 1, core.Pt(0)
+		if wide {
+			title.Style.FlexGrow, title.Style.FlexBasis = 1, core.Pt(0)
+			detail.Style.FlexGrow, detail.Style.FlexBasis = 1, core.Pt(0)
+			auth := deviceLine(authName(p.Auth), core.Style{FontSize: 12}, muted)
+			auth.Style.Width, auth.Style.TextAlign = core.Pt(110), core.TextAlignRight
+			identity = row(12, title, detail, auth)
+			identity.Style.FlexGrow, identity.Style.FlexBasis = 1, core.Pt(0)
+			copyRow.Children[1] = identity
+		}
+	} else {
+		pick.Children = []core.Node{deviceArt(c.artIndex(p), 118), core.Dynamic(func(*core.Scope) core.Node {
+			v := c.windows.Get()[p.ID]
+			if v == nil || v.active.Get().session == nil {
+				return nil
+			}
+			dot := core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: core.RGB(0x75eda2)}}
+			label := text("已连接", 11, "")
+			label.Style.Color = core.RGB(0xffffff)
+			live := row(6, dot, label)
+			live.TestID = "device-live-" + p.ID
+			live.Style.Position, live.Style.Top, live.Style.Left = core.Absolute, core.Pt(10), core.Pt(10)
+			live.Style.Background, live.Style.CornerRadius = core.RGBA(0x08172d, .84), 6
+			live.Style.Padding = core.Symmetric(4, 9)
+			return live
+		})}
+		copyRow.Style.Padding = core.Edges{Top: 12, Left: 14, Right: 14, Bottom: 4}
+	}
+	pick.Children = append(pick.Children, copyRow)
+	starLabel, starSymbol := "收藏", lucide.Star()
+	if p.Starred {
+		starLabel, starSymbol = "取消收藏", lucide.StarCheck()
+	}
+	star := toolbarButton("device-star-"+p.ID, starLabel, starSymbol, func() { c.updateDevice(p.ID, func(d *app.Profile) { d.Starred = !d.Starred }) })
+	star.Selected = func() bool { return p.Starred }
+	star.Class = "text-text-muted hover:bg-surface-hover selected:text-accent selected:bg-secondary"
+	del := desktopMenuItem("device-remove-"+p.ID, "删除设备", func() { c.confirmRemoval(p) })
+	del.Disabled = func() bool { return c.deviceOpen(p) }
+	more := desktopMenu("device-more-"+p.ID, "更多操作", lucide.Ellipsis(), nil,
+		desktopMenuItem("device-edit-"+p.ID, "编辑设备", func() { c.editDevice(p) }),
+		desktopMenuItem("device-copy-"+p.ID, "复制设备", func() { c.duplicateDevice(p) }), del)
+	if autoLogin(p) {
+		manual := desktopMenuItem("manual-login-"+p.ID, "手动登录", func() { c.choose(p, loginPage) })
+		manual.Disabled = func() bool { return c.deviceOpen(p) }
+		more.Children = append([]core.Node{manual}, more.Children...)
+	}
+	more.Align = core.AlignEnd
+	more.Class = "text-text-muted hover:bg-surface-hover aria-expanded:bg-secondary"
+	connect := core.Dynamic(func(*core.Scope) core.Node {
+		label := "连接"
+		var symbol *core.SVG
+		if v := c.windows.Get()[p.ID]; v != nil {
+			label, symbol = "显示窗口", lucide.ArrowUpRight()
+			if list {
+				label = "查看"
+				symbol = nil
+			}
+			if v.active.Get().session == nil {
+				label = "连接中"
+			}
+		}
+		b := button("device-connect-"+p.ID, label, symbol, func() { c.connectDevice(p) })
+		b.Class = "text-accent bg-surface border-border/80 hover:bg-secondary"
+		b.Style.Padding = core.Symmetric(5, 14)
+		b.Style.BorderWidth = 1
+		if list && c.deviceOpen(p) {
+			b.Class = "text-accent bg-secondary border-accent/40 hover:bg-surface-hover"
+		}
+		return b
+	})
+	tile := core.View{TestID: "device-" + p.ID, Class: glassSurface, Style: core.Style{Overflow: core.Hidden, CornerRadius: 11, BorderWidth: 1}}
+	if list {
+		tile.Style.Direction, tile.Style.AlignItems = core.Row, core.AlignCenter
+		tile.Style.Padding = core.Edges{Top: 5, Bottom: 5, Right: 10}
+		tile.Children = []core.Node{pick, star, more, connect}
+	} else {
+		tile.Style.FlexGrow, tile.Style.FlexBasis = 1, core.Pt(0)
+		actions := row(3, star, more, core.View{Style: grow}, connect)
+		actions.Style.Padding = core.Edges{Left: 8, Right: 12, Top: 4, Bottom: 10}
+		tile.Children = []core.Node{pick, actions}
+	}
+	return tile
 }

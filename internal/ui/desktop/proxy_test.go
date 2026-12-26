@@ -88,10 +88,11 @@ func TestProxyFavorites(t *testing.T) {
 	a.Press("id:new")
 	a.Press("id:show-favorites")
 	a.Press("role:button localhost:5900")
+	a.Press("id:detail-connect")
 	if a.Find("id:proxy-key").Text != want.KeyFile || a.Find("id:proxy-password").Text != "" {
 		t.Fatal("proxy was not restored without secrets")
 	}
-	a.Press("id:favorite")
+	removeSavedDevice(a)
 	if saved, err := app.LoadProfiles(); err != nil || len(saved) != 0 {
 		t.Fatal("favorite no longer matches original settings", err)
 	}

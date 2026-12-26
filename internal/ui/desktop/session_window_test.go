@@ -1,0 +1,246 @@
+package desktop
+
+import (
+	"bytes"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func windowTestCenter(t *testing.T) (*nsgotest.App, net.Listener) {
+	t.Helper()
+	switch nsgotest.Target() {
+	case "", "macos", "windows", "linux":
+	default:
+		t.Skip("requires desktop windows")
+	}
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	ln.SetDeadline(time.Now().Add(15 * time.Second))
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	// Two saved devices can use the same endpoint. Their windows belong
+	// to the device IDs, independently of how either desktop identifies itself.
+	profiles := []app.Profile{
+		{ID: "a", Name: "工作室", Host: host, Port: port},
+		{ID: "b", Name: "测试机", Host: host, Port: port},
+	}
+	a := nsgotest.StartApp(t, func(cx *core.Scope) {
+		cx.SetMainView(func(cx *core.Scope) core.Node {
+			c := newDeviceCenter(cx, profiles, nil)
+			c.save = func([]app.Profile) error { return nil }
+			return c.view()
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}), nsgotest.Size(1120, 740))
+	return a, ln
+}
+
+func TestSessionWindows(t *testing.T) {
+	a, ln := windowTestCenter(t)
+	center := a.Surface("index:0")
+	const timeout = 4 * time.Second
+	connect := func(id, name string) (*nsgotest.Surface, testpeer.Peer) {
+		t.Helper()
+		a.Press("id:device-connect-" + id)
+		a.Type("id:password", "test")
+		a.Press("id:connect")
+		peer := testpeer.Accept(t, ln, 3)
+		peer.SetDeadline(time.Now().Add(30 * time.Second)) // Allow time for native menu and window transitions.
+		w := a.Surface("title:" + name)
+		w.WaitFor("id:more-menu", timeout)
+		if w.Find("id:session-name").Text != name || a.Exists("id:password") {
+			t.Fatal("session did not get its own title and window")
+		}
+		return w, peer
+	}
+	windowAction := func(w *nsgotest.Surface, want nsgotest.WindowAction) {
+		t.Helper()
+		if nsgotest.Target() != "" {
+			return
+		}
+		if commands := w.Window(); len(commands) == 0 || commands[len(commands)-1].Action != want {
+			t.Fatalf("expected window action %q, got %v", want, commands)
+		}
+	}
+	refresh := func(w *nsgotest.Surface, peer testpeer.Peer) {
+		t.Helper()
+		w.Press("id:more-menu")
+		w.Press("id:refresh-screen")
+		peer.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	}
+	first, p := connect("a", "工作室")
+	second, q := connect("b", "测试机")
+	refresh(first, p)
+	refresh(second, q)
+	a.WaitFor("id:device-live-a", timeout)
+	a.WaitFor("id:device-live-b", timeout)
+	if nsgotest.Target() != "" {
+		first.Screenshot("devices-session")
+		a.Screenshot("devices-open")
+	}
+	a.Press("id:devices-recent")
+	if !a.Exists("id:device-a") || !a.Exists("id:device-b") {
+		t.Fatal("successful sessions missing from recent devices")
+	}
+
+	var before int
+	if nsgotest.Target() == "" {
+		before = len(first.Window())
+	}
+	a.Press("id:device-connect-a")
+	if len(a.Surfaces()) != 3 || nsgotest.Target() == "" && len(first.Window()) <= before || a.Exists("id:password") {
+		t.Fatal("opening the first device again should focus its existing window")
+	}
+	windowAction(first, nsgotest.WindowOrderFront)
+	a.Press("id:device-info-a")
+	if !a.Find("id:detail-remove").Props.Disabled || a.Find("id:detail-edit").Props.Disabled {
+		t.Fatal("an open device should allow editing but prevent removal")
+	}
+	a.Press("id:close-details")
+	if center.Close() {
+		t.Fatal("closing the center ended the app during a session")
+	}
+	windowAction(center, nsgotest.WindowHide)
+	first.Press("id:more-menu")
+	first.Press("id:show-center")
+	windowAction(center, nsgotest.WindowOrderFront)
+	center.Close()
+	windowAction(center, nsgotest.WindowHide)
+
+	// A native close and an explicit disconnect must release just their
+	// own connection. Only the last one should reopen the hidden center.
+	first.Close()
+	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 2 })
+	if _, err := p.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("first connection remained open after its window closed: %v", err)
+	}
+	windowAction(center, nsgotest.WindowHide)
+	refresh(second, q)
+	second.Press("id:more-menu")
+	second.Press("id:disconnect")
+	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
+	if _, err := q.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("disconnect left the second connection open: %v", err)
+	}
+	windowAction(center, nsgotest.WindowOrderFront)
+	if !center.Exists("id:device-connect-a") || !center.Exists("id:device-connect-b") || center.Exists("id:error") {
+		t.Fatal("device center did not return to the library")
+	}
+}
+
+func TestSessionWindowFailureKeepsDraft(t *testing.T) {
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Type("id:password", "test")
+	a.Press("id:connect")
+	// Hold the first handshake until the user has edited the second form.
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	a.Surface("title:工作室").WaitFor("id:connecting", time.Second)
+	a.Press("id:device-info-b")
+	a.Press("id:detail-edit")
+	a.Clear("id:name")
+	a.Type("id:name", "未保存的草稿")
+	conn.Close()
+	a.WaitUntil(4*time.Second, func() bool { return len(a.Surfaces()) == 1 })
+	if a.Find("id:name").Text != "未保存的草稿" || a.Exists("id:error") || !a.Exists("id:update-favorite") {
+		t.Fatal("a failed background session replaced the current draft or its message")
+	}
+	a.Press("id:cancel-edit")
+	if msg := a.Find("id:center-notice").Text; !strings.Contains(msg, "工作室") || !strings.Contains(msg, "连接失败") {
+		t.Fatal("the failed session was not identified in the device center")
+	}
+}
+
+func TestSessionWindowRetryAndCancel(t *testing.T) {
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Type("id:password", "test")
+	a.Press("id:connect")
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	a.WaitFor("id:error", 4*time.Second)
+	if a.Find("id:password").Text != "" || a.Find("id:name").Text != "工作室" {
+		t.Fatal("a failed session should return to its own login without the password")
+	}
+	a.Press("id:connect")
+	conn, err = ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:connecting", time.Second)
+	w.Press("id:cancel")
+	a.WaitUntil(4*time.Second, func() bool { return len(a.Surfaces()) == 1 })
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("cancel did not close connection: %v", err)
+	}
+	a.Press("id:devices-recent")
+	if !a.Exists("id:empty-devices") || a.Exists("id:password") {
+		t.Fatal("failed or canceled dials must not enter recent devices")
+	}
+}
+
+func TestSessionWindowRememberedDevice(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("use only the in-memory credential store")
+	}
+	a, ln := windowTestCenter(t)
+	const timeout = 3 * time.Second
+	a.Press("id:device-connect-a")
+	a.Press("id:advanced")
+	chooseAuth(t, a, "VNC 密码")
+	a.Press("id:favorite")
+	a.Press("id:remember-password")
+	a.Type("id:password", "verified")
+	a.Press("id:connect")
+	first, initial := passwordLogin(t, ln, true)
+	closeSession := func(p testpeer.Peer) {
+		t.Helper()
+		w := a.Surface("title:工作室")
+		w.WaitFor("id:more-menu", timeout)
+		w.Press("id:more-menu")
+		w.Press("id:disconnect")
+		a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
+		p.Close()
+	}
+	closeSession(first)
+	if len(a.Secrets.Items()) != 1 {
+		t.Fatal("successful device login did not store the credential")
+	}
+	a.Press("id:device-connect-a")
+	if a.Exists("id:password") {
+		t.Fatal("expected direct login for remembered device")
+	}
+	second, again := passwordLogin(t, ln, true)
+	if !bytes.Equal(initial, again) {
+		t.Fatal("remembered device lost its credential")
+	}
+	closeSession(second)
+	a.Press("id:device-more-a")
+	a.Press("id:manual-login-a")
+	a.Press("id:remember-password")
+	a.WaitUntil(timeout, func() bool { return len(a.Secrets.Items()) == 0 })
+	a.Press("id:show-favorites")
+	a.Press("id:device-connect-a")
+	if !a.Exists("id:password") || a.Find("id:password").Text != "" {
+		t.Fatal("expected manual login after forgetting a credential")
+	}
+}

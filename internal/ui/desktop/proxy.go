@@ -48,17 +48,17 @@ func proxyName(kind string) string {
 	}
 }
 
-func (v *viewer) proxyOptions(cx *core.Scope) core.Node {
-	f := v.proxy
+func (c *deviceCenter) proxyOptions(cx *core.Scope) core.Node {
+	f := c.proxy
 	kind := f.kind.Get()
 	choice := func(id, mode, port string) core.Node {
 		b := button("proxy-"+id, proxyName(mode), nil, func() {
 			if mode != kind {
 				f.load(proxy.Config{Kind: mode, Port: port})
-				v.msg.Set("")
+				c.msg.Set("")
 			}
 		})
-		b.Disabled = v.busy.Get
+		b.Disabled = c.busy.Get
 		b.Style.FlexGrow = 1
 		b.Style.FlexBasis = core.Pt(0)
 		if mode == kind {
@@ -82,12 +82,12 @@ func (v *viewer) proxyOptions(cx *core.Scope) core.Node {
 	user := field("proxy-user", userHint, f.user)
 	pass := field("proxy-password", "仅用于本次连接", f.password)
 	pass.Masked = true
-	v.loginFields(&host, &port, &user, &pass)
+	c.loginFields(&host, &port, &user, &pass)
 	portField := labeled("端口", port)
 	portField.Style.FlexBasis, portField.Style.FlexGrow = core.Pt(80), 0
 	form := core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
 		modes, row(12, labeled(proxyName(kind)+" 服务器", host), portField),
-		v.credentialFields(cx, labeled("代理用户名", user), labeled(passwordLabel, pass)),
+		c.credentialFields(cx, labeled("代理用户名", user), labeled(passwordLabel, pass)),
 	}}
 	if kind == proxy.SSH {
 		key := field("proxy-key", "可选，例如 ~/.ssh/id_ed25519", f.keyFile)
@@ -98,23 +98,23 @@ func (v *viewer) proxyOptions(cx *core.Scope) core.Node {
 			}
 			f.keyFile.Set(path)
 		}
-		v.loginFields(&key)
+		c.loginFields(&key)
 		pick := button("proxy-browse", "选择私钥", lucide.FolderOpen(), func() {
 			cx.PickFiles(core.PickFilesOptions{Title: "选择 SSH 私钥", Button: "选择"}, func(files []core.File, err error) {
 				if err != nil {
-					v.msg.Set(err.Error())
+					c.msg.Set(err.Error())
 				} else if len(files) > 0 {
 					f.keyFile.Set(files[0].Path)
 				}
 			})
 		})
-		pick.Disabled = v.busy.Get
+		pick.Disabled = c.busy.Get
 		key.Style.FlexGrow, key.Style.FlexBasis = 1, core.Pt(0)
 		form.Children = append(form.Children, row(10, key, pick))
-		if v.page.Get() != editPage {
+		if !c.editingSettings() {
 			form.Children = append(form.Children, text("密码和私钥均留空时使用 SSH Agent。首次连接或密钥变化时请核对指纹。", 12, muted))
 		}
-	} else if v.page.Get() != editPage {
+	} else if !c.editingSettings() {
 		form.Children = append(form.Children, text("SOCKS5 不加密代理密码。仅在可信网络使用，匿名代理请留空账号和密码。", 12, muted))
 	}
 	return form

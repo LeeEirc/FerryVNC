@@ -4,16 +4,16 @@ package app
 import (
 	"strings"
 
-	"github.com/LeeEirc/FerryVNC/internal/config"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 )
 
-const FavoritesFile = "favorites.json"
-
 // Password deliberately has no place in the persisted schema.
 type Profile struct {
+	ID                string `json:",omitempty"`
+	Starred           bool   `json:",omitempty"`
+	LastConnected     int64  `json:",omitempty"` // Unix seconds, zero before the first successful session.
 	Name              string `json:",omitempty"`
 	Host, Port, User  string
 	Auth              rfb.AuthMode `json:",omitempty"`
@@ -66,9 +66,10 @@ func (p Profile) Normalized() Profile {
 	return p
 }
 
-// Password storage preferences do not distinguish two
+// Device metadata and password storage preferences do not distinguish two
 // otherwise identical saved connections.
 func (p Profile) favoriteKey() Profile {
+	p.ID, p.Starred, p.LastConnected = "", false, 0
 	p.RememberPassword = false
 	return p.Normalized()
 }
@@ -98,17 +99,4 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 		Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS,
 		ViewOnly: p.ViewOnly, Files: p.Files, SeparateDownloads: p.SeparateDownloads,
 	}, nil
-}
-
-func LoadProfiles() ([]Profile, error) {
-	var profiles []Profile
-	err := config.Load(FavoritesFile, &profiles)
-	for i := range profiles {
-		profiles[i] = profiles[i].Normalized()
-	}
-	return profiles, err
-}
-
-func SaveProfiles(profiles []Profile) error {
-	return config.Save(FavoritesFile, profiles)
 }
