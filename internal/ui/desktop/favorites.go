@@ -65,7 +65,7 @@ func (c *deviceCenter) navigation(compact bool) core.View {
 }
 
 func (c *deviceCenter) header(compact bool) core.View {
-	title := core.Text{Class: ink, Style: core.Style{FontSize: 22, FontWeight: core.FontWeightSemibold, FlexGrow: 1}, ContentFunc: func() string { return sections[c.section.Get()].label }}
+	title := core.Text{Class: ink, Style: pageType.Merge(core.Style{FlexGrow: 1}), ContentFunc: func() string { return sections[c.section.Get()].label }}
 	search := field("device-search", "搜索名称或地址", c.query)
 	search.Label = "搜索设备"
 	search.Style.FlexGrow = 1
@@ -217,20 +217,27 @@ func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
 	pick.Style.Direction = core.Column
 	pick.Style.AlignItems = core.AlignStretch
 	pick.Tooltip = text(address, 12, ink)
-	title := deviceLine(name, core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold}, ink)
-	if name == address {
-		address = proxyName(p.Proxy.Kind)
+	size := core.Points(16)
+	if list {
+		size = 14
 	}
-	detail := deviceLine(address, core.Style{FontSize: 12}, muted)
-	identity := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 3}, Children: []core.Node{title, detail}}
-	copyRow := row(10, icon(lucide.Monitor(), 21, muted), identity)
+	title := deviceLine(name, deviceNameType(size), ink)
+	detail := deviceLine(address, addressType, muted)
+	if name == address {
+		detail = deviceLine(proxyName(p.Proxy.Kind), fieldLabelType, muted)
+	}
+	// Chinese names, IP addresses and route labels use different faces.
+	// Reserve matching lines to align the action rows across each card grid.
+	title.Style.LineHeight, detail.Style.LineHeight = size+6, 18
+	identity := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 2}, Children: []core.Node{title, detail}}
+	copyRow := row(12, icon(lucide.Monitor(), 20, muted), identity)
 	copyRow.Style.Padding = core.Symmetric(10, 14)
 	if list {
 		pick.Style.FlexGrow, pick.Style.FlexBasis = 1, core.Pt(0)
 		if wide {
 			title.Style.FlexGrow, title.Style.FlexBasis = 1, core.Pt(0)
 			detail.Style.FlexGrow, detail.Style.FlexBasis = 1, core.Pt(0)
-			auth := deviceLine(authName(p.Auth), core.Style{FontSize: 12}, muted)
+			auth := deviceLine(authName(p.Auth), fieldLabelType, muted)
 			auth.Style.Width, auth.Style.TextAlign = core.Pt(110), core.TextAlignRight
 			identity = row(12, title, detail, auth)
 			identity.Style.FlexGrow, identity.Style.FlexBasis = 1, core.Pt(0)
@@ -252,7 +259,7 @@ func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
 			live.Style.Padding = core.Symmetric(4, 9)
 			return live
 		})}
-		copyRow.Style.Padding = core.Edges{Top: 12, Left: 14, Right: 14, Bottom: 4}
+		copyRow.Style.Padding = core.Edges{Top: 14, Left: 16, Right: 16, Bottom: 5}
 	}
 	pick.Children = append(pick.Children, copyRow)
 	starLabel, starSymbol := "收藏", lucide.Star()

@@ -80,12 +80,12 @@ func (info sessionInfo) liveStatus(cx *core.Scope) core.Group {
 
 	number := func(id string, value func() string) core.Text {
 		return core.Text{TestID: id, Class: ink, ContentFunc: value, MaxLines: 1,
-			Style: core.Style{FontSize: 12, FontVariant: core.FontTabularNums}}
+			Style: metricType}
 	}
 	duration := number("session-duration", func() string { return values.Get().duration })
 	duration.Class = detailLabel
 	status := row(7, core.View{Class: "bg-accent", Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4}},
-		core.Text{Content: "已连接", Class: ink, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, FlexGrow: 1}}, duration)
+		core.Text{Content: "已连接", Class: ink, Style: sectionType.Merge(core.Style{FlexGrow: 1})}, duration)
 	network := infoRow("网络", core.Text{TestID: "network-status", ContentFunc: func() string { return values.Get().network }})
 	network.Tooltip = text("直连时显示系统提供的 TCP 往返时间", 12, ink)
 	metric := func(label string, svg *core.SVG, value core.Text) core.View {

@@ -81,7 +81,7 @@ func (c *deviceCenter) view() core.Node {
 		compact := core.NewMemo(cx, func() bool { return cx.Env().Window().Width < 650 })
 		return core.Group{core.Dynamic(func(cx *core.Scope) core.Node { return c.library(cx, compact.Get()) }), core.Dynamic(c.drawer)}
 	})
-	return core.View{ClassFunc: func() string { return windowBackground(c.cx) }, Style: grow, Children: []core.Node{content}}
+	return core.View{ClassFunc: func() string { return windowBackground(c.cx) }, Style: windowStyle, Children: []core.Node{content}}
 }
 
 func (c *deviceCenter) drawer(cx *core.Scope) core.Node {

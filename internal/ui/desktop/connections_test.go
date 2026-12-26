@@ -45,6 +45,12 @@ func TestConnectionLibrary(t *testing.T) {
 	if nsgotest.Target() != "" {
 		a.Screenshot("favorites")
 	}
+	top := a.Find("id:device-connect-a").Bounds().Origin.Y
+	for _, id := range []string{"b", "c"} {
+		if y := a.Find("id:device-connect-" + id).Bounds().Origin.Y; y < top-1 || y > top+1 {
+			t.Fatalf("card actions shifted between a Chinese name and a bare endpoint: %v vs %v", top, y)
+		}
+	}
 	if !a.Exists("text:studio.local:5900") {
 		t.Fatal("named favorite lost the endpoint", a.Dump())
 	}

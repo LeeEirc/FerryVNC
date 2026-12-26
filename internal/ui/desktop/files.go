@@ -483,12 +483,12 @@ func (p *filePanel) entry(e uvft.Entry) core.Node {
 		b.Style.FlexBasis = core.Pt(0)
 		return row(0, pick, b)
 	}
-	b.Children = []core.Node{check, icon(lucide.File(), 15, muted), label, text(byteSize(e.Size), 12, muted)}
+	b.Children = []core.Node{check, icon(lucide.File(), 15, muted), label, core.Text{Content: byteSize(e.Size), Style: metricType, Class: muted}}
 	return b
 }
 
 func (p *filePanel) view(cx *core.Scope) core.Node {
-	title := core.Text{Class: "text-text", Content: "远端文件", Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, FlexGrow: 1}}
+	title := core.Text{Class: "text-text", Content: "远端文件", Style: sectionType.Merge(core.Style{FlexGrow: 1})}
 	pin := core.Show{When: p.canPin, Then: func(*core.Scope) core.Node {
 		b := iconButton("pin-files", "", lucide.Pin(), func() {
 			p.blur()
@@ -607,7 +607,7 @@ func (p *filePanel) transferRate(cx *core.Scope) *core.Signal[taskRate] {
 
 func (p *filePanel) taskView(cx *core.Scope) core.Node {
 	rate := p.transferRate(cx)
-	title := core.Text{Class: "text-text", TestID: "tasks", Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold},
+	title := core.Text{Class: "text-text", TestID: "tasks", Style: sectionType,
 		ContentFunc: func() string {
 			_ = p.revision.Get()
 			if len(p.tasks) == 0 {
@@ -724,7 +724,7 @@ func (p *filePanel) taskRow(t *session.Task, rate *core.Signal[taskRate]) core.N
 	if st.Ignored > 0 {
 		ignored = fmt.Sprintf(" · 已略过 %d 个隐藏项、链接或特殊文件", st.Ignored)
 	}
-	detail := core.Text{Class: muted, Style: core.Style{FontSize: 12, FontVariant: core.FontTabularNums}, ContentFunc: func() string {
+	detail := core.Text{Class: muted, Style: metricType, ContentFunc: func() string {
 		done, speed := st.Done, ""
 		if st.State == session.Running {
 			if sample := rate.Get(); sample.task == t {

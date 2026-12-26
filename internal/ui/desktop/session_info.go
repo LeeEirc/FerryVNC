@@ -22,7 +22,7 @@ type sessionInfo struct {
 
 func (info sessionInfo) title(open *core.Signal[bool]) core.Node {
 	name := core.Text{TestID: "session-name", Content: info.profile.DisplayName(), Class: ink, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle,
-		Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, FlexShrink: core.Shrink(1)}}
+		Style: deviceNameType(15).Merge(core.Style{FlexShrink: core.Shrink(1)})}
 	trigger := iconButtonSize("session-info", "连接信息", lucide.Info(), 17, 7, func() { open.Set(!open.Get()) })
 	trigger.Style.FlexShrink = core.NoShrink
 	trigger.Class = "text-text-muted hover:bg-surface-hover hover:text-text aria-expanded:bg-secondary aria-expanded:text-accent"
@@ -166,12 +166,12 @@ func (info sessionInfo) details(cx *core.Scope) core.Node {
 	divider := core.View{Class: "bg-text/15", Style: core.Style{Height: core.Pt(1)}}
 	return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
 		info.liveStatus(cx),
-		infoRow("地址", core.Text{TestID: "address", Content: profile.DisplayAddress(), MaxLines: 3, Selectable: core.SelectableOn}),
+		infoRow("地址", core.Text{TestID: "address", Style: addressType, Content: profile.DisplayAddress(), MaxLines: 3, Selectable: core.SelectableOn}),
 		infoRow("协议", core.Text{TestID: "protocol", Content: protocol, MaxLines: 2}),
 		extensionRow,
 		infoRow("认证方式", core.Text{TestID: "authentication", Content: auth, MaxLines: 2}),
 		infoRow("VNC 加密", core.Text{TestID: "encryption", Content: connectionSecurity(s)}),
-		infoRow("画面", core.Text{TestID: "dimensions", ContentFunc: info.dimensions}),
+		infoRow("画面", core.Text{TestID: "dimensions", Style: core.Style{FontVariant: core.FontTabularNums}, ContentFunc: info.dimensions}),
 		infoRow("权限", core.Text{Content: mode}),
 		divider,
 		infoRow("文件传输", core.Text{ContentFunc: info.fileStatus}),
@@ -183,6 +183,6 @@ func (info sessionInfo) details(cx *core.Scope) core.Node {
 func infoRow(label string, value core.Text) core.View {
 	value.Class = ink
 	value.MaxLines, value.EllipsizeMode = max(1, value.MaxLines), core.EllipsizeMiddle
-	value.Style = core.Style{FontSize: 13, TextAlign: core.TextAlignRight, FlexGrow: 1, FlexBasis: core.Pt(0)}
-	return row(10, text(label, 13, detailLabel), value)
+	value.Style = core.Style{FontSize: 13, TextAlign: core.TextAlignRight, FlexGrow: 1, FlexBasis: core.Pt(0)}.Merge(value.Style)
+	return row(10, core.Text{Content: label, Class: detailLabel, Style: fieldLabelType}, value)
 }

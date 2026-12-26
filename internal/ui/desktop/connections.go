@@ -34,7 +34,7 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	back.Class = "text-accent hover:bg-secondary"
 	fresh := iconButton("new", "重置为新连接", lucide.RotateCcw(), c.newConnection)
 	fresh.Disabled = c.busy.Get
-	heading := core.Text{Class: "text-text", Style: core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold, FlexGrow: 1}, ContentFunc: func() string {
+	heading := core.Text{Class: "text-text", Style: panelType.Merge(core.Style{FlexGrow: 1}), ContentFunc: func() string {
 		if c.page.Get() == addPage {
 			return "添加设备"
 		}
@@ -122,7 +122,7 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 	show := buttonBase("advanced", label, func() { c.advanced.Set(!c.advanced.Get()) })
 	show.Children = []core.Node{icon(chevron, 16, ""), core.Text{
 		Content: label, MaxLines: 1, EllipsizeMode: core.EllipsizeTail,
-		Style: core.Style{FontSize: 13, FontWeight: core.FontWeightMedium, FlexShrink: core.Shrink(1)},
+		Style: actionType.Merge(core.Style{FlexShrink: core.Shrink(1)}),
 	}}
 	show.Disabled = c.busy.Get
 	show.Expanded = c.advanced.Get

@@ -32,7 +32,7 @@ func button(id, label string, svg *core.SVG, click func()) base.Button {
 	if svg != nil {
 		b.Children = append(b.Children, icon(svg, 16, ""))
 	}
-	b.Children = append(b.Children, core.Text{Content: label, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightMedium}, MaxLines: 1})
+	b.Children = append(b.Children, core.Text{Content: label, Style: actionType, MaxLines: 1})
 	return b
 }
 
@@ -80,7 +80,7 @@ func field(id, hint string, value *core.Signal[string]) core.Input {
 func labeled(label string, input core.Input) core.View {
 	input.Label = label
 	return core.View{Style: core.Style{Gap: 5, FlexGrow: 1, FlexBasis: core.Pt(0)}, Children: []core.Node{
-		core.Text{Class: "text-text", Content: label, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightMedium}}, input,
+		core.Text{Class: detailLabel, Content: label, Style: fieldLabelType}, input,
 	}}
 }
 
