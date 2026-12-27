@@ -1,5 +1,7 @@
 # FerryVNC
 
+<img src="assets/Icon.png" align="right" width="96" height="96" alt="">
+
 [English](README.md) | 简体中文
 
 FerryVNC 是一款跨平台 VNC 客户端，支持 macOS（Apple 芯片）、Linux（x64、arm64）和 Windows（x64）。Linux 下支持 X11 和 Wayland。

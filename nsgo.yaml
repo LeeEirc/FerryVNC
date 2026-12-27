@@ -2,6 +2,13 @@ name: FerryVNC
 id: io.github.leeeirc.ferryvnc
 version: 0.1.0
 
+icon:
+  png: assets/Icon.png
+  apple: assets/AppIcon.icns
+
+macos:
+  dmg_icon: assets/AppIcon.icns
+
 dev:
   target: native
   hot_reload: true

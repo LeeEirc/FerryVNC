@@ -1,5 +1,7 @@
 # FerryVNC
 
+<img src="assets/Icon.png" align="right" width="96" height="96" alt="">
+
 English | [简体中文](README.zh-CN.md)
 
 FerryVNC is a cross-platform VNC client for macOS (Apple silicon), Linux (x64 and arm64), and Windows (x64). On Linux, it supports both X11 and Wayland.
