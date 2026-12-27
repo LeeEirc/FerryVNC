@@ -86,8 +86,12 @@ jobs:
           - os: windows-latest
             target: windows_x64
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -105,12 +109,59 @@ jobs:
           scripts/test-x11vnc.sh
           xvfb-run -a dbus-run-session -- go tool nsgo test -target linux -run TestConnectRetry ./internal/ui/desktop
       - name: Build installers
+        id: build
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_READY: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE != '' }}
+          SIGNPANEL_READY: >-
+            ${{ runner.os == 'Windows' && (secrets.SIGNPANEL_URL != '' || vars.SIGNPANEL_URL != '') &&
+                secrets.SIGNPANEL_API_TOKEN != '' }}
         shell: bash
         run: |
+          # Keep a complete, independent package even if a signing service fails.
           scripts/build.sh "${{ matrix.target }}" -version "$VERSION" -build-number "$GITHUB_RUN_NUMBER"
-          app="dist/FerryVNC-$VERSION-${{ matrix.target }}"
+          echo "apple=$APPLE_READY" >> "$GITHUB_OUTPUT"
+          echo "windows=$SIGNPANEL_READY" >> "$GITHUB_OUTPUT"
+      - name: Sign macOS installer and optionally notarize
+        if: steps.build.outputs.apple == 'true'
+        id: macos
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/build-macos-signed.sh
+      - name: Sign Windows installer with SignPanel
+        if: steps.build.outputs.windows == 'true'
+        id: windows
+        continue-on-error: true
+        timeout-minutes: 65
+        env:
+          SIGNPANEL_URL: ${{ secrets.SIGNPANEL_URL || vars.SIGNPANEL_URL }}
+          SIGNPANEL_API_TOKEN: ${{ secrets.SIGNPANEL_API_TOKEN }}
+        shell: bash
+        run: |
+          scripts/build.sh windows_x64 -version "$VERSION" -build-number "$GITHUB_RUN_NUMBER" \
+            -output build/signed -sign-command 'pwsh -NoProfile -NonInteractive -File scripts/sign-windows.ps1 -InputFile %1'
+      - name: Select installer and test bundled TurboJPEG
+        id: package
+        shell: bash
+        env:
+          SIGNED: ${{ steps.macos.outcome == 'success' || steps.windows.outcome == 'success' }}
+        run: |
+          output=dist
+          if [[ "$SIGNED" == true ]]; then
+            output=build/signed
+          elif [[ "$RUNNER_OS" != Linux ]]; then
+            echo "::warning::No verified $RUNNER_OS signature. Publishing the unsigned installer."
+            scripts/mark-unsigned.sh "$RUNNER_OS" "$VERSION"
+            echo 'suffix=-unsigned' >> "$GITHUB_OUTPUT"
+          fi
+          echo "output=$output" >> "$GITHUB_OUTPUT"
+          app="$output/FerryVNC-$VERSION-${{ matrix.target }}"
           # Exercise the shipped binary with cgo disabled. Keep the probe
           # outside the app so the installer's signed files stay intact.
           probe=build/check
@@ -128,8 +179,8 @@ jobs:
           grep -q '^--- PASS: TestDecoder ' build/decoder.log
       - uses: actions/upload-artifact@v7
         with:
-          name: FerryVNC-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
-          path: dist/releases/ferryvnc-*
+          name: FerryVNC-${{ needs.prepare.outputs.version }}-${{ matrix.target }}${{ steps.package.outputs.suffix }}
+          path: ${{ steps.package.outputs.output }}/releases/ferryvnc-*
           if-no-files-found: error
           compression-level: 0
 
@@ -161,6 +212,16 @@ jobs:
           assets=()
           for file in "$prefix"-macos-arm64.dmg "$prefix"-windows-x64-setup.exe \
                       "$prefix"-linux-{x64,arm64}.{deb,pkg.tar.gz,AppImage,AppImage.zsync}; do
+            if [[ "$file" == *.dmg || "$file" == *.exe ]]; then
+              unsigned="${file%.*}-unsigned.${file##*.}"
+              if [[ -e "$unsigned" ]]; then
+                if [[ -e "$file" ]]; then
+                  echo "::error::Found both signed and unsigned installers for $file"
+                  exit 1
+                fi
+                file=$unsigned
+              fi
+            fi
             if [[ ! -s "$file" || ! -s "$file.sha256" ]]; then
               echo "::error::Missing release file or checksum for $file"
               exit 1

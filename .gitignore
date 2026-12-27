@@ -5,3 +5,6 @@
 /nsgo-natives.yaml
 .nsgo/
 dist/
+*.p12
+*.pfx
+*.p8

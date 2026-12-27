@@ -82,7 +82,7 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 只有匿名 TLS 需要本机提供支持匿名密钥交换的 GnuTLS 运行库，安装包未附带。缺少运行库时，自动协商会跳过匿名 TLS，仍可能选用未加密的方式。请使用与客户端架构相同的版本。
 
-- macOS 可通过 Homebrew 安装 `gnutls`，也可使用 MacPorts 的 `/opt/local/lib/libgnutls.30.dylib`。
+- macOS 可通过 Homebrew 安装 `gnutls`，也可使用 MacPorts 的 `/opt/local/lib/libgnutls.30.dylib`。公证版启用了 Hardened Runtime，[库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)可能阻止加载外置 GnuTLS。请在连接信息中核对实际加密方式。
 - Linux 需能加载 `libgnutls.so.30`。
 - Windows 需将可信来源的 `libgnutls-30.dll` 及其依赖放在 FerryVNC 可执行文件所在目录。
 
@@ -246,7 +246,7 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 
 客户端通过 purego 优先加载随包的 TurboJPEG，macOS 和 Linux 也会查找系统安装路径。库不可用或原生解码失败时回退到 Go 标准库。仅测试 Go 解码路径可运行 `CGO_ENABLED=0 go test -tags no_turbojpeg ./...`。单独关闭 cgo 仍可使用 TurboJPEG。
 
-应用位于 `dist/FerryVNC-<版本>-<目标>/`。macOS 可打开 `FerryVNC.app`，Linux 可直接运行 `FerryVNC`。安装包和 SHA-256 校验文件位于 `dist/releases/`。当前安装包未做发行签名或公证。
+应用位于 `dist/FerryVNC-<版本>-<目标>/`。macOS 可打开 `FerryVNC.app`，Linux 可直接运行 `FerryVNC`。安装包和 SHA-256 校验文件位于 `dist/releases/`。以上本地命令默认不做发行签名。GitHub Actions 的签名配置见下文。
 
 ## 发布
 
@@ -255,6 +255,38 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 - **推送标签** — `v1.2.3`、`1.2.3` 和 `v1.2.3-rc.1` 等版本标签决定构建版本。其他标签沿用 [nsgo.yaml](../nsgo.yaml) 中的版本。预发布版本标记为 **Pre-release**。
 - **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。
 - **重复发布** — 已有同名 Release，或从分支手动发布时标签已存在，工作流会给新标签和安装包版本追加构建号。例如 `v1.2.3-build.42`，同一次运行的第 2 次尝试为 `v1.2.3-build.42.2`。原版本的预发布状态不变。若仍重名或新标签在构建期间被占用，发布停止，保留已有标签和附件。
+
+### 安装包签名
+
+Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包，再在独立目录 `build/signed/` 尝试签名。未配置签名、签名或验签失败、已启用的公证失败或超时时，工作流发出警告，改用该平台的原始安装包。**只有未签名的安装包、对应的 `.sha256` 文件及 Actions 产物名带 `-unsigned`**。标签、Release 标题和 Linux 文件名保持不变。原始构建、解码测试和发布文件校验仍须通过。
+
+| 平台 | 签名成功 | 未签名 |
+| --- | --- | --- |
+| macOS | `ferryvnc-0.1.0-macos-arm64.dmg` | `ferryvnc-0.1.0-macos-arm64-unsigned.dmg` |
+| Windows | `ferryvnc-0.1.0-windows-x64-setup.exe` | `ferryvnc-0.1.0-windows-x64-setup-unsigned.exe` |
+
+在仓库的 **Settings → Secrets and variables → Actions → Secrets** 中分别添加需要的配置。只为受信任的分支和标签运行发布工作流。请勿将证书私钥、密码或令牌提交到仓库。
+
+#### macOS
+
+**只配置 `APPLE_CERTIFICATE` 就会尝试签名。** 在“钥匙串访问”的“我的证书”中找到 [Developer ID Application](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)，展开确认包含私钥，选择这一份身份导出为 `.p12`。单独的 `.cer` 无法用于签名。
+
+| Actions Secret | 内容 |
+| --- | --- |
+| `APPLE_CERTIFICATE` | 包含私钥的 `.p12` 文件的 Base64 内容。可在 Mac 上运行 `base64 -i "/path/to/DeveloperID.p12" \| pbcopy`，然后粘贴到 Secret 值中 |
+| `APPLE_CERTIFICATE_PASSWORD` | 仅当 `.p12` 设置了密码时填写导出密码，省略时按空密码导入 |
+| `KEYCHAIN_PASSWORD` | 可选。临时钥匙串密码，省略时由脚本随机生成 |
+| `APPLE_ID` | 公证用的 Apple 账号邮箱 |
+| `APPLE_ID_PASSWORD` | 公证用的 [App 专用密码](https://support.apple.com/zh-cn/102654)，请勿填入日常登录密码 |
+| `APPLE_TEAM_ID` | 公证用的团队 ID。签名时也可用它指定团队，省略时从证书识别 |
+
+[签名脚本](../scripts/build-macos-signed.sh)在临时钥匙串中选择唯一匹配的证书，签署并验证 TurboJPEG 动态库、应用和 DMG。仅当 `APPLE_ID`、`APPLE_ID_PASSWORD`、`APPLE_TEAM_ID` 三项齐全时才向 Apple [提交公证并装订票据](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。缺少任一项就只签名，签名成功后保留原文件名。可在 Actions 的 macOS 签名步骤查看是否进行了公证。
+
+签名用于确认发布者和文件完整性。公证是 Apple 对软件进行的自动检查，包括检查已知恶意软件。通过 GitHub Release 等渠道公开分发时，应启用公证，否则 [macOS 的默认安全设置](https://support.apple.com/zh-cn/102445)可能阻止用户首次打开下载的应用。本机开发调试通常可跳过公证。
+
+#### Windows
+
+配置 `SIGNPANEL_URL`（HTTPS 服务根地址，也可放在 Actions Variables 中）和 `SIGNPANEL_API_TOKEN`（仅放在 Secrets 中）。配置齐全后，NSGo 调用 [Windows 签名脚本](../scripts/sign-windows.ps1)，将主程序、需要签名的 DLL、卸载器和安装器逐个提交到该 SignPanel 服务。脚本核对返回文件的大小、SHA-256 和 Authenticode 签名。任一步失败都会回退到完整的未签名包。
 
 ## 代码与许可
 
