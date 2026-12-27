@@ -211,7 +211,7 @@ func frameModeMenu(mode *core.Signal[display.Mode]) base.Submenu {
 	return menu
 }
 
-func inputActions(input *controls, clip desktopClipboard, readOnly bool) core.Group {
+func inputActions(input *controls, clip desktopClipboard, readOnly bool, ready func() bool) core.Group {
 	send := desktopMenuItem("send-text", "发送文本", clip.send)
 	send.Disabled = func() bool { return readOnly }
 	receive := core.Dynamic(func(*core.Scope) core.Node {
@@ -230,7 +230,8 @@ func inputActions(input *controls, clip desktopClipboard, readOnly bool) core.Gr
 	sync.Tooltip = text("仅本次连接，自动同步 32 KiB 以内的新复制文本", 13, ink)
 	sync.Children = append(sync.Children, menuCheck(sync.Checked))
 	shortcuts := base.Submenu{
-		TestID: "shortcuts", Label: "组合键", Class: menuItemClass, Style: menuItemStyle(),
+		Disabled: func() bool { return !ready() },
+		TestID:   "shortcuts", Label: "组合键", Class: menuItemClass, Style: menuItemStyle(),
 		Trigger: core.Group{text("组合键", 13, ink), icon(lucide.ChevronRight(), 13, muted)},
 	}
 	for _, label := range []string{"Ctrl+Alt+Delete", "Ctrl+Alt+T", "Ctrl+Shift+Escape", "Ctrl+Escape", "Alt+Tab", "Alt+F4"} {

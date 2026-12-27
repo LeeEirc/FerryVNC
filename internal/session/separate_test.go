@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,8 +72,12 @@ func TestSeparateDownloadDialFailure(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		done := make(chan error, 1)
 		var live *Session
+		var progress []string
 		go func() {
-			s, err := Dial(ctx, target, Options{Files: true, SeparateDownloads: true, Dial: dial})
+			s, err := Dial(ctx, target, Options{
+				Files: true, SeparateDownloads: true, Dial: dial,
+				Progress: func(message string) { progress = append(progress, message) },
+			})
 			live = s
 			done <- err
 		}()
@@ -88,6 +93,14 @@ func TestSeparateDownloadDialFailure(t *testing.T) {
 			t.Fatalf("failed first dial: got %d calls, err=%v", calls, err)
 		}
 		cancel()
+		want := []string{"正在建立连接…"}
+		if failAt == 2 {
+			// A failed auxiliary dial must not restart desktop progress.
+			want = append(want, "正在协商协议…", "正在进行身份认证…", "正在初始化桌面…")
+		}
+		if !slices.Equal(progress, want) {
+			t.Fatalf("dial failure %d: progress %v, want %v", failAt, progress, want)
+		}
 	}
 }
 

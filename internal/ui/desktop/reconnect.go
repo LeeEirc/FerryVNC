@@ -4,21 +4,60 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/nsgo-dev/nsgo/core"
 )
+
+// Only the pending desktop can restart with its initial options. No trust
+// decision from app.Dial is included. Drop these as soon as pixels arrive.
+type pendingLogin struct {
+	options  session.Options
+	remember bool
+}
+
+// Keep progress and diagnostics scoped to one attempt. Only the password
+// provided interactively is shared with the download channel and any retry.
+func (v *viewer) dial(ctx context.Context, address string, opt *session.Options) (*session.Session, string, error) {
+	attempt := *opt
+	var reports []rfb.Diagnostics
+	attempt.Report = func(d rfb.Diagnostics) { reports = append(reports, d) }
+	attempt.Progress = func(stage string) {
+		v.cx.Post(func() {
+			if ctx.Err() == nil && v.busy.Get() {
+				v.progress.Set(stage)
+			}
+		})
+	}
+	if opt.PromptPassword != nil {
+		attempt.PromptPassword = func(ctx context.Context) (string, error) {
+			if prompt := opt.PromptPassword; prompt != nil {
+				password, err := prompt(ctx)
+				if err != nil {
+					return "", err
+				}
+				opt.Password, opt.PromptPassword = password, nil
+			}
+			return opt.Password, nil
+		}
+	}
+	s, err := app.Dial(ctx, address, attempt, v.confirm)
+	return s, formatDiagnostic(reports, opt.Auth, opt.RequireTLS), err
+}
 
 func (v *viewer) startSession(p app.Profile, address string, opt session.Options, retry app.Retry) {
 	ctx, cancel := context.WithCancel(v.life)
 	v.cancel = cancel
+	v.target = p
+	v.progress.Set("")
 	v.busy.Set(true)
 	v.msg.Set("")
 	v.diagnostic.Set("")
-	store := v.cx.Secrets()
 	reminder := v.reviews[p.ReviewKey()].message()
 	if reminder != "" {
 		reminder = "\n" + reminder
@@ -30,21 +69,11 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		if err := retry.Wait(ctx); err != nil {
 			return
 		}
-		var reports []rfb.Diagnostics
-		opt.Report = func(d rfb.Diagnostics) { reports = append(reports, d) }
-		s, err := app.Dial(ctx, address, opt, v.confirm)
-		opt.Report = nil
-		diagnostic := formatDiagnostic(reports, opt.Auth, opt.RequireTLS)
+		s, diagnostic, err := v.dial(ctx, address, &opt)
 		var auto bool
-		var notice string
+		var pending *pendingLogin
 		if err == nil {
-			if retry == 0 && ctx.Err() == nil && p.RememberPassword && opt.Password != "" {
-				if !s.Negotiated().UsesPassword() {
-					notice = "本次连接未使用密码，未保存输入的密码"
-				} else if e := p.SavePassword(store, opt.Password, s.Negotiated()); e != nil {
-					notice = e.Error()
-				}
-			}
+			pending = &pendingLogin{options: opt, remember: retry == 0 && p.RememberPassword && opt.Password != ""}
 			opt, auto = p.ReconnectOptions(s, opt)
 		}
 		v.cx.Post(func() {
@@ -52,6 +81,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 				return
 			}
 			v.diagnostic.Set(diagnostic)
+			v.progress.Set("")
 			if err != nil {
 				cancel()
 				if next := retry.AfterFailure(err); next != 0 {
@@ -59,19 +89,19 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 					return
 				}
 				v.busy.Set(false)
+				if opt.SavedPassword != nil && errors.Is(err, rfb.ErrAuth) {
+					// A blank retry must not resubmit a rejected saved password.
+					v.target.PasswordPending = p.RememberPassword
+				}
 				v.retryWithoutFiles.Set(errors.Is(err, session.ErrSeparateDownloads))
 				v.msg.Set("连接失败，" + loginError(err, p.Auth) + reminder)
-				v.returnToCenter(p)
 				return
 			}
 			v.busy.Set(false)
 			v.msg.Set("")
 			v.disconnecting = false
-			v.loginNotice = notice
+			v.pending = pending
 			v.active.Set(activeDesktop{session: s, profile: p})
-			if v.center != nil && v.direct == nil {
-				v.center.connected(p)
-			}
 		})
 		if err != nil {
 			return
@@ -84,19 +114,89 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			if v.active.Get().session != s {
 				return
 			}
+			ready := v.ready.Get()
+			v.ready.Set(false)
 			v.active.Set(activeDesktop{})
+			restart := v.pending
+			v.pending = nil
 			if !v.disconnecting {
 				v.retryWithoutFiles.Set(p.Files && s.Negotiated().UltraVNC)
-				v.msg.Set(fmt.Sprintf("已断开，%v", s.Err()))
+				if !ready && (errors.Is(s.Err(), io.EOF) || errors.Is(s.Err(), io.ErrUnexpectedEOF)) {
+					v.msg.Set("服务器已断开，未收到桌面画面。请检查远程桌面是否可用。")
+				} else {
+					v.msg.Set(fmt.Sprintf("已断开，%v", s.Err()))
+				}
 			}
 			v.finishFiles(p)
+			if v.retryRequested && restart != nil {
+				v.retryRequested = false
+				v.startSession(p, address, restart.options, 0)
+				return
+			}
 			if next := retry.AfterDisconnect(s.Err(), time.Since(started)); auto && !v.disconnecting && next != 0 {
 				v.startSession(p, address, opt, next)
 				return
 			}
-			v.returnToCenter(p)
+			// A failed connection keeps its own window and diagnostics. Close
+			// only after a deliberate disconnect with no file review pending.
+			if v.window != nil && v.msg.Get() == "" {
+				v.window.Close()
+			}
 		})
 	}()
+}
+
+// The first submitted pixel update, not ServerInit, makes a device live.
+func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Signal[string]) {
+	if v.active.Get().session != s || v.disconnecting || v.ready.Get() {
+		return
+	}
+	login := v.pending
+	v.pending = nil
+	v.ready.Set(true)
+	c := v.center
+	if v.external || c == nil || p.ID == "" {
+		return
+	}
+	// The device may have changed while the connection was in progress.
+	// Never save credentials for an old login or a revoked preference.
+	current, ok := c.savedDevice(p.ID)
+	if !ok || !current.SameLogin(p) {
+		return
+	}
+	if login == nil || !login.remember || !current.RememberPassword {
+		c.connected(current)
+		return
+	}
+	n := s.Negotiated()
+	if !n.UsesPassword() {
+		feedback.Set("本次连接未使用密码，未保存输入的密码")
+		c.connected(current)
+		return
+	}
+	// Credential stores may block. The desktop can receive input while the
+	// center finishes recording the verified login and its password status.
+	store := v.cx.Secrets()
+	go func(password string) {
+		err := p.SavePassword(store, password, n)
+		c.cx.Post(func() {
+			c.connected(p)
+			if !v.cx.Disposed() && v.active.Get().session == s {
+				v.target.PasswordPending = p.PasswordPending
+				if err != nil {
+					feedback.Set(err.Error())
+				}
+			}
+		})
+	}(login.options.Password)
+}
+
+func (v *viewer) retryConnection(s *session.Session) {
+	if v.active.Get().session != s || v.disconnecting || v.pending == nil {
+		return
+	}
+	v.retryRequested = true
+	v.disconnect(s)
 }
 
 func (v *viewer) disconnect(s *session.Session) {

@@ -274,7 +274,7 @@ func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
 	} else {
 		pick.Children = []core.Node{deviceArt(c.artIndex(p), 118), core.Dynamic(func(*core.Scope) core.Node {
 			v := c.windows.Get()[p.ID]
-			if v == nil || v.active.Get().session == nil {
+			if v == nil || !v.ready.Get() {
 				return nil
 			}
 			dot := core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: core.RGB(0x75eda2)}}
@@ -318,8 +318,16 @@ func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
 				label = "查看"
 				symbol = nil
 			}
-			if v.active.Get().session == nil {
+			switch {
+			case v.ready.Get():
+			case v.prompt.Get() != nil || v.warning.Get() != nil:
+				label = "待确认"
+			case v.busy.Get():
 				label = "连接中"
+			case v.active.Get().session != nil:
+				label = "等待画面"
+			default:
+				label = "查看错误"
 			}
 		}
 		b := button("device-connect-"+p.ID, label, symbol, func() { c.connectDevice(p) })

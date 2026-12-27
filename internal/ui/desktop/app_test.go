@@ -249,8 +249,8 @@ func TestX11VNCDesktop(t *testing.T) {
 	defer s.Close()
 	var panel *filePanel
 	a := startUI(t, func(cx *core.Scope) core.Node {
-		cx.SetTheme(ferryTheme())
-		v := &viewer{}
+		v := newViewer(cx)
+		v.active.Set(activeDesktop{session: s})
 		node := v.desktop(cx, s, app.Profile{Host: "localhost", Port: "5900", Files: true})
 		panel = v.panel
 		return node

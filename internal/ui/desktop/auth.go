@@ -1,9 +1,17 @@
 package desktop
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net"
+	"runtime"
+	"strings"
+	"syscall"
 
+	"github.com/LeeEirc/FerryVNC/internal/anontls"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
+	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -145,6 +153,8 @@ func (c *deviceCenter) authHint() string {
 
 func loginError(err error, mode rfb.AuthMode) string {
 	switch {
+	case errors.Is(err, session.ErrSeparateDownloads):
+		return session.ErrSeparateDownloads.Error()
 	case errors.Is(err, rfb.ErrUsernameRequired):
 		return "服务器要求用户名，请填写用户名后重试。"
 	case errors.Is(err, rfb.ErrAuth):
@@ -154,6 +164,41 @@ func loginError(err error, mode rfb.AuthMode) string {
 			return "无法协商" + authName(mode) + "，请检查服务器设置和高级选项。"
 		}
 		return "没有可用的认证方式，请检查服务器设置。"
+	case errors.Is(err, rfb.ErrProtocol):
+		return "服务器响应不符合 VNC 协议，请检查端口和服务端设置。"
+	case errors.Is(err, anontls.ErrUnavailable):
+		return anontls.ErrUnavailable.Error()
+	case errors.Is(err, rfb.ErrTLS):
+		return "TLS 握手失败，请检查服务器的 TLS 设置。"
+	}
+	// The SSH dialer wraps failures as "localized step：%w". Keep that
+	// context without displaying the underlying address or private key path.
+	if cause := errors.Unwrap(err); cause != nil {
+		if step, ok := strings.CutSuffix(err.Error(), "："+cause.Error()); ok {
+			return step
+		}
+	}
+	// Winsock errors use native codes, distinct from Go's POSIX constants.
+	winsock := func(code syscall.Errno) bool { return runtime.GOOS == "windows" && errors.Is(err, code) }
+	var op *net.OpError
+	var dns *net.DNSError
+	var network net.Error
+	switch {
+	case errors.As(err, &op) && op.Op == "socks connect":
+		return "SOCKS5 代理连接失败，请检查代理设置和目标地址。"
+	case errors.As(err, &dns):
+		return "无法解析主机名，请检查主机名和 DNS 设置。"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout(), winsock(10060):
+		return "连接超时，请检查网络和防火墙设置。"
+	case errors.Is(err, syscall.ECONNREFUSED), winsock(10061):
+		return "目标主机拒绝连接，请确认 VNC 服务已启动且端口正确。"
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH), winsock(10051), winsock(10065):
+		return "无法到达目标主机，请检查地址和网络连接。"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.ErrClosedPipe),
+		errors.Is(err, syscall.ECONNRESET), winsock(10054):
+		return "服务器在协商期间断开连接，请检查 VNC 服务和端口。"
+	case op != nil:
+		return "网络连接失败，请检查目标地址和网络设置。"
 	default:
 		return err.Error()
 	}

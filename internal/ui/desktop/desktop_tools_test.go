@@ -22,8 +22,12 @@ func pressDesktopAction(a *nsgotest.App, id string) {
 }
 
 func desktopFrame(p testpeer.Peer) {
+	desktopFrameAtSize(p, 2, 2)
+}
+
+func desktopFrameAtSize(p testpeer.Peer, w, h uint16) {
 	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0})
-	p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+	p.Want([]byte{3, 1, 0, 0, 0, 0, byte(w >> 8), byte(w), byte(h >> 8), byte(h)})
 }
 
 func TestDesktopShortcutsAndRefresh(t *testing.T) {
@@ -39,6 +43,8 @@ func TestDesktopShortcutsAndRefresh(t *testing.T) {
 	}
 	pressDesktopAction(a, "refresh-screen")
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	desktopFrame(p)
+	a.WaitForGone("id:first-frame", 3*time.Second)
 	a.Press("id:more-menu")
 	for _, id := range []string{"zoom", "refresh-screen", "send-text", "receive-text", "auto-clipboard", "shortcuts", "disconnect"} {
 		if !a.Exists("id:" + id) {
@@ -402,8 +408,8 @@ func TestClipboardDuringDisconnect(t *testing.T) {
 	defer s.Close()
 	defer close(c.resume)
 	a := startUI(t, func(cx *core.Scope) core.Node {
-		cx.SetTheme(ferryTheme())
-		v := &viewer{}
+		v := newViewer(cx)
+		v.active.Set(activeDesktop{session: s})
 		return v.desktop(cx, s, app.Profile{Host: "localhost", Port: "5900"})
 	})
 	a.Clipboard = "local"

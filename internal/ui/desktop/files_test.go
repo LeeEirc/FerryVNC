@@ -570,7 +570,7 @@ func TestCanceledBatchShowsTemporaryFiles(t *testing.T) {
 	a.WaitFor("text:传输中", 3*time.Second)
 	a.Press("role:button 取消排队")
 	a.WaitUntil(3*time.Second, func() bool { return a.Find("id:tasks").Text == "传输任务  1" })
-	a.Press("role:button 取消")
+	a.Press("id:panel >> role:button 取消")
 	p.Request(7)
 	const details = "role:button 查看 2 个临时文件路径"
 	a.WaitFor(details, 3*time.Second)
@@ -610,7 +610,7 @@ func TestInterruptedUploadsAfterAutoReconnect(t *testing.T) {
 			t.Fatal(msg)
 		}
 	}
-	check(a.Find("id:error").Text)
+	check(a.Find("id:connection-stage").Text)
 	next := testpeer.Accept(t, ln, 6)
 	a.WaitFor("id:upload-review", 3*time.Second)
 	next.Request(7)

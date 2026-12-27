@@ -36,6 +36,8 @@ type Options struct {
 	VerifyRA2         func(context.Context, rfb.RA2Identity) error
 	ConfirmUnverified func(context.Context, rfb.Negotiation) error
 	Report            func(rfb.Diagnostics)
+	// Progress runs on the dialing goroutine for the primary desktop only.
+	Progress func(string)
 	// SeparateDownloads requires a server that allows concurrent viewers.
 	SeparateDownloads bool
 }
@@ -101,7 +103,8 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
 	cfg := rfb.Config{
-		QueueUpdate: s.queueFrame, AllowCopyRect: s.allowCopyRect, Report: opt.Report,
+		QueueUpdate: s.queueFrame, AllowCopyRect: s.allowCopyRect,
+		Report: opt.Report, Progress: opt.Progress,
 		Traffic: &s.traffic,
 		Auth:    opt.Auth,
 		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,

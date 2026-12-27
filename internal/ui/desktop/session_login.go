@@ -1,0 +1,168 @@
+package desktop
+
+import (
+	"context"
+
+	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/proxy"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+)
+
+// Validate retry inputs inside the session without touching a center draft.
+func (v *viewer) dialProfile(p app.Profile, password string, supplied bool, gatewayPassword string) {
+	if !v.external && p.ID != "" && p.RememberPassword {
+		if saved, ok := v.center.savedDevice(p.ID); !ok || !saved.SameLogin(p) || !saved.RememberPassword {
+			p.RememberPassword, p.PasswordPending = false, false
+		}
+	}
+	v.target = p
+	address, opt, err := p.Connection(password, gatewayPassword)
+	if err != nil {
+		v.msg.Set(err.Error())
+		return
+	}
+	v.beginSession(p, address, opt, supplied)
+}
+
+// Explicitly returning to settings is the only case where a failed window
+// opens a device form. Neither credentials nor an old device snapshot follow it.
+func (v *viewer) editConnection() {
+	c := v.center
+	if c.page.Get() != libraryPage {
+		c.main.Focus()
+		return
+	}
+	if saved, ok := c.savedDevice(v.target.ID); ok {
+		c.choose(saved, loginPage)
+	} else {
+		c.newConnection()
+		c.fill(v.target)
+	}
+	c.main.Focus()
+	v.window.Close()
+}
+
+// Keep the same handshake and server identity while the user types.
+func (v *viewer) promptPassword(ctx context.Context) (string, error) {
+	reply := make(chan string, 1)
+	v.cx.Post(func() {
+		if ctx.Err() == nil {
+			v.prompt.Set(reply)
+		}
+	})
+	select {
+	case password := <-reply:
+		return password, nil
+	case <-ctx.Done():
+		v.cx.Post(func() {
+			if v.prompt.Get() == reply {
+				v.prompt.Set(nil)
+			}
+		})
+		return "", ctx.Err()
+	}
+}
+
+func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
+	p := v.target
+	prompt := v.prompt.Get()
+	user := core.NewSignal(cx, p.User)
+	password := core.NewSignal(cx, "")
+	gateway := core.NewSignal(cx, "")
+	submit := func() {
+		if prompt != nil {
+			if v.prompt.Get() == prompt {
+				v.prompt.Set(nil)
+				prompt <- password.Get()
+				password.Set("")
+			}
+			return
+		}
+		if v.busy.Get() {
+			return
+		}
+		if p.User != user.Get() {
+			// Changing the username is a one-off login, not a device edit.
+			p.User = user.Get()
+			p.RememberPassword, p.PasswordPending = false, false
+		}
+		v.dialProfile(p, password.Get(), password.Get() != "", gateway.Get())
+		password.Set("")
+		gateway.Set("")
+	}
+	input := func(id, label string, value *core.Signal[string], masked bool) core.View {
+		f := field(id, "", value)
+		f.Masked = masked
+		f.AutoFocus = id == "password"
+		f.OnSubmit = func(string) { submit() }
+		return labeled(label, f)
+	}
+	title := "输入 VNC 密码"
+	if prompt == nil {
+		title = "重新连接"
+	}
+	if p.Name != "" {
+		title = p.DisplayName()
+	}
+	card := core.View{TestID: "session-login", Class: "bg-surface text-text border-border", Style: core.Style{
+		Width: core.Pct(100), MaxWidth: core.Pt(420), Padding: core.All(24), Gap: 12, CornerRadius: 14, BorderWidth: 1,
+	}, Children: []core.Node{
+		row(10, icon(lucide.Monitor(), 22, teal), core.Text{Content: title, MaxLines: 1, EllipsizeMode: core.EllipsizeTail,
+			Style: panelType.Merge(core.Style{FlexShrink: core.Shrink(1)})}),
+		text(p.DisplayAddress(), 14, ink),
+	}}
+	if prompt == nil {
+		card.Children = append(card.Children, core.Text{TestID: "error", Class: danger, ContentFunc: v.msg.Get, Style: hintType})
+		card.Children = append(card.Children, input("user", "用户名", user, false))
+		if p.Proxy.Kind != "" {
+			label := "代理密码"
+			if p.Proxy.Kind == proxy.SSH {
+				label = "SSH 密码或私钥口令"
+			}
+			card.Children = append(card.Children, input("proxy-password", label, gateway, true))
+		}
+	} else if p.User != "" {
+		card.Children = append(card.Children, text(p.User, 14, muted))
+	}
+	card.Children = append(card.Children, input("password", "密码", password, true))
+	if p.RememberPassword && !v.external {
+		card.Children = append(card.Children, core.Text{Class: muted, Style: hintType, ContentFunc: func() string {
+			if p.User != user.Get() {
+				return "本次使用其他用户名，不更新设备密码"
+			}
+			if p.CanUseSavedPassword() {
+				return "留空使用已保存密码，输入新密码将在显示桌面后更新"
+			}
+			return "显示桌面后保存密码"
+		}})
+	}
+	if prompt == nil {
+		if v.diagnostic.Get() != "" {
+			card.Children = append(card.Children, detailDisclosure("protocol-diagnostics", "协商详情", diagnosticReport(v.diagnostic.Get)))
+		}
+		if v.retryWithoutFiles.Get() && p.Files && !p.ViewOnly {
+			card.Children = append(card.Children, button("desktop-only", "仅连接桌面", lucide.Monitor(), func() {
+				p.Files = false
+				submit()
+			}))
+		}
+	}
+	action := "继续连接"
+	var actions []core.Node
+	if prompt == nil {
+		action = "重新连接"
+		if !v.external {
+			edit := button("edit-connection", "修改连接", nil, v.editConnection)
+			edit.Disabled = func() bool { return v.center.page.Get() != libraryPage }
+			actions = append(actions, edit)
+		}
+	}
+	actions = append(actions, core.View{Style: grow}, button("cancel", "取消", nil, v.cancelDial),
+		primary(button("connect", action, nil, submit)))
+	card.Children = append(card.Children, row(8, actions...))
+	return core.Scroll{Style: grow, Children: []core.Node{core.View{
+		Style:    core.Style{MinHeight: core.Pct(100), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(16)},
+		Children: []core.Node{card},
+	}}}
+}

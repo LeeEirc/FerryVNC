@@ -120,10 +120,10 @@ func TestDirectSavedDevicePromptAndReconnect(t *testing.T) {
 	w.Type("id:password", "testpass")
 	w.Press("id:connect")
 	first := peer.ReadN(16)
-	peer.Send(make([]byte, 4))
-	peer.Want([]byte{1})
-	peer.Send(append([]byte{0, 2, 0, 2}, make([]byte, 20)...))
+	acceptPassword(peer)
+	desktopFrame(peer)
 	w.WaitFor("id:more-menu", 3*time.Second)
+	w.WaitForGone("id:first-frame", 3*time.Second)
 	peer.Close()
 	w.WaitFor("id:connecting", 3*time.Second)
 	_, second := passwordLogin(t, ln, true, 2)
@@ -188,4 +188,29 @@ func TestDirectSystemLinks(t *testing.T) {
 	if c.host.Get() != "unfinished" || a.Quits != 0 || !c.main.Visible() {
 		t.Fatal("warm URL launch affected the in-progress device form")
 	}
+}
+
+func TestDirectFirstFrameRestart(t *testing.T) {
+	ln := directListener(t)
+	t.Setenv("FERRYVNC_PASSWORD", "temporary")
+	r, err := launch.Parse([]string{ln.Addr().String()}, os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, w := directTestWindow(t, r)
+	first := passwordChallenge(t, ln, 2)
+	reply := first.ReadN(16)
+	acceptPassword(first)
+	w.WaitFor("id:first-frame", 3*time.Second)
+	a.Advance(firstFrameHelpDelay)
+	w.Press("id:first-frame-retry")
+	w.WaitFor("id:connecting", 3*time.Second)
+	_, again := passwordLogin(t, ln, true, 2)
+	w.WaitFor("id:more-menu", 3*time.Second)
+	w.WaitForGone("id:first-frame", 3*time.Second)
+	if !bytes.Equal(reply, again) || len(a.Secrets.Items()) != 0 {
+		t.Fatal("manual first-frame restart should reuse only the current temporary login")
+	}
+	w.Close()
+	a.WaitUntil(3*time.Second, func() bool { return a.Quits == 1 })
 }

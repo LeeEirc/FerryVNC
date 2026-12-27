@@ -59,13 +59,19 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 		title.Children = append(title.Children, fresh, back)
 		actions = row(8, core.Dynamic(c.saveDeviceButton), core.View{Style: grow}, core.Dynamic(func(*core.Scope) core.Node {
 			if c.busy.Get() {
-				return button("cancel", "连接中 · 取消", lucide.X(), c.cancelDial)
+				return button("cancel", "取消连接", lucide.X(), c.cancelDial)
 			}
 			return primary(button("connect", "连接", nil, c.submit))
 		}))
 	}
 	actions.Style.Margin.Top = 4
-	errorBox := core.Show{When: func() bool { return c.msg.Get() != "" }, Then: func(*core.Scope) core.Node {
+	status := core.Dynamic(func(*core.Scope) core.Node {
+		if c.busy.Get() {
+			return core.Text{TestID: "connection-stage", Class: muted, Style: hintType, ContentFunc: c.connectionStage}
+		}
+		if c.msg.Get() == "" {
+			return nil
+		}
 		return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 			core.Text{TestID: "error", Class: "text-danger", ContentFunc: c.msg.Get, Style: core.Style{FontSize: 13}},
 			core.Show{When: func() bool { return !edit && !c.busy.Get() && c.diagnostic.Get() != "" }, Then: func(cx *core.Scope) core.Node {
@@ -77,7 +83,7 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 				return button("desktop-only", "仅连接桌面", lucide.Monitor(), func() { c.files.Set(false); c.submit() })
 			}},
 		}}
-	}}
+	})
 	form := core.View{TestID: "connection-form", Class: glassSurface, Style: core.Style{
 		Gap: 14, Padding: core.All(24), MinHeight: core.Pct(100),
 	}, Children: []core.Node{
@@ -88,7 +94,7 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 			core.Dynamic(c.advancedButton),
 			core.Show{When: c.advanced.Get, Then: c.advancedOptions, Else: c.authHintText},
 		}},
-		errorBox, actions,
+		status, actions,
 	}}
 	return core.Scroll{Style: grow, Children: []core.Node{form}}
 }

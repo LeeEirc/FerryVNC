@@ -22,7 +22,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	frame := core.NewSignal[*display.Frame](cx, nil)
 	cursor := core.NewSignal[*core.CustomCursor](cx, nil)
 	original := core.NewSignal(cx, false)
-	feedback := core.NewSignal(cx, v.loginNotice)
+	feedback := core.NewSignal(cx, "")
 	screens := newScreenControls(cx, s, area, feedback)
 	var horizontal, vertical core.Ref
 	scrollX := core.NewSignal(cx, core.Points(0))
@@ -36,6 +36,10 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		frame.Set(p.frame)
 		cursor.Set(p.cursor)
 		if p.updated {
+			// Size and cursor announcements can precede any remote pixels.
+			if !v.ready.GetUntracked() {
+				v.markReady(s, profile, feedback)
+			}
 			presentation.merged += p.merged
 			presentation.record(time.Now(), p.started, wait)
 		}
@@ -79,7 +83,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	v.panel = p
 	infoOpen := core.NewSignal(cx, false)
 	covered := func() bool { return p.open.Get() && (!p.pinned.Get() || !p.canPin()) }
-	blocked := func() bool { return infoOpen.Get() || covered() }
+	blocked := func() bool { return !v.ready.Get() || infoOpen.Get() || covered() }
 	cx.Effect(func() {
 		// A resize can turn a docked panel into a sheet while a key is held.
 		if blocked() {
@@ -174,7 +178,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		return toolbarButton("fullscreen", label, symbol, func() { input.blur(); desktop.ToggleFullScreen(cx) })
 	})
 	actions := displayActions(cx, s, original, feedback, mode, screens.menu(key.ViewOnly, resetViewport))
-	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly))
+	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly, v.ready.Get))
 	identity := sessionInfo{profile: profile, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presentation: &presentation}
 
 	// Keep both the canvas and the file list mounted across width changes.
@@ -197,9 +201,13 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		return core.View{TestID: "info-backdrop", NoFocus: true, OnPress: func(core.PressEvent) { infoOpen.Set(false) },
 			Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0)}}
 	}}
+	waiting := core.Show{When: func() bool { return !v.ready.Get() }, Then: func(cx *core.Scope) core.Node {
+		return v.firstFrameWait(cx, s)
+	}}
+	screen := core.View{Style: grow, Children: []core.Node{viewport, waiting}}
 	content := core.View{
 		Style:    core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0)},
-		Children: []core.Node{viewport, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
+		Children: []core.Node{screen, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
 	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
 		Children: []core.Node{fileReminder(cx, reminder, input.blur), content}}

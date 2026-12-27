@@ -39,14 +39,19 @@ type viewer struct {
 	cx                *core.Scope
 	life              context.Context
 	msg, diagnostic   *core.Signal[string]
+	progress          *core.Signal[string]
 	busy              *core.Signal[bool]
+	ready             *core.Signal[bool]
+	prompt            *core.Signal[chan string]
 	retryWithoutFiles *core.Signal[bool]
 	active            *core.Signal[activeDesktop]
 	warning           *core.Signal[*identityWarning]
-	direct            *directLogin
+	target            app.Profile
+	external          bool // CLI and URL launches never update saved devices.
+	pending           *pendingLogin
+	retryRequested    bool
 	cancel            context.CancelFunc
 	disconnecting     bool
-	loginNotice       string
 }
 
 func newViewer(cx *core.Scope) *viewer {
@@ -54,8 +59,9 @@ func newViewer(cx *core.Scope) *viewer {
 	return &viewer{
 		cx: cx, life: cx.Context(),
 		msg: core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
-		retryWithoutFiles: core.NewSignal(cx, false),
-		active:            core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
+		progress: core.NewSignal(cx, ""), ready: core.NewSignal(cx, false),
+		prompt: core.NewSignal[chan string](cx, nil), retryWithoutFiles: core.NewSignal(cx, false),
+		active: core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
 	}
 }
 
@@ -219,7 +225,6 @@ func (c *deviceCenter) submit() {
 		}
 		p = *c.editing.Get()
 	}
-	c.useSavedPassword(p, &options)
 	c.password.Set("")
 	c.proxy.password.Set("")
 	if c.main != nil {
@@ -230,16 +235,27 @@ func (c *deviceCenter) submit() {
 	}
 	// Automatic retries keep the selection. A new login starts in Auto.
 	c.frameMode = display.Auto
-	c.startSession(p, address, options, 0)
+	c.beginSession(p, address, options, options.Password != "")
 }
 
-func (v *viewer) useSavedPassword(p app.Profile, opt *session.Options) {
-	if p.CanUseSavedPassword() && opt.Password == "" {
-		store := v.cx.Secrets()
-		opt.SavedPassword = func(n rfb.Negotiation) (string, error) {
-			return p.LoadPassword(store, n)
+// All entry points defer credential lookup or prompting until the negotiated
+// method requires it. An explicitly supplied empty CLI password stays empty.
+func (v *viewer) beginSession(p app.Profile, address string, opt session.Options, supplied bool) {
+	if !supplied {
+		if p.CanUseSavedPassword() {
+			saved, store := p, v.cx.Secrets()
+			opt.SavedPassword = func(n rfb.Negotiation) (string, error) {
+				return saved.LoadPassword(store, n)
+			}
+		} else {
+			opt.PromptPassword = v.promptPassword
 		}
 	}
+	if v.external {
+		p.RememberPassword, p.PasswordPending = false, false
+	}
+	v.retryWithoutFiles.Set(false)
+	v.startSession(p, address, opt, 0)
 }
 
 func (c *deviceCenter) loginFields(fields ...*core.Input) {

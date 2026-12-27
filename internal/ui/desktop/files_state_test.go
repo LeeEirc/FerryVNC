@@ -195,7 +195,7 @@ func TestCanceledUploadReviewAfterReconnect(t *testing.T) {
 	a.WaitFor("text:传输中", 3*time.Second)
 	a.Press("role:button 取消排队")
 	a.WaitUntil(3*time.Second, func() bool { return a.Find("id:tasks").Text == "传输任务  1" })
-	a.Press("role:button 取消")
+	a.Press("id:panel >> role:button 取消")
 	p.Request(7)
 	a.WaitFor("text:已取消", 3*time.Second)
 	pressDesktopAction(a, "disconnect")

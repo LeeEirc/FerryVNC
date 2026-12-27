@@ -79,6 +79,9 @@ func (c *deviceCenter) view() core.Node {
 			if w := c.warning.Get(); w != nil {
 				return c.identityPage(w)
 			}
+			if c.prompt.Get() != nil {
+				return c.sessionLogin(cx)
+			}
 		}
 		// Reflow only when a breakpoint changes. Keep the form mounted
 		// independently so a resize cannot reset its input focus.
@@ -159,6 +162,15 @@ func (c *deviceCenter) connectDevice(p app.Profile) {
 	if autoLogin(p) {
 		c.submit()
 	}
+}
+
+func (c *deviceCenter) savedDevice(id string) (app.Profile, bool) {
+	for _, p := range c.devices.GetUntracked() {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return app.Profile{}, false
 }
 
 // Merge metadata into the latest snapshot so a background connection

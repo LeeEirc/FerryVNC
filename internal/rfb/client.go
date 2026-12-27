@@ -52,6 +52,9 @@ type Config struct {
 	// identity. Never invoke the password callback before this approval.
 	ConfirmUnverified func(context.Context, Negotiation) error
 	Report            func(Diagnostics)
+	// Progress receives a local status message as each desktop connection
+	// stage starts. It runs synchronously, including on protocol retries.
+	Progress func(string)
 	// Match requires an auxiliary stream to negotiate the same protocol
 	// and authentication as the desktop before it can send credentials.
 	Match *Negotiation
@@ -73,6 +76,12 @@ type Config struct {
 
 func (cfg *Config) tlsOnly() bool {
 	return cfg.RequireTLS || cfg.CertificatePin != nil || cfg.Auth == AuthVeNCrypt
+}
+
+func (cfg *Config) progress(message string) {
+	if cfg.Progress != nil && !cfg.NoFramebuffer {
+		cfg.Progress(message)
+	}
 }
 
 type Event any
@@ -214,6 +223,7 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 	host, _, _ := net.SplitHostPort(address)
 	var retry uint32
 	for {
+		cfg.progress("正在建立连接…")
 		socket, err := open(ctx, "tcp", address)
 		if err != nil {
 			if cfg.Report != nil {
@@ -339,6 +349,7 @@ func (h *handshake) start() (result *Conn, err error) {
 }
 
 func (h *handshake) negotiate() (*Conn, error) {
+	h.cfg.progress("正在协商协议…")
 	var greeting [12]byte
 	if _, err := io.ReadFull(h.conn, greeting[:]); err != nil {
 		return nil, err
@@ -379,10 +390,12 @@ func (h *handshake) negotiate() (*Conn, error) {
 	if _, err := fmt.Fprintf(h.conn, "RFB 003.%03d\n", h.version); err != nil {
 		return nil, err
 	}
+	h.cfg.progress("正在进行身份认证…")
 	if err := h.authenticate(); err != nil {
 		return nil, err
 	}
 	h.diag.Stage = "桌面初始化"
+	h.cfg.progress("正在初始化桌面…")
 	shared := byte(1)
 	if h.cfg.Exclusive {
 		shared = 0

@@ -16,7 +16,10 @@ func (v *viewer) multipleSessions() bool {
 }
 
 func (c *deviceCenter) launch(p app.Profile, address string, opt session.Options) bool {
-	return c.openSession(p, func(v *viewer) { v.startSession(p, address, opt, 0) })
+	return c.openSession(p, func(v *viewer) {
+		v.beginSession(p, address, opt, opt.Password != "")
+		opt = session.Options{}
+	})
 }
 
 func (c *deviceCenter) openSession(p app.Profile, start func(*viewer)) bool {
@@ -83,63 +86,40 @@ func (v *viewer) sessionView(p app.Profile) core.Node {
 			if warning := v.warning.Get(); warning != nil {
 				return core.Group{handle, v.identityPage(warning)}
 			}
-			if v.direct != nil && (v.direct.prompt.Get() != nil || !v.busy.Get()) {
-				return core.Group{handle, v.directForm(cx)}
+			if v.prompt.Get() != nil || !v.busy.Get() {
+				return core.Group{handle, v.sessionLogin(cx)}
 			}
 			return core.Group{handle, core.View{TestID: "connecting", Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 				Children: []core.Node{
 					icon(lucide.Monitor(), 36, teal), core.Text{Content: p.DisplayName(), Class: ink, Style: deviceNameType(20)},
-					core.Text{Class: muted, Style: core.Style{FontSize: 13}, ContentFunc: func() string {
-						if msg := v.msg.Get(); msg != "" {
-							return msg
-						}
-						return "正在连接…"
-					}},
+					core.Text{TestID: "connection-stage", Class: muted, Style: core.Style{FontSize: 13}, ContentFunc: v.connectionStage},
 					button("cancel", "取消连接", nil, v.cancelDial),
 				}}}
 		}),
 	}}
 }
 
-func (v *viewer) returnToCenter(p app.Profile) {
-	if v.window == nil {
-		return
-	}
-	c := v.center
+func (v *viewer) connectionStage() string {
+	// Keep the retry count and interrupted file reminders visible as the
+	// next attempt advances through its handshake.
+	stage := v.progress.Get()
 	if msg := v.msg.Get(); msg != "" {
-		if v.direct != nil {
-			// Direct sessions own their login and retry UI. Never replace an
-			// open device form when a link fails in a different window.
-			return
+		if stage != "" {
+			return msg + "\n" + stage
 		}
-		if c.page.Get() == libraryPage {
-			// A failed quick connection is still a draft. A saved device
-			// may have been edited while the old window was open.
-			if p.ID == "" {
-				c.newConnection()
-				c.fill(p)
-			} else {
-				for _, saved := range c.devices.Get() {
-					if saved.ID == p.ID {
-						p = saved
-						break
-					}
-				}
-				c.choose(p, loginPage)
-			}
-			c.retryWithoutFiles.Set(v.retryWithoutFiles.Get())
-			c.msg.Set(msg)
-			c.diagnostic.Set(v.diagnostic.Get())
-			c.main.Focus()
-		} else {
-			c.notice.Set(p.DisplayName() + " · " + msg)
-		}
+		return msg
 	}
-	v.window.Close()
+	if stage != "" {
+		return stage
+	}
+	return "正在连接…"
 }
 
 func (v *viewer) cancelDial() {
-	v.cancel()
+	if v.cancel != nil {
+		v.cancel()
+	}
+	v.prompt.Set(nil)
 	if v.window != nil {
 		v.window.Close()
 		return

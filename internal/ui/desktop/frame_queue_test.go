@@ -67,6 +67,9 @@ func TestVideoInputEcho(t *testing.T) {
 		})
 	}
 	wait(1)
+	// A resize snapshot can see the new pixels before their update is
+	// submitted to the UI. Wait until the desktop accepts input, too.
+	a.WaitForGone("id:first-frame", 3*time.Second)
 	rounds := 4
 	if os.Getenv("FERRY_VIDEO_BENCH") == "1" {
 		rounds = 120

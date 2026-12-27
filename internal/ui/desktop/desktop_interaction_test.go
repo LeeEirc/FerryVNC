@@ -18,6 +18,8 @@ func TestOriginalScrollAndFit(t *testing.T) {
 	// Resize to 3840 × 2160 before switching to original scale.
 	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 15, 0, 8, 112, 255, 255, 255, 33})
 	p.ReadN(10)
+	desktopFrameAtSize(p, 3840, 2160)
+	a.WaitForGone("id:first-frame", 3*time.Second)
 	zoomToOriginal4K(a)
 	x, y := a.Find("id:viewport-x"), a.Find("id:viewport-y")
 	a.TouchpadScroll("id:canvas", core.Point{}, core.Point{X: -150, Y: -50}, core.Point{X: -10, Y: -20})
@@ -118,6 +120,8 @@ func TestDesktopPanelLayout(t *testing.T) {
 	// A 16:9 frame changes fitted scale only when the panel is pinned.
 	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 7, 128, 4, 56, 255, 255, 255, 33})
 	p.ReadN(10)
+	desktopFrameAtSize(p, 1920, 1080)
+	a.WaitForGone("id:first-frame", 3*time.Second)
 	waitForCanvas(a, 3*time.Second)
 	withSessionInfo(a, func() {
 		if !strings.Contains(a.Find("id:dimensions").Text, "1920 × 1080") {

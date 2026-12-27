@@ -109,6 +109,11 @@ func TestUnverifiedLoginPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Send(key.PublicKey().Bytes())
+	// Canceling the first attempt cleared the input. Only after approval
+	// should the next login request a new password on this connection.
+	a.WaitFor("id:session-login", timeout)
+	a.Type("id:password", "example")
+	a.Press("id:connect")
 	p.ReadN(32 + 272 + 80) // Public key and two encrypted login fields.
 	p.Send([]byte{0, 0, 0, 0})
 	p.Want([]byte{1})

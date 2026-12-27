@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"encoding/binary"
 	"net"
 	"os"
 	"strings"
@@ -209,10 +210,18 @@ func passwordLogin(t *testing.T, ln net.Listener, accept bool, methods ...byte) 
 		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0})
 		return p, response
 	}
+	acceptPassword(p)
+	desktopFrame(p)
+	return p, response
+}
+
+func acceptPassword(p testpeer.Peer) {
 	p.Send(make([]byte, 4))
 	p.Want([]byte{1})
 	p.Send(append([]byte{0, 2, 0, 2}, make([]byte, 20)...))
-	return p, response
+	p.ReadN(20)                                               // SetPixelFormat
+	p.ReadN(int(binary.BigEndian.Uint16(p.ReadN(4)[2:])) * 4) // SetEncodings
+	p.ReadN(10)                                               // Initial full update request
 }
 
 func TestQuickConnectRememberPassword(t *testing.T) {
@@ -236,6 +245,11 @@ func TestQuickConnectRememberPassword(t *testing.T) {
 	}
 	first, initial := passwordLogin(t, ln, true, 2)
 	a.WaitFor("id:session-info", 3*time.Second)
+	a.WaitForGone("id:first-frame", 3*time.Second)
+	a.WaitUntil(3*time.Second, func() bool {
+		devices, err := app.LoadProfiles()
+		return err == nil && len(devices) == 1 && autoLogin(devices[0])
+	})
 	devices, err := app.LoadProfiles()
 	if err != nil || len(devices) != 1 || !autoLogin(devices[0]) || len(a.Secrets.Items()) != 1 {
 		t.Fatal("quick connect did not create a device with a remembered login", err)
@@ -296,6 +310,8 @@ func TestRememberedLogin(t *testing.T) {
 		a.Press("id:connect")
 		peer, response := passwordLogin(t, ln, true)
 		a.WaitFor("id:session-info", 3*time.Second)
+		a.WaitForGone("id:first-frame", 3*time.Second)
+		a.WaitUntil(3*time.Second, func() bool { return len(a.Secrets.Items()) == 1 })
 		if i == 0 {
 			first = response
 		}

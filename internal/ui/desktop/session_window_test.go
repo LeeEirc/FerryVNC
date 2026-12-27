@@ -268,6 +268,8 @@ func TestSessionWindows(t *testing.T) {
 		peer.SetDeadline(time.Now().Add(30 * time.Second)) // Allow time for native menu and window transitions.
 		w := a.Surface("title:" + name)
 		w.WaitFor("id:more-menu", 4*time.Second)
+		desktopFrame(peer)
+		w.WaitForGone("id:first-frame", timeout)
 		if w.Find("id:session-name").Text != name || !w.Exists("id:session-info") || a.Exists("id:password") {
 			t.Fatal("a separate session window should identify its device in the title bar")
 		}
@@ -366,14 +368,26 @@ func TestSessionWindowFailureKeepsDraft(t *testing.T) {
 	a.Clear("id:name")
 	a.Type("id:name", "未保存的草稿")
 	conn.Close()
-	a.WaitUntil(4*time.Second, func() bool { return len(a.Surfaces()) == 1 })
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:error", 4*time.Second)
 	if a.Find("id:name").Text != "未保存的草稿" || a.Exists("id:error") || !a.Exists("id:update-favorite") {
 		t.Fatal("a failed background session replaced the current draft or its message")
 	}
-	a.Press("id:cancel-edit")
-	if msg := a.Find("id:center-notice").Text; !strings.Contains(msg, "工作室") || !strings.Contains(msg, "连接失败") {
-		t.Fatal("the failed session was not identified in the device center")
+	if !strings.Contains(w.Find("id:error").Text, "连接失败") || !w.Exists("id:protocol-diagnostics") {
+		t.Fatal("the session lost its error or diagnostics")
 	}
+	if !w.Find("id:edit-connection").Props.Disabled {
+		t.Fatal("the failed window could replace an unrelated draft")
+	}
+	w.Press("id:connect")
+	peer := testpeer.Accept(t, ln, 3)
+	desktopFrame(peer)
+	w.WaitFor("id:more-menu", 4*time.Second)
+	w.WaitForGone("id:first-frame", 4*time.Second)
+	if a.Find("id:name").Text != "未保存的草稿" || len(a.Surfaces()) != 2 {
+		t.Fatal("a successful retry disturbed the device draft or opened another window")
+	}
+	w.Close()
 }
 
 func TestSessionWindowRetryAndCancel(t *testing.T) {
@@ -385,18 +399,19 @@ func TestSessionWindowRetryAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	w := a.Surface("title:工作室")
+	w.WaitFor("text:正在协商协议…", 3*time.Second)
 	conn.Close()
-	a.WaitFor("id:error", 4*time.Second)
-	if a.Find("id:password").Text != "" || a.Find("id:name").Text != "工作室" {
-		t.Fatal("a failed session should return to its own login without the password")
+	w.WaitFor("id:error", 4*time.Second)
+	if w.Find("id:password").Text != "" || !w.Exists("text:"+ln.Addr().String()) || a.Exists("id:password") {
+		t.Fatal("failed login should stay in the session window without the password")
 	}
-	a.Press("id:connect")
+	w.Press("id:connect")
 	conn, err = ln.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	w := a.Surface("title:工作室")
 	w.WaitFor("id:connecting", time.Second)
 	w.Press("id:cancel")
 	a.WaitUntil(4*time.Second, func() bool { return len(a.Surfaces()) == 1 })
@@ -421,13 +436,26 @@ func TestSessionWindowRememberedDevice(t *testing.T) {
 	chooseAuth(t, a, "VNC 密码")
 	a.Press("id:favorite")
 	a.Press("id:remember-password")
-	a.Type("id:password", "verified")
 	a.Press("id:connect")
-	first, initial := passwordLogin(t, ln, true)
+	first := passwordChallenge(t, ln)
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:session-login", timeout)
+	w.Type("id:password", "verified")
+	w.Press("id:connect")
+	initial := first.ReadN(16)
+	acceptPassword(first)
+	w.WaitFor("id:first-frame", timeout)
+	if len(a.Secrets.Items()) != 0 || a.Exists("id:device-live-a") {
+		t.Fatal("server initialization saved the credential or marked the device live before pixels")
+	}
+	desktopFrame(first)
+	a.WaitFor("id:device-live-a", timeout)
+	a.WaitUntil(timeout, func() bool { return len(a.Secrets.Items()) == 1 })
 	closeSession := func(p testpeer.Peer) {
 		t.Helper()
 		w := a.Surface("title:工作室")
 		w.WaitFor("id:more-menu", 4*time.Second)
+		w.WaitForGone("id:first-frame", timeout)
 		w.Press("id:more-menu")
 		w.Press("id:disconnect")
 		a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
@@ -455,4 +483,53 @@ func TestSessionWindowRememberedDevice(t *testing.T) {
 	if !a.Exists("id:password") || a.Find("id:password").Text != "" {
 		t.Fatal("expected manual login after forgetting a credential")
 	}
+}
+
+func TestSessionWindowEditAfterFailure(t *testing.T) {
+	a, ln := windowTestCenter(t)
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	a.Press("id:quick-connect")
+	a.Type("id:host", host)
+	a.Clear("id:port")
+	a.Type("id:port", port)
+	a.Type("id:user", "viewer")
+	a.Type("id:password", "wrong")
+	a.Press("id:connect")
+	passwordLogin(t, ln, false, 2)
+	w := a.Surface("title:" + ln.Addr().String())
+	w.WaitFor("id:edit-connection", 3*time.Second)
+	w.Press("id:edit-connection")
+	a.WaitUntil(3*time.Second, func() bool { return len(a.Surfaces()) == 1 })
+	if a.Find("id:host").Text != host || a.Find("id:port").Text != port || a.Find("id:user").Text != "viewer" || a.Find("id:password").Text != "" {
+		t.Fatal("edit should restore the address and user without copying a failed password")
+	}
+}
+
+func TestSessionWindowLoginRetry(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless credential store")
+	}
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	first := passwordChallenge(t, ln, 2)
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:session-login", 3*time.Second)
+	w.Type("id:password", "wrong")
+	w.Press("id:connect")
+	rejected := first.ReadN(16)
+	first.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0})
+	w.WaitFor("id:error", 3*time.Second)
+	if !strings.Contains(w.Find("id:error").Text, "认证失败") || w.Find("id:password").Text != "" || a.Exists("id:password") {
+		t.Fatal("expected retry in the original session with cleared password")
+	}
+	w.Type("id:password", "correct")
+	w.Press("id:connect")
+	_, accepted := passwordLogin(t, ln, true, 2)
+	w.WaitFor("id:more-menu", 3*time.Second)
+	w.WaitForGone("id:first-frame", 3*time.Second)
+	if bytes.Equal(rejected, accepted) || len(a.Surfaces()) != 2 || len(a.Secrets.Items()) != 0 {
+		t.Fatal("retry reused the rejected login, opened a new window or saved without consent")
+	}
+	w.Close()
 }
