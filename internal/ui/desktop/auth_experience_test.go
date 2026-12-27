@@ -215,6 +215,46 @@ func TestImportCAOption(t *testing.T) {
 	a.WaitFor("id:import-ca", time.Second)
 }
 
+func TestUnavailableSavedPassword(t *testing.T) {
+	ln := windowTestListener(t)
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	device := app.Profile{ID: "a", Name: "测试机", Host: host, Port: port, RememberPassword: true, LastConnected: 1}
+	a := desktopTestCenter(t, []app.Profile{device})
+	a.Press("id:device-connect-a")
+	w := a.Surface("title:测试机")
+	const timeout = 3 * time.Second
+	p := passwordChallenge(t, ln, 2)
+	w.WaitFor("id:session-login", timeout)
+	if !w.Exists("id:password-notice") || !strings.Contains(w.Find("id:password-notice").Text, "未找到") ||
+		strings.Contains(w.Find("id:password-hint").Text, "留空") {
+		t.Fatal("missing credential should prompt on the original connection without offering saved login")
+	}
+	w.Type("id:password", "wrong")
+	w.Press("id:connect")
+	p.ReadN(16)
+	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0})
+	w.WaitFor("id:error", timeout)
+	if strings.Contains(w.Find("id:password-hint").Text, "留空") || len(a.Secrets.Items()) != 0 {
+		t.Fatal("a rejected replacement must not restore the saved password hint or update storage")
+	}
+	w.Press("id:connect")
+	p = passwordChallenge(t, ln, 2)
+	w.WaitFor("id:session-login", timeout)
+	if w.Exists("id:password-notice") {
+		t.Fatal("retried a missing credential")
+	}
+	w.Type("id:password", "new")
+	w.Press("id:connect")
+	p.ReadN(16)
+	acceptPassword(p)
+	w.WaitFor("id:first-frame", timeout)
+	if len(a.Secrets.Items()) != 0 {
+		t.Fatal("stored the replacement before seeing the desktop")
+	}
+	desktopFrame(p)
+	a.WaitUntil(timeout, func() bool { return len(a.Secrets.Items()) == 1 })
+}
+
 func TestPromptedDeviceRetry(t *testing.T) {
 	ln := directListener(t)
 	host, port, _ := net.SplitHostPort(ln.Addr().String())

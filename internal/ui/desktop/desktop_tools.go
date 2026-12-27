@@ -55,6 +55,9 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		owner = core.NewSignal[*viewer](cx, nil)
 	}
 	enabled := func() bool { return owner.Get() == v }
+	// A minimized session closing changes the window map, but should not
+	// restart the active poller and discard copies made since the last poll.
+	conflict := core.NewMemo(cx, v.clipboardConflict).Get
 	cx.Cleanup(func() {
 		if owner.GetUntracked() == v {
 			owner.Set(nil)
@@ -67,9 +70,11 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		return life.Err() == nil && !v.disconnecting && s.Err() == nil && cx.Env().Lifecycle() == core.LifecycleActive &&
 			!cx.Env().Minimized() && (window == nil || window.Visible())
 	}
-	// The device form can contain credentials for a different computer.
+	// Hiding the device center preserves the draft. Pause only while the
+	// form is visible, then start with a fresh baseline on either side.
 	formOpen := func() bool {
-		return v.center != nil && v.center.main != nil && v.center.page.Get() != libraryPage
+		c := v.center
+		return c != nil && c.main != nil && c.page.Get() != libraryPage && c.main.Visible() && !c.cx.Env().Minimized()
 	}
 	paused := func() bool { return !active() || formOpen() }
 	// ReadClipboard answers asynchronously, even if the menu or the window
@@ -78,7 +83,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 	cx.Effect(func() {
 		active()
 		formOpen()
-		v.clipboardConflict()
+		conflict()
 		owner.Get()
 		generation++
 	})
@@ -90,6 +95,10 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		started := generation
 		cx.ReadClipboard(func(value string) {
 			if started != generation || !active() {
+				return
+			}
+			if value == "" {
+				feedback.Set("本机剪贴板没有可发送的文本")
 				return
 			}
 			if err := s.SetClipboard(value); err != nil {
@@ -143,7 +152,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		case enabled():
 			owner.Set(nil)
 			feedback.Set("已关闭自动同步")
-		case v.clipboardConflict():
+		case conflict():
 			feedback.Set(clipboardWindowHint)
 		case active():
 			owner.Set(v)
@@ -163,7 +172,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 			cancel()
 			return
 		}
-		if v.clipboardConflict() {
+		if conflict() {
 			// Never silently resume after another desktop has been visible.
 			owner.Set(nil)
 			feedback.Set(clipboardWindowHint)
@@ -183,7 +192,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		// This effect owns the timers. Native callbacks can arrive after
 		// the effect restarts, so check the original lifetime as well.
 		ctx := cx.Context()
-		current := func() bool { return ctx.Err() == nil && !paused() && !v.clipboardConflict() }
+		current := func() bool { return ctx.Err() == nil && !paused() && !conflict() }
 		if waiting.Get() {
 			waitForClipboard(cx, s, deadline, func() bool {
 				return current() && waiting.Get() && !v.multipleSessions()
@@ -202,7 +211,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		}
 	})
 	return desktopClipboard{
-		enabled: enabled, paused: paused, multiple: v.multipleSessions, conflict: v.clipboardConflict,
+		enabled: enabled, paused: paused, multiple: v.multipleSessions, conflict: conflict,
 		waiting: waiting, send: send, receive: receive, cancel: cancel, toggle: toggle,
 	}
 }

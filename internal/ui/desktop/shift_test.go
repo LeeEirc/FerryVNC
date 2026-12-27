@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -42,7 +44,8 @@ func TestShiftKeysyms(t *testing.T) {
 
 func TestShiftRepeatAndBlur(t *testing.T) {
 	var events []int
-	c := controls{focused: true, key: func(sym uint32, down bool) {
+	clock := core.NewManualClock(time.Time{})
+	c := controls{focused: true, after: clock.AfterFunc, key: func(sym uint32, down bool) {
 		v := int(sym)
 		if !down {
 			v = -v
@@ -66,6 +69,85 @@ func TestShiftRepeatAndBlur(t *testing.T) {
 	}
 	if want := []int{0xffe2, 'A', 'A', -0xffe2, -'A', 'a', -'a'}; !slices.Equal(events, want) {
 		t.Fatalf("press and release events %v, want %v", events, want)
+	}
+}
+
+func TestNativeModifierRelease(t *testing.T) {
+	// Window deactivation can deliver the same physical key-ups in any
+	// order. The shortcut has to end before either modifier does.
+	for _, order := range []string{"sca", "cas", "asc", "csa", "sac", "acs"} {
+		t.Run(order, func(t *testing.T) {
+			clock := core.NewManualClock(time.Time{})
+			var ups []uint32
+			c := controls{focused: true, after: clock.AfterFunc, key: func(sym uint32, down bool) {
+				if !down {
+					ups = append(ups, sym)
+				}
+			}}
+			keys := map[rune]core.KeyEvent{
+				'c': {Key: "ctrl", Code: "ControlRight", Modifiers: core.Modifiers{Control: true}},
+				's': {Key: "shift", Code: "ShiftLeft", Modifiers: core.Modifiers{Control: true, Shift: true}},
+				'a': {Key: "a", Code: "KeyA", Modifiers: core.Modifiers{Control: true, Shift: true}},
+			}
+			for _, k := range "csa" {
+				c.onKey(keys[k], true)
+			}
+			for _, k := range order {
+				e := keys[k]
+				e.Modifiers = core.Modifiers{}
+				c.onKey(e, false)
+			}
+			if len(ups) != 3 || ups[0] != 'A' || !slices.Contains(ups, ctrlLeft+1) || !slices.Contains(ups, shiftLeft) {
+				t.Fatalf("out-of-order shortcut releases: %x", ups)
+			}
+			c.release()
+			clock.Advance(time.Second)
+			if len(ups) != 3 {
+				t.Fatal("duplicate release after cleanup")
+			}
+		})
+	}
+}
+
+func TestModifierReleaseDuringDrag(t *testing.T) {
+	for _, mode := range []string{"native", "drop", "timeout", "cleanup"} {
+		t.Run(mode, func(t *testing.T) {
+			clock := core.NewManualClock(time.Time{})
+			var events []string
+			c := controls{focused: true, after: clock.AfterFunc, buttons: 1,
+				geometry: func() display.Geometry { return display.Geometry{} },
+				pointer:  func(x, y int, mask byte) { events = append(events, "drop") },
+				key: func(sym uint32, down bool) {
+					if !down {
+						events = append(events, "ctrl")
+					}
+				},
+			}
+			ctrl := core.KeyEvent{Key: "ctrl", Code: "ControlLeft", Modifiers: core.Modifiers{Control: true}}
+			c.onKey(ctrl, true)
+			ctrl.Modifiers = core.Modifiers{}
+			c.onKey(ctrl, false)
+			up := core.MouseButtonEvent{Button: core.MouseButtonLeft}
+			want := []string{"drop", "ctrl"}
+			switch mode {
+			case "timeout":
+				clock.Advance(10 * time.Millisecond)
+				if !slices.Equal(events, []string{"ctrl"}) {
+					t.Fatal("modifier remained down during a long drag")
+				}
+				fallthrough
+			case "drop":
+				up.Clicks = 1
+				want = []string{"ctrl", "drop"}
+			case "cleanup":
+				c.release()
+			}
+			c.mouse(up, false)
+			clock.Advance(time.Second)
+			if !slices.Equal(events, want) {
+				t.Fatalf("got %v, want %v", events, want)
+			}
+		})
 	}
 }
 
@@ -105,6 +187,37 @@ func TestLayoutPressAndShortcut(t *testing.T) {
 	if want := []int{ctrlLeft + 1, 'c', -'c', -(ctrlLeft + 1)}; !slices.Equal(events, want) {
 		t.Fatalf("shortcut or focus release: %v", events)
 	}
+}
+
+func TestPhysicalModifierReleaseOnDesktop(t *testing.T) {
+	a, p := mockDesktop(t)
+	desktopFrame(p)
+	waitForPeerFrame(a)
+	a.Focus("id:canvas")
+	key := func(sym uint32, down byte) {
+		t.Helper()
+		// Native focus can move the pointer over the canvas.
+		header := p.ReadN(2)
+		for header[0] == 5 && header[1] == 0 {
+			p.ReadN(4)
+			header = p.ReadN(2)
+		}
+		if header[0] != 4 || header[1] != down {
+			t.Fatalf("expected key %#x down=%d, got header %x", sym, down, header)
+		}
+		p.Want(binary.BigEndian.AppendUint32([]byte{0, 0}, sym))
+	}
+	// The user releases Shift but continues to hold the arrow. No new
+	// event should be needed for the server to receive Shift-up.
+	a.KeyCodeDown("ShiftLeft")
+	a.KeyCodeDown("ArrowLeft")
+	key(shiftLeft, 1)
+	key(0xff51, 1)
+	a.KeyCodeUp("ShiftLeft")
+	a.Advance(20 * time.Millisecond)
+	key(shiftLeft, 0)
+	a.KeyCodeUp("ArrowLeft")
+	key(0xff51, 0)
 }
 
 func TestShiftDesktopInput(t *testing.T) {

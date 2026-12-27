@@ -42,7 +42,7 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options,
 	if strings.TrimSpace(opt.User) == "" {
 		attempt.PromptUsername = func(ctx context.Context) (string, error) {
 			needPassword := opt.PromptPassword != nil
-			login, err := v.promptLogin(ctx, true, needPassword)
+			login, err := v.promptLogin(ctx, true, needPassword, nil)
 			if err != nil {
 				return "", err
 			}
@@ -54,9 +54,12 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options,
 		}
 	}
 	if opt.PromptPassword != nil {
-		attempt.PromptPassword = func(ctx context.Context) (string, error) {
+		attempt.PromptPassword = func(ctx context.Context, lookupErr error) (string, error) {
 			if prompt := opt.PromptPassword; prompt != nil {
-				password, err := prompt(ctx)
+				if lookupErr != nil {
+					opt.SavedPassword = nil
+				}
+				password, err := prompt(ctx, lookupErr)
 				if err != nil {
 					return "", err
 				}
@@ -91,10 +94,14 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		if err := retry.Wait(ctx); err != nil {
 			return
 		}
+		hadSaved := opt.SavedPassword != nil
 		s, reports, err := v.dial(ctx, address, &opt, device)
 		if opt.User != p.User {
 			p.User = opt.User
 			p.RememberPassword, p.PasswordPending = false, false
+		} else if hadSaved && (opt.SavedPassword == nil || errors.Is(err, rfb.ErrAuth)) {
+			// A blank retry must not reuse an unreadable or rejected password.
+			p.PasswordPending = p.RememberPassword
 		}
 		p.Identity = app.ServerIdentity{}
 		if device != nil {
@@ -127,10 +134,6 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 					return
 				}
 				v.busy.Set(false)
-				if opt.SavedPassword != nil && errors.Is(err, rfb.ErrAuth) {
-					// A blank retry must not resubmit a rejected saved password.
-					v.target.PasswordPending = p.RememberPassword
-				}
 				v.retryWithoutFiles.Set(errors.Is(err, session.ErrSeparateDownloads))
 				v.msg.Set("连接失败，" + negotiationError(err, p.Auth, reports) + reminder)
 				return

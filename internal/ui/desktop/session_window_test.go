@@ -41,7 +41,7 @@ func desktopTestCenter(t *testing.T, profiles []app.Profile) *nsgotest.App {
 	}, opts...)
 }
 
-func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listener) {
+func windowTestListener(t *testing.T) net.Listener {
 	t.Helper()
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -49,6 +49,12 @@ func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listen
 	}
 	t.Cleanup(func() { ln.Close() })
 	ln.SetDeadline(time.Now().Add(15 * time.Second))
+	return ln
+}
+
+func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listener) {
+	t.Helper()
+	ln := windowTestListener(t)
 	host, port, _ := net.SplitHostPort(ln.Addr().String())
 	// Two saved devices can use the same endpoint. Their windows belong
 	// to the device IDs, independently of how either desktop identifies itself.

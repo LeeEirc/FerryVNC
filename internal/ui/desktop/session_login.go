@@ -49,17 +49,18 @@ type loginReply struct{ user, password string }
 
 type loginPrompt struct {
 	username, password bool
+	lookupErr          error
 	reply              chan loginReply
 }
 
-func (v *viewer) promptPassword(ctx context.Context) (string, error) {
-	login, err := v.promptLogin(ctx, false, true)
+func (v *viewer) promptPassword(ctx context.Context, lookupErr error) (string, error) {
+	login, err := v.promptLogin(ctx, false, true, lookupErr)
 	return login.password, err
 }
 
 // Keep the same handshake and server identity while the user types.
-func (v *viewer) promptLogin(ctx context.Context, username, password bool) (loginReply, error) {
-	prompt := &loginPrompt{username, password, make(chan loginReply, 1)}
+func (v *viewer) promptLogin(ctx context.Context, username, password bool, lookupErr error) (loginReply, error) {
+	prompt := &loginPrompt{username: username, password: password, lookupErr: lookupErr, reply: make(chan loginReply, 1)}
 	v.cx.Post(func() {
 		if ctx.Err() == nil {
 			v.prompt.Set(prompt)
@@ -156,15 +157,18 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 	} else if p.User != "" {
 		card.Children = append(card.Children, text(p.User, 14, muted))
 	}
+	if prompt != nil && prompt.lookupErr != nil {
+		card.Children = append(card.Children, core.Text{TestID: "password-notice", Class: danger, Content: prompt.lookupErr.Error(), Style: hintType})
+	}
 	if prompt == nil || prompt.password {
 		card.Children = append(card.Children, input("password", "密码", password, true))
 	}
 	if !needUser && p.RememberPassword && !v.external {
-		card.Children = append(card.Children, core.Text{Class: muted, Style: hintType, ContentFunc: func() string {
+		card.Children = append(card.Children, core.Text{TestID: "password-hint", Class: muted, Style: hintType, ContentFunc: func() string {
 			if p.User != user.Get() {
 				return "本次使用其他用户名，不更新设备密码"
 			}
-			if p.CanUseSavedPassword() {
+			if prompt == nil && p.CanUseSavedPassword() {
 				return "留空使用已保存密码，输入新密码将在显示桌面后更新"
 			}
 			return "显示桌面后保存密码"

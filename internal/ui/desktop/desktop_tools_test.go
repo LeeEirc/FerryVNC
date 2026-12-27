@@ -129,6 +129,21 @@ func TestReadOnlyDesktop(t *testing.T) {
 	}
 }
 
+func TestManualClipboardWithoutText(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("requires simulated clipboard")
+	}
+	a, p := mockDesktop(t)
+	a.Clipboard = ""
+	pressDesktopAction(a, "send-text")
+	desktopFrame(p) // No empty ClientCutText before the next frame request.
+	a.WaitFor("text:本机剪贴板没有可发送的文本", time.Second)
+	a.Clipboard = " \n"
+	a.ClipboardChangeCount++
+	pressDesktopAction(a, "send-text")
+	p.Want([]byte{6, 0, 0, 0, 0, 0, 0, 2, ' ', '\n'})
+}
+
 func TestDelayedClipboard(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("use only the mock clipboard")

@@ -1,6 +1,7 @@
 package rfb
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -58,6 +59,86 @@ func TestUltraMixedLogins(t *testing.T) {
 				t.Fatalf("negotiated %+v, got %v, want %v", h.negotiated, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestUltraVeNCryptPasswordRetry(t *testing.T) {
+	cfg := &Config{Password: vectorPassword, PromptUsername: func(context.Context) (string, error) {
+		t.Error("asked for a username despite an available VNC password login")
+		return "", context.Canceled
+	}}
+	offer := []byte{3, secUltra, secVNC, secVeNCrypt}
+	h := &handshake{version: 8, minor: 8, cfg: cfg}
+	server, done := runAuth(t, h)
+	negotiateVeNCrypt(t, server, offer, []uint32{subX509Plain}, 0)
+	if err := <-done; !errors.Is(err, errRetryPlain) || h.retry != secUltra {
+		t.Fatalf("expected a Type 17 retry, got %d, %v", h.retry, err)
+	}
+	retry := &handshake{version: 8, minor: 8, cfg: cfg, retry: h.retry}
+	server, done = runAuth(t, retry)
+	authStep(t, server, offer, []byte{secUltra})
+	authStep(t, server, []byte{255, 255, 255, 255, 2, secVNC, secVeNCrypt}, []byte{secVNC})
+	checkVNCVector(t, server)
+	authStep(t, server, make([]byte, 4), nil)
+	if err := <-done; err != nil || !retry.negotiated.UltraVNC || retry.negotiated.SecurityType != secVNC {
+		t.Fatalf("negotiated %+v, error %v", retry.negotiated, err)
+	}
+}
+
+func TestUltraDirectPasswordExcludedByPolicy(t *testing.T) {
+	for _, cfg := range []*Config{{RequireTLS: true}, {CertificatePin: &[32]byte{}}, {Auth: AuthVeNCrypt}} {
+		cfg.Password = vectorPassword
+		cfg.PromptUsername = func(context.Context) (string, error) {
+			t.Error("prompted before completing TLS")
+			return "", context.Canceled
+		}
+		h := &handshake{version: 8, minor: 8, cfg: cfg}
+		server, done := runAuth(t, h)
+		negotiateVeNCrypt(t, server, []byte{3, secUltra, secVNC, secVeNCrypt}, []uint32{subX509Plain}, subX509Plain)
+		authStep(t, server, []byte{0}, nil) // Stop after the subtype selection.
+		if err := <-done; !errors.Is(err, ErrSecurity) || h.retry != 0 {
+			t.Fatalf("unexpected retry %d, error %v", h.retry, err)
+		}
+	}
+}
+
+func TestUltraAuxiliaryPreservesLoginAfterUsernamePrompt(t *testing.T) {
+	for _, wrapped := range []bool{false, true} {
+		// A desktop without a username selected RA2 and then asked for
+		// one. Having that username now makes X509Plain eligible as well.
+		main := Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: secRA2, RA2Subtype: 1, UltraVNC: true, VeNCrypt: wrapped}
+		cfg := &Config{Match: &main, NoFramebuffer: true, User: "demo"}
+		h := &handshake{version: 8, minor: 8, cfg: cfg}
+		server, done := runAuth(t, h)
+		authStep(t, server, []byte{2, secUltra, secVeNCrypt}, []byte{secUltra})
+		authStep(t, server, []byte{255, 255, 255, 255}, nil)
+		offer := []byte{2, secRA2, secVeNCrypt}
+		if wrapped {
+			negotiateVeNCrypt(t, server, offer, []uint32{subX509Plain, secRA2}, secRA2)
+		} else {
+			authStep(t, server, offer, []byte{secRA2})
+		}
+		server.Close() // Stop before the key exchange and login subtype.
+		err := <-done
+		main.RA2Subtype = 0
+		if !errors.Is(err, io.EOF) || h.negotiated != main {
+			t.Fatalf("negotiated %+v, want %+v, error %v", h.negotiated, main, err)
+		}
+	}
+}
+
+func TestUltraAuxiliaryRespectsPolicy(t *testing.T) {
+	main := Negotiation{SecurityType: secRA2, VeNCrypt: true, UltraVNC: true}
+	for _, cfg := range []*Config{{RequireTLS: true}, {CertificatePin: &[32]byte{}}, {Auth: AuthVNC}} {
+		cfg.Match = &main
+		h := &handshake{version: 8, cfg: cfg}
+		server, done := runAuth(t, h)
+		authStep(t, server, []byte{1, secUltra}, []byte{secUltra})
+		authStep(t, server, []byte{255, 255, 255, 255}, nil)
+		negotiateVeNCrypt(t, server, []byte{1, secVeNCrypt}, []uint32{subX509VNC, secRA2}, 0)
+		if err := <-done; !errors.Is(err, ErrSecurity) || h.negotiated.SecurityType != 0 {
+			t.Fatalf("selected a forbidden auxiliary login %+v, error %v", h.negotiated, err)
+		}
 	}
 }
 

@@ -49,7 +49,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		return display.Viewport{Width: float32(a.Width), Height: float32(a.Height),
 			Original: original.Get(), PixelRatio: cx.Env().PixelRatio(), Region: screens.region()}
 	}
-	input := &controls{key: s.Key, pointer: s.Pointer,
+	input := &controls{key: s.Key, pointer: s.Pointer, after: cx.AfterFunc,
 		geometry: func() display.Geometry { return viewportState().Fit(size.Get()) }}
 	resetViewport := func() {
 		input.blur()

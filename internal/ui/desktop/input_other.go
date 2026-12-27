@@ -3,7 +3,6 @@
 package desktop
 
 import (
-	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,14 +11,15 @@ import (
 )
 
 func keyboardLayout(cx *core.Scope) func(core.KeyEvent) rune {
-	if runtime.GOOS == "linux" {
-		// Ask NSGo to publish the GTK layout before the first key-down.
-		// GTK itself cannot be called from an engine callback.
-		core.KeyCodeLabel(cx, "Digit2")
+	linux := core.Untracked(cx, cx.Env().OS) == core.OSLinux
+	if linux {
+		// Start GTK layout reporting without subscribing the enclosing
+		// Dynamic desktop to layout changes. Read the live label on key-down.
+		core.Untracked(cx, func() string { return core.KeyCodeLabel(cx, "Digit2") })
 	}
 	return func(e core.KeyEvent) rune {
 		label := e.Key
-		if runtime.GOOS == "linux" {
+		if linux {
 			if name := core.KeyCodeLabel(cx, e.Code); name != "" {
 				label = name
 			}
@@ -34,9 +34,12 @@ func labeledRune(e core.KeyEvent, label string) rune {
 	}
 	r, _ := utf8.DecodeRuneInString(label)
 	r = unicode.ToLower(r)
-	// GTK can pass a legacy X11 keysym in Key; the layout label uses
-	// GDK's Unicode conversion and preserves e.g. Cyrillic letters.
-	if strings.HasPrefix(e.Code, "Key") && r > 127 && unicode.IsLetter(r) {
+	// GTK can pass a legacy X11 keysym in Key. Prefer GDK's Unicode label
+	// even for letters on punctuation keys, e.g. Russian ж on Semicolon.
+	// Latin-1 keysyms are already characters. Keep them when Shift selects
+	// punctuation instead of an uppercase letter, e.g. German Shift+ß.
+	key, _ := utf8.DecodeRuneInString(e.Key)
+	if (e.Key == "" || key > unicode.MaxLatin1) && r > 127 && unicode.IsLetter(r) {
 		if e.Modifiers.Shift {
 			return unicode.ToUpper(r)
 		}

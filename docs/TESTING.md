@@ -188,6 +188,23 @@ go test -race -count=1 -run 'Test(Tight|MSLogon|VeNCrypt|UltraMonitor|Diagnostic
 go test -race -count=1 -run 'Test(UsernamePrompt|DirectUsernamePrompt|PromptedDeviceRetry|DeviceCertificateMemory|ChangedDeviceIdentity|DirectSavedIdentity|RememberCertificateChecks|ProfileCustomCA|ImportCAOption|DeviceIdentityDuringEdits|NegotiationError)' ./internal/app ./internal/session ./internal/ui/desktop
 ```
 
+### 认证、键盘和剪贴板回归
+
+使用本机回环连接和内存凭据库。检查保存密码失效后能在原连接补录，认证失败时不再推荐旧密码，收到首帧后才写入新密码。模拟 UltraVNC 同时提供 Type 17、VNC 和 VeNCrypt，检查无需用户名的登录方式、严格 TLS 限制及独立下载的认证选择。
+
+模拟 GTK 布局切换时，检查当前画面、焦点和新按键的 RFB 事件。组合键测试覆盖 Ctrl、Shift 和字母键的六种松键顺序，以及拖拽、重复输入和清理。剪贴板测试覆盖隐藏和恢复设备表单、关闭其他最小化会话和手动发送空内容。
+
+```sh
+go test -count=1 -run '^Test(UltraVeNCryptPasswordRetry|UltraDirectPasswordExcludedByPolicy|UltraAuxiliary.*|SavedPasswordLookupFailure|UnavailableSavedPassword)$' ./internal/rfb ./internal/session ./internal/ui/desktop
+go test -count=1 -run '^Test(LayoutLabels|LinuxLayoutChangeKeepsDesktop|NativeModifierRelease|ModifierReleaseDuringDrag|ShiftRepeatAndBlur|PhysicalModifierReleaseOnDesktop|ManualClipboardWithoutText|ClipboardCenterVisibility|ClipboardClosingMinimizedSession)$' ./internal/ui/desktop
+```
+
+原生窗口测试使用系统键盘事件和测试时钟，检查按住方向键期间释放 Shift、快捷键、密码补录、重试取消和多窗口剪贴板限制。布局动态切换、失焦松键顺序及剪贴板内容变化由上面的模拟测试覆盖。
+
+```sh
+go tool nsgo test -target macos -run '^Test(UnavailableSavedPassword|SessionWindowRetryAndCancel|DesktopShortcutsAndRefresh|ClipboardAcrossSessionWindows|PhysicalModifierReleaseOnDesktop)$' ./internal/ui/desktop
+```
+
 ## 加密会话与显示器
 
 2026-12-27，在本机隔离的 Ubuntu arm64 容器中启动 TigerVNC 1.15.0，分别只提供 VncAuth、RA2、RA2_256、RA2ne、RA2ne_256。五种模式都完成首帧、手动刷新、键鼠发送和分辨率往返（640 × 480 → 1024 × 768 → 853 × 537 → 640 × 480）。RSA-AES 连接均核对了测试公钥。RA2_256 会话还验证了服务端从单屏变为两块并排的 640 × 480 屏幕，再恢复单屏。多屏期间客户端拒绝发送单屏调整请求。

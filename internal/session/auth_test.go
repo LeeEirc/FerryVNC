@@ -40,7 +40,7 @@ func TestUsernamePromptOnDesktopOnly(t *testing.T) {
 			t.Error("requested a stored password after entering a different account")
 			return "", context.Canceled
 		},
-		PromptPassword: func(context.Context) (string, error) {
+		PromptPassword: func(context.Context, error) (string, error) {
 			prompts += "pass"
 			return "test", nil
 		},
@@ -91,6 +91,49 @@ func TestUsernamePromptOnDesktopOnly(t *testing.T) {
 	}
 }
 
+func TestSavedPasswordLookupFailure(t *testing.T) {
+	for _, mode := range []string{"noninteractive", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			deadline := time.Now().Add(4 * time.Second)
+			server.SetDeadline(deadline)
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			defer cancel()
+			missing := errors.New("saved password unavailable")
+			opt := Options{
+				Dial:          func(context.Context, string, string) (net.Conn, error) { return client, nil },
+				SavedPassword: func(rfb.Negotiation) (string, error) { return "", missing },
+			}
+			want := missing
+			if mode == "cancel" {
+				want = context.Canceled
+				opt.PromptPassword = func(ctx context.Context, reason error) (string, error) {
+					if !errors.Is(reason, missing) {
+						t.Errorf("unexpected prompt reason %v", reason)
+					}
+					cancel()
+					return "", ctx.Err()
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := Dial(ctx, "unused:5900", opt)
+				done <- err
+			}()
+			p := testpeer.New(t, server)
+			p.Send([]byte("RFB 003.008\n"))
+			p.Want([]byte("RFB 003.008\n"))
+			p.Send([]byte{1, 2})
+			p.Want([]byte{2})
+			p.Send(make([]byte, 16))
+			if err := <-done; !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+		})
+	}
+}
+
 func TestUsernamePromptCancellation(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
@@ -107,7 +150,7 @@ func TestUsernamePromptCancellation(t *testing.T) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		},
-		PromptPassword: func(context.Context) (string, error) {
+		PromptPassword: func(context.Context, error) (string, error) {
 			t.Error("requested a password after cancellation")
 			return "", context.Canceled
 		},

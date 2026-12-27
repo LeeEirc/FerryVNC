@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"net"
 	"testing"
 	"time"
 
@@ -14,28 +15,29 @@ func clipboardText(p testpeer.Peer, value string) {
 	desktopFrame(p) // The session has processed ServerCutText before replying.
 }
 
+func openClipboardWindow(t *testing.T, a *nsgotest.App, ln net.Listener, id, name string) (*nsgotest.Surface, testpeer.Peer) {
+	t.Helper()
+	a.Press("id:device-connect-" + id)
+	a.Type("id:password", "test")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	w := a.Surface("title:" + name)
+	w.WaitFor("id:more-menu", 4*time.Second)
+	return w, p
+}
+
 func TestClipboardAcrossSessionWindows(t *testing.T) {
 	a, ln := windowTestCenter(t)
-	open := func(id, name string) (*nsgotest.Surface, testpeer.Peer) {
-		t.Helper()
-		a.Press("id:device-connect-" + id)
-		a.Type("id:password", "test")
-		a.Press("id:connect")
-		p := testpeer.Accept(t, ln, 6)
-		w := a.Surface("title:" + name)
-		w.WaitFor("id:session-desktop", time.Second)
-		return w, p
-	}
 	press := func(w *nsgotest.Surface, action string) {
 		w.WaitFor("id:more-menu", 4*time.Second)
 		w.Press("id:more-menu")
 		w.Press("id:" + action)
 	}
-	first, p := open("a", "工作室")
+	first, p := openClipboardWindow(t, a, ln, "a", "工作室")
 	if nsgotest.Target() != "" {
 		// The native host does not implement the simulated clipboard or its
 		// clock. Exercise the guard with both windows open and no data transfer.
-		second, _ := open("b", "测试机")
+		second, _ := openClipboardWindow(t, a, ln, "b", "测试机")
 		for _, w := range []*nsgotest.Surface{first, second} {
 			press(w, "auto-clipboard")
 			w.WaitFor("text:"+clipboardWindowHint, 3*time.Second)
@@ -70,7 +72,7 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 		t.Fatal("synchronization did not resume after closing the form")
 	}
 
-	second, q := open("b", "测试机")
+	second, q := openClipboardWindow(t, a, ln, "b", "测试机")
 	second.Press("id:session-info")
 	second.WaitFor("text:多窗口 · 仅手动收发", time.Second)
 	second.Press("id:session-info")
@@ -158,6 +160,73 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 	a.Advance(time.Second)
 	if a.Clipboard != "enabled" {
 		t.Fatal("could not opt back in with one session")
+	}
+}
+
+func TestClipboardCenterVisibility(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("requires simulated clipboard and window lifecycle")
+	}
+	for _, mode := range []string{"hide", "minimize"} {
+		t.Run(mode, func(t *testing.T) {
+			a, ln := windowTestCenter(t)
+			center := a.Surface("index:0")
+			w, peer := openClipboardWindow(t, a, ln, "a", "工作室")
+			w.Press("id:more-menu")
+			w.Press("id:auto-clipboard")
+			a.Press("id:device-info-b")
+			a.Press("id:detail-edit")
+			a.Clipboard = "draft"
+			a.ClipboardChangeCount++
+			clipboardText(peer, "while editing")
+			a.Advance(time.Second)
+			if mode == "hide" {
+				center.Close()
+			} else {
+				a.SetWindowEnvironment("", func(e *core.Environment) { e.Minimized = true })
+			}
+			a.Advance(time.Second)
+			if a.Clipboard != "draft" {
+				t.Fatal("resuming copied text from the paused interval")
+			}
+			clipboardText(peer, "after") // Also checks that the draft was not sent.
+			a.Advance(time.Second)
+			if a.Clipboard != "after" {
+				t.Fatal("an invisible device editor kept clipboard sync paused")
+			}
+			if mode == "hide" {
+				w.Press("id:more-menu")
+				w.Press("id:show-center")
+			} else {
+				a.SetWindowEnvironment("", func(e *core.Environment) { e.Minimized = false })
+			}
+			center.WaitFor("id:cancel-edit", time.Second)
+			clipboardText(peer, "editing again")
+			a.Advance(time.Second)
+			if a.Clipboard != "after" {
+				t.Fatal("restoring the open editor did not pause clipboard sync")
+			}
+		})
+	}
+}
+
+func TestClipboardClosingMinimizedSession(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("requires simulated clipboard and window lifecycle")
+	}
+	a, ln := windowTestCenter(t)
+	first, peer := openClipboardWindow(t, a, ln, "a", "工作室")
+	second, _ := openClipboardWindow(t, a, ln, "b", "测试机")
+	a.SetWindowEnvironment("测试机", func(e *core.Environment) { e.Minimized = true })
+	first.Press("id:more-menu")
+	first.Press("id:auto-clipboard")
+	a.Advance(time.Second)
+	clipboardText(peer, "pending")
+	second.Close()
+	a.WaitUntil(time.Second, func() bool { return len(a.Surfaces()) == 2 })
+	a.Advance(time.Second)
+	if a.Clipboard != "pending" {
+		t.Fatal("closing a minimized session lost a copy between polls")
 	}
 }
 

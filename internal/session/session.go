@@ -30,9 +30,9 @@ type Options struct {
 	// PromptUsername supplies a missing username for this connection only.
 	// A newly entered account cannot reuse a device's stored password.
 	PromptUsername func(context.Context) (string, error)
-	// PromptPassword asks interactively on a password challenge, leaving
-	// passwordless servers free to connect immediately.
-	PromptPassword    func(context.Context) (string, error)
+	// PromptPassword receives the saved credential lookup error, if any.
+	// It runs only on the desktop connection, on a password challenge.
+	PromptPassword    func(context.Context, error) (string, error)
 	RequireTLS, Files bool
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
 	ViewOnly          bool
@@ -147,15 +147,23 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		if opt.Password != "" {
 			return opt.Password, nil
 		}
+		var lookupErr error
 		if opt.SavedPassword != nil {
-			return opt.SavedPassword(n)
+			password, err := opt.SavedPassword(n)
+			if err == nil || opt.PromptPassword == nil || dial.Err() != nil {
+				return password, err
+			}
+			// Stay on the verified socket and use only the replacement for
+			// any subsequent password requests on this connection.
+			opt.SavedPassword = nil
+			lookupErr = err
 		}
 		if opt.PromptPassword == nil {
 			return "", nil
 		}
 		err := paused(func() error {
 			var err error
-			opt.Password, err = opt.PromptPassword(dial)
+			opt.Password, err = opt.PromptPassword(dial, lookupErr)
 			return err
 		})
 		return opt.Password, err

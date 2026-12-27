@@ -230,6 +230,21 @@ func (h *handshake) securityType() (uint32, error) {
 		h.diag.Offered = list
 	}
 
+	// A username supplied on the desktop can change the ranking of the
+	// same offers. Prefer the desktop's outer method on the file channel,
+	// after any required Type 17 marker. Normal policy and Match still apply.
+	match := h.cfg.Match
+	if match != nil && match.UltraVNC == h.negotiated.UltraVNC {
+		want := match.SecurityType
+		if match.VeNCrypt {
+			want = secVeNCrypt
+		} else if match.Tight {
+			want = secTight
+		}
+		if want <= 255 && slices.Contains(offered, byte(want)) {
+			offered = []byte{byte(want)}
+		}
+	}
 	has := func(method byte) bool {
 		return allows(uint32(method)) && slices.Contains(offered, method)
 	}
@@ -257,11 +272,7 @@ func (h *handshake) securityType() (uint32, error) {
 		return 0, fmt.Errorf("%w: missing Type 17 on VeNCrypt retry", ErrSecurity)
 	}
 	var method byte
-	// The marker may precede VeNCrypt. Enforce the TLS policy again
-	// against the actual authentication list after AuthContinue.
-	if ultra {
-		method = secUltra
-	} else if !h.cfg.tlsOnly() {
+	if !h.cfg.tlsOnly() {
 		hasUser := strings.TrimSpace(h.cfg.User) != ""
 		switch {
 		case h.minor == 889 && hasUser && has(secApple):
@@ -291,13 +302,22 @@ func (h *handshake) securityType() (uint32, error) {
 			method = secApple
 		}
 	}
-	if h.retry == 0 && has(secVeNCrypt) {
+	// A Type 17 retry must still identify the viewer first, but the marker
+	// must not hide an available direct login when ranking VeNCrypt offers.
+	fallback := method
+	if ultra {
+		method = secUltra
+		if fallback == 0 {
+			fallback = secUltra
+		}
+	}
+	if h.retry == 0 && has(secVeNCrypt) && !(ultra && match != nil && match.UltraVNC) {
 		if _, err := h.conn.Write([]byte{secVeNCrypt}); err != nil {
 			return 0, err
 		}
 		h.negotiated.VeNCrypt = true
 		h.diag.Stage = "VeNCrypt"
-		subtype, err := h.veNCrypt(uint32(method), missingUser)
+		subtype, err := h.veNCrypt(uint32(fallback), missingUser)
 		if err == errRetryPlain {
 			h.retry = uint32(method)
 		}
@@ -379,6 +399,12 @@ func (h *handshake) veNCrypt(fallback uint32, missingUser bool) (uint32, error) 
 // Only an unavailable subtype can cause a retry. Once the client has
 // selected one, any rejection or failed handshake ends the connection.
 func (h *handshake) selectVeNCrypt(offered []uint32, fallback uint32, missingUser bool, checkTLS func() error) (uint32, error) {
+	if match := h.cfg.Match; match != nil && match.VeNCrypt {
+		if !slices.Contains(offered, match.SecurityType) {
+			return 0, fmt.Errorf("%w: missing desktop VeNCrypt subtype", ErrSecurity)
+		}
+		offered = []uint32{match.SecurityType}
+	}
 	// A redial skips VeNCrypt. Type 17 only leads to another list, so
 	// it cannot satisfy a mode which requires an anonymous TLS subtype.
 	switch h.cfg.Auth {

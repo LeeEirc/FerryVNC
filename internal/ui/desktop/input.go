@@ -3,6 +3,7 @@ package desktop
 import (
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -97,11 +98,45 @@ type controls struct {
 	pointer  func(int, int, byte)
 	geometry func() display.Geometry
 	held     map[string]uint32 // physical key (or logical name) -> keysym sent on press
+	after    func(time.Duration, func()) func() bool
+	modUps   []uint32
+	stopUps  func() bool
 	implicit core.Modifiers
 	buttons  byte
 	residue  core.Point // sub-line touchpad movement
 	x, y     int
 	focused  bool
+}
+
+func modifierKey(sym uint32) bool {
+	switch sym {
+	case shiftLeft, shiftLeft + 1, ctrlLeft, ctrlLeft + 1, altLeft, altLeft + 1, metaLeft, metaLeft + 1:
+		return true
+	}
+	return false
+}
+
+func (c *controls) gestureHeld() bool {
+	if c.buttons != 0 {
+		return true
+	}
+	for _, sym := range c.held {
+		if !modifierKey(sym) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *controls) flushModifierUps() {
+	if c.stopUps != nil {
+		c.stopUps()
+		c.stopUps = nil
+	}
+	for _, sym := range c.modUps {
+		c.key(sym, false)
+	}
+	c.modUps = c.modUps[:0]
 }
 
 func (c *controls) release() {
@@ -111,13 +146,13 @@ func (c *controls) release() {
 	}
 	// Finish shortcuts before lifting their modifiers on focus loss.
 	for id, sym := range c.held {
-		switch sym {
-		case shiftLeft, shiftLeft + 1, ctrlLeft, ctrlLeft + 1, altLeft, altLeft + 1, metaLeft, metaLeft + 1:
+		if modifierKey(sym) {
 			continue
 		}
 		c.key(sym, false)
 		delete(c.held, id)
 	}
+	c.flushModifierUps()
 	for _, sym := range c.held {
 		c.key(sym, false)
 	}
@@ -132,6 +167,9 @@ func (c *controls) blur() { c.release(); c.ref.Blur() }
 // A modifier pressed before focus sends its release to the previous view.
 // Borrow it for this gesture only, unless we saw a real press on either side.
 func (c *controls) syncModifiers(m core.Modifiers, allowPress bool) {
+	if len(c.modUps) != 0 && !c.gestureHeld() {
+		c.flushModifierUps()
+	}
 	if !allowPress && len(c.held) == 0 && c.buttons == 0 {
 		m = core.Modifiers{}
 	}
@@ -167,10 +205,25 @@ func (c *controls) onKey(e core.KeyEvent, down bool) bool {
 		id = strings.ToLower(e.Key)
 	}
 	previous := c.held[id]
+	if down || e.Modifiers != (core.Modifiers{}) {
+		c.flushModifierUps()
+	}
 	if !down {
 		// Shift may already be up. Release exactly the symbol we sent.
 		if previous == 0 {
 			return false
+		}
+		// Native focus loss synthesizes key-ups in arbitrary order with
+		// empty modifiers. Give the other releases in this batch priority.
+		// A real modifier release must also work if the user keeps holding
+		// a letter or dragging, so bound the wait and flush before new input.
+		if e.Code != "" && modifierKey(previous) && e.Modifiers == (core.Modifiers{}) && c.after != nil && c.gestureHeld() {
+			delete(c.held, id)
+			c.modUps = append(c.modUps, previous)
+			if c.stopUps == nil {
+				c.stopUps = c.after(8*time.Millisecond, c.flushModifierUps)
+			}
+			return true
 		}
 		// A borrowed modifier may have been released in the previous view.
 		// Reconcile it while the gesture is still active, before key-up.
@@ -215,6 +268,9 @@ func (c *controls) mouse(e core.MouseButtonEvent, down bool) {
 	default:
 		return
 	}
+	if down || e.Clicks != 0 {
+		c.flushModifierUps()
+	}
 	if down {
 		if !inside {
 			return
@@ -251,6 +307,7 @@ func (c *controls) move(e core.MouseEvent) {
 	if !inside && c.buttons == 0 {
 		return
 	}
+	c.flushModifierUps()
 	if c.buttons != 0 {
 		c.syncModifiers(e.Modifiers, true)
 	}
@@ -297,6 +354,7 @@ func (c *controls) wheel(e core.WheelEvent) {
 		return
 	}
 	c.x, c.y = x, y
+	c.flushModifierUps()
 	c.syncModifiers(e.Modifiers, true)
 	click := func(steps int, mask byte) {
 		if steps < 0 {
