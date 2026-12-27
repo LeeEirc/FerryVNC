@@ -13,11 +13,11 @@ import (
 // Measure UI submissions, not physical scan-out. Ignore idle gaps and sort
 // a copy of the rolling window only when performance details are visible.
 type presentationStats struct {
-	count        uint64
-	last         time.Time
-	submit, wait time.Duration
-	intervals    [120]time.Duration
-	used, next   int
+	count, merged uint64
+	last          time.Time
+	submit, wait  time.Duration
+	intervals     [120]time.Duration
+	used, next    int
 }
 
 func (p *presentationStats) record(now, start time.Time, wait time.Duration) {
@@ -60,6 +60,7 @@ func (info sessionInfo) sample(now time.Time, previous sessionSample) (sessionSa
 	s := info.files.s
 	received, sent := s.Traffic()
 	video := s.VideoStatus()
+	video.Combined += info.presentation.merged
 	current := sessionSample{now, received, sent, info.presentation.count, video.Started, video.Updates}
 	seconds := int(now.Sub(info.started) / time.Second)
 	m := sessionMetrics{

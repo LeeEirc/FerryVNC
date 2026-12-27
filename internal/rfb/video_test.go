@@ -117,7 +117,7 @@ func TestFrameStatsReadAhead(t *testing.T) {
 			rect(1, 2, 2, 1, 1, 0, 0, 0, 0),
 		)
 		layout := update(rect(-223, 0, 0, 3, 3))
-		done := receive(c, rfb.UpdateEvent{Rects: []image.Rectangle{full}})
+		done := receive(c, rfb.UpdateEvent{Rects: []image.Rectangle{full}, Lossy: full})
 		synctest.Wait()
 		time.Sleep(time.Second) // Idle before the message type is not a frame read.
 		p.Send(first[:1])
@@ -141,7 +141,7 @@ func TestFrameStatsReadAhead(t *testing.T) {
 		}
 		check(t, <-receive(c, rfb.UpdateEvent{Rects: []image.Rectangle{
 			image.Rect(0, 0, 3, 1), image.Rect(0, 1, 2, 2), image.Rect(0, 2, 2, 3), image.Rect(2, 2, 3, 3),
-		}}, rfb.BellEvent{}))
+		}, Lossy: image.Rect(2, 1, 3, 2)}, rfb.BellEvent{}))
 		s = c.FrameStats()
 		if s.Bytes != uint64(len(first)+len(second)) || s.Receive != 0 || s.Decode != 0 {
 			t.Fatalf("prefetched update: %+v", s)

@@ -3,6 +3,7 @@ package desktop
 import (
 	"hash/crc32"
 	"image"
+	"sync"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
@@ -65,14 +66,56 @@ type renderSettings struct {
 	mode display.Mode
 }
 
-func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(*display.Frame, *core.CustomCursor, bool, time.Time, time.Time)) {
+type submission struct {
+	frame           *display.Frame
+	cursor          *core.CustomCursor
+	updated         bool
+	merged          uint64
+	started, posted time.Time
+}
+
+// At most one callback waits for the UI. A newer immutable snapshot already
+// includes every earlier patch, so the waiting one can be safely replaced.
+// A local zoom or cursor change must preserve an outstanding pixel update.
+type frameQueue struct {
+	mu    sync.Mutex
+	next  submission
+	first time.Time
+}
+
+func (q *frameQueue) enqueue(s submission, post func(func()), present func(submission)) time.Duration {
+	q.mu.Lock()
+	if q.next.frame != nil {
+		s.merged = q.next.merged
+		if q.next.updated && s.updated {
+			s.merged++
+		}
+		s.updated = s.updated || q.next.updated
+		q.next = s
+		wait := s.posted.Sub(q.first)
+		q.mu.Unlock()
+		return wait
+	}
+	q.next, q.first = s, s.posted
+	q.mu.Unlock()
+	post(func() {
+		q.mu.Lock()
+		next := q.next
+		q.next = submission{}
+		q.mu.Unlock()
+		present(next)
+	})
+	return 0
+}
+
+func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(submission)) {
+	var queue frameQueue
 	var prev *display.Frame
 	var cursor *core.CustomCursor
 	var shape *byte
 	var cfg renderSettings
 	var ready bool
 	var pacer display.Pacer
-	var lastBytes uint64
 	var nextRTT time.Time
 	var tcp time.Duration
 	var hasTCP bool
@@ -136,15 +179,16 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		}
 		// Drain before taking the frame lock. Any newer changes will be
 		// included in the next snapshot even if decoding races this one.
-		dirty, updates := s.TakeUpdates()
+		select {
+		case <-frames:
+		default:
+		}
+		dirty, cost := s.TakeFrameUpdates()
 		if prev == nil && len(dirty) == 0 {
 			continue // An initial pointer shape alone is not the first frame.
 		}
 		start := time.Now()
-		var frame *display.Frame
-		s.Frame(func(p []byte, w, h int) {
-			frame = prev.Update(p, image.Pt(w, h), view, dirty)
-		})
+		frame := prev.Snapshot(s, view, dirty)
 		// Each cursor event has a new immutable pixel buffer. A cursor-only
 		// update can arrive while every desktop tile stays unchanged.
 		cur := s.Cursor()
@@ -159,16 +203,9 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		}
 		// Only count remote pixel updates presented to the UI. A local zoom,
 		// scroll or cursor-only update can also require a presentation.
-		updated := frame != prev && updates > 0
+		updated := frame != prev && cost.Updates > 0
 		prev = frame
-		shown := make(chan struct{})
-		posted := time.Now()
-		cx.Post(func() { present(frame, cursor, updated, start, posted); close(shown) })
-		select {
-		case <-s.Done():
-			return
-		case <-shown:
-		}
+		wait := queue.enqueue(submission{frame: frame, cursor: cursor, updated: updated, started: start, posted: time.Now()}, cx.Post, present)
 		pacer.Mark(start, rate.Interval())
 		if updated && cfg.mode == display.Auto {
 			now := time.Now()
@@ -181,23 +218,20 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 				}
 				rtt, hasRTT = tcp, hasTCP
 			}
-			// A continuous stream does not wait a round trip per frame.
-			// Keep latency as an input to compression, not a cap on push FPS.
-			work := max(now.Sub(start), status.Receive+status.Decode)
+			if !hasRTT {
+				rtt = 0
+			}
+			wire := (cost.Receive + cost.Decode) / time.Duration(cost.Updates)
 			before := rate.Interval()
-			rate.Observe(now, work, func() (time.Duration, bool) { return rtt, hasRTT && !status.Continuous })
+			rate.Observe(now, max(now.Sub(start), wire, wait), rtt, status.CanPush)
 			if rate.Interval() != before {
 				s.SetFrameInterval(rate.Interval())
 			}
-			var pixels int
-			for _, r := range dirty {
-				pixels += r.Dx() * r.Dy()
-			}
-			area := frame.Size.X * frame.Size.Y
+			pixels, area := view.Motion(frame.Size, dirty)
 			apply(quality.Observe(now, display.QualitySample{
-				RTT: rtt, Work: work, Bytes: status.Bytes - lastBytes, Pixels: min(area, pixels), DesktopPixels: area,
+				RTT: rtt, Work: wire, Bytes: cost.Bytes, Pixels: pixels, DesktopPixels: area,
+				Behind: cost.Updates > 1 && start.Sub(cost.FirstReady) > before && cost.Receive+cost.Decode >= before/2,
 			}))
-			lastBytes = status.Bytes
 		}
 	}
 }

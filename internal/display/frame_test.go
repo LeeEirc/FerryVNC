@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/draw"
 	"testing"
+	"time"
 )
 
 func TestTilePixels(t *testing.T) {
@@ -235,7 +236,7 @@ func TestSmallText(t *testing.T) {
 		p := bytes.Repeat([]byte{255, 255, 255, 0}, 6)
 		clear(p[column*4 : column*4+4])
 		clear(p[(column+3)*4 : (column+3)*4+4])
-		got := (tileChange{tile: image.Rect(0, 0, 3, 2)}).convert(p, 3, true, nil)
+		got := (*Frame)(nil).Update(p, image.Pt(3, 2), Viewport{Width: 1, Height: 1, PixelRatio: 1}, nil).Tiles[0]
 		if !bytes.Equal(got.Pix, []byte{128, 128, 128, 255, 255, 255, 255, 255}) {
 			t.Fatal(got.Pix)
 		}
@@ -244,9 +245,94 @@ func TestSmallText(t *testing.T) {
 
 func TestFrozenPixels(t *testing.T) {
 	b := []byte{11, 22, 33, 0}
-	img := (tileChange{tile: image.Rect(0, 0, 1, 1)}).convert(b, 1, false, nil)
+	img := (*Frame)(nil).Update(b, image.Pt(1, 1), Viewport{Width: 1, Height: 1, PixelRatio: 1}, nil).Tiles[0]
 	b[0] = 99
 	if !bytes.Equal(img.Pix, []byte{33, 22, 11, 255}) {
 		t.Fatal(img.Pix)
+	}
+}
+
+type snapshotSource struct {
+	size, actual image.Point
+	buf          []byte
+	reads        int
+	held         time.Duration
+}
+
+func (s *snapshotSource) Size() (int, int) { return s.size.X, s.size.Y }
+func (s *snapshotSource) Frame(f func([]byte, int, int)) {
+	s.reads++
+	start := time.Now()
+	f(s.buf, s.actual.X, s.actual.Y)
+	s.held += time.Since(start)
+}
+
+func TestSnapshotResizeAndReuse(t *testing.T) {
+	v := Viewport{Width: 1200, Height: 900, PixelRatio: 2}
+	size := image.Pt(2*tileEdge+1, tileEdge+3)
+	source := &snapshotSource{size: image.Pt(17, 29), actual: size, buf: make([]byte, 4*size.X*size.Y)}
+	source.buf[len(source.buf)-2] = 33
+	first := (*Frame)(nil).Snapshot(source, v, nil)
+	if first.Size != size || len(first.Tiles) != 6 || first.Tiles[5].Pix[8] != 33 || source.reads != 1 {
+		t.Fatal("racing resize reused the stale dimensions")
+	}
+	source.size = size
+	if first.Snapshot(source, v, nil) != first || source.reads != 1 {
+		t.Fatal("borrowed pixels for an idle presentation")
+	}
+	source.buf[2] = 21
+	patch := first.Snapshot(source, v, []image.Rectangle{image.Rect(0, 0, 1, 1)})
+	if patch.Tiles[0].Pix[0] != 21 || first.Tiles[0].Pix[0] != 0 || patch.Tiles[5] != first.Tiles[5] || source.reads != 2 {
+		t.Fatal("patch damaged the frozen snapshot or touched unrelated tiles")
+	}
+}
+
+func BenchmarkSnapshot4K(b *testing.B) {
+	size := image.Pt(3840, 2160)
+	src := &snapshotSource{size: size, actual: size, buf: make([]byte, 4*size.X*size.Y)}
+	v := Viewport{Width: 1120, Height: 640, PixelRatio: 2}
+	for _, tc := range []struct {
+		name string
+		r    image.Rectangle
+	}{
+		{"retina", image.Rectangle{Max: size}},
+		{"scroll", image.Rect(580, 412, 1450, 1010)},
+		{"caret", image.Rect(32, 32, 34, 48)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			frame := (*Frame)(nil).Snapshot(src, v, nil)
+			src.held = 0
+			dirty := []image.Rectangle{tc.r}
+			b.ReportAllocs()
+			for b.Loop() {
+				frame = frame.Snapshot(src, v, dirty)
+			}
+			b.ReportMetric(float64(src.held.Nanoseconds())/float64(b.N), "borrow-ns/op")
+		})
+	}
+}
+
+func TestFullRGBARowBoundaries(t *testing.T) {
+	const width = 106
+	p := make([]byte, 4*width*5)
+	for i := range p {
+		p[i] = byte(i*7 + i/13)
+	}
+	original := bytes.Clone(p)
+	for w := 1; w <= 99; w++ {
+		for offset := range 4 {
+			r := image.Rect(offset, 1, w+offset, 4)
+			stride := 4*w + 5
+			dst := bytes.Repeat([]byte{0x5a}, 2+stride*r.Dy())
+			want := bytes.Clone(dst)
+			ref := referenceRGBA(p, width, r, false)
+			for y := range r.Dy() {
+				copy(want[1+y*stride:], ref.Pix[y*ref.Stride:(y+1)*ref.Stride])
+			}
+			fullRGBA(dst[1:], stride, p, width, r)
+			if !bytes.Equal(want, dst) || !bytes.Equal(original, p) {
+				t.Fatalf("incorrect conversion or touched row padding at width %d offset %d", w, offset)
+			}
+		}
 	}
 }

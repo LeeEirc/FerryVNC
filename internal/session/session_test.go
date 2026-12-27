@@ -363,7 +363,7 @@ func TestCoalescedFrames(t *testing.T) {
 	}
 	<-s.Frames()
 	dirty, updates := s.TakeUpdates()
-	if updates != 2 || s.pendingUpdates != 0 || s.combinedUpdates != 1 {
+	if updates != 2 || s.pendingCost.Updates != 0 || s.combinedUpdates != 1 {
 		t.Fatal("incorrect update coalescing counters")
 	}
 	if len(dirty) != 2 || dirty[0] != a || dirty[1] != b || len(s.TakeDamage()) != 0 {

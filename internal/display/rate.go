@@ -45,11 +45,13 @@ func (p *Pacer) Mark(now time.Time, interval time.Duration) {
 // FrameRate is owned by the renderer. A fresh automatic session starts
 // at full speed, then backs off on sustained network or rendering load.
 type FrameRate struct {
-	mode          Mode
-	fps           int
-	start, last   time.Time
-	work          time.Duration
-	frames, trend int
+	mode                  Mode
+	fps                   int
+	start, last           time.Time
+	work                  time.Duration
+	frames, trend         int
+	lastTrial, retryAfter time.Time
+	backoff               time.Duration
 }
 
 func NewFrameRate(m Mode) FrameRate {
@@ -58,10 +60,9 @@ func NewFrameRate(m Mode) FrameRate {
 
 func (r *FrameRate) Interval() time.Duration { return time.Second / time.Duration(r.fps) }
 
-// Observe samples only presented pixel updates. The reader and renderer
-// can run concurrently, so work is the slower stage, excluding idle time
-// and pacing. Read the direct TCP RTT at most once per active second.
-func (r *FrameRate) Observe(now time.Time, work time.Duration, rtt func() (time.Duration, bool)) {
+// Observe samples only presented pixel updates. Work is the slower of
+// processing the incoming updates and preparing the UI snapshot.
+func (r *FrameRate) Observe(now time.Time, work, rtt time.Duration, canPush bool) {
 	if r.mode != Auto {
 		return
 	}
@@ -78,14 +79,18 @@ func (r *FrameRate) Observe(now time.Time, work time.Duration, rtt func() (time.
 	}
 	frames, mean := r.frames, r.work/time.Duration(r.frames)
 	r.start, r.frames, r.work = now, 0, 0
-	if frames < 6 {
+	// A high-RTT server may deliver fewer than six pulls per second.
+	// Even then, allow an eligible stream to try pushing again under
+	// sustained low local load. A single sparse update is not enough.
+	retryPush := canPush && r.fps == 15 && frames >= 2
+	if frames < 6 && !retryPush {
 		r.trend = 0
 		return
 	}
-	if rtt != nil {
-		if delay, ok := rtt(); ok {
-			mean = max(mean, delay)
-		}
+	// Pull RTT limits a pull-only server, not a continuous stream or
+	// one we deliberately paused due to overload.
+	if !canPush {
+		mean = max(mean, rtt)
 	}
 
 	// Step down after two busy windows. Step up more cautiously, only
@@ -97,10 +102,21 @@ func (r *FrameRate) Observe(now time.Time, work time.Duration, rtt func() (time.
 		if r.trend == -2 {
 			r.fps /= 2
 			r.trend = 0
+			// A heavier stream can return as soon as we leave 15 FPS.
+			// Avoid toggling the subscription every few seconds.
+			if canPush && r.fps == 15 && !r.lastTrial.IsZero() && now.Sub(r.lastTrial) < 10*time.Second {
+				r.backoff = min(30*time.Second, max(6*time.Second, 2*r.backoff))
+				r.retryAfter = now.Add(r.backoff)
+			} else {
+				r.backoff = 0
+			}
 		}
-	case r.fps < 60 && mean < (budget/2)*7/10:
+	case r.fps < 60 && mean < (budget/2)*7/10 && !now.Before(r.retryAfter):
 		r.trend = max(0, r.trend) + 1
 		if r.trend == 3 {
+			if retryPush {
+				r.lastTrial = now
+			}
 			r.fps *= 2
 			r.trend = 0
 		}

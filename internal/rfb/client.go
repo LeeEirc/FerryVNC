@@ -72,7 +72,10 @@ func (cfg *Config) tlsOnly() bool {
 }
 
 type Event any
-type UpdateEvent struct{ Rects []image.Rectangle }
+type UpdateEvent struct {
+	Rects []image.Rectangle
+	Lossy image.Rectangle // Bounds of JPEG pixels remaining after this entire update.
+}
 type ResizeEvent struct{ Width, Height int }
 
 // Screen is a server-identified viewport in framebuffer coordinates.
@@ -137,8 +140,9 @@ type Conn struct {
 	compression   atomic.Bool
 	probeUpdates  atomic.Int32
 
-	// Only the reader touches these.
+	// Only the reader schedules decode work. Close releases its JPEG handles.
 	decoder pixelDecoder
+	lossy   lossyRegion
 	jpeg    JPEGDecoder
 	batch   jpegBatch
 	events  []Event
@@ -151,7 +155,12 @@ func (c *Conn) Name() string                     { return c.name }
 func (c *Conn) AdvertisedMinor() int             { return c.negotiated.AdvertisedMinor }
 func (c *Conn) Negotiated() Negotiation          { return c.negotiated }
 func (c *Conn) RA2Identity() (RA2Identity, bool) { return c.ra2, c.ra2.SecurityType != 0 }
-func (c *Conn) Close() error                     { return c.nc.Close() }
+
+func (c *Conn) Close() error {
+	err := c.nc.Close()
+	c.batch.close()
+	return err
+}
 
 // x11vnc can use zlib for file transfers once it has advertised its
 // compression support by sending a Tight, Zlib or ZRLE rectangle.

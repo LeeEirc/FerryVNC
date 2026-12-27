@@ -41,6 +41,7 @@ func BenchmarkTightJPEG(b *testing.B) {
 			}
 			src := bytes.NewReader(wire.Bytes())
 			c := Conn{queueUpdate: func(bool) {}}
+			defer c.batch.close()
 			c.input.Reader = src
 			c.r = bufio.NewReader(&c.input)
 			if err := c.resize(n*w, n*h, nil); err != nil {

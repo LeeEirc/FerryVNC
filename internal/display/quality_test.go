@@ -1,6 +1,7 @@
 package display
 
 import (
+	"image"
 	"testing"
 	"time"
 )
@@ -149,5 +150,57 @@ func TestQualityIdle(t *testing.T) {
 		if q.Observe(now, s) != Auto.Quality() {
 			t.Fatal("sparse updates enabled JPEG")
 		}
+	}
+}
+
+func TestViewportMotion(t *testing.T) {
+	size := image.Pt(7680, 2160)
+	view := Viewport{Width: 1280, Height: 720, Region: image.Rect(3840, 0, 7680, 2160)}
+	a := image.Rect(3840, 0, 4800, 540)
+	b := image.Rect(6720, 1620, 7680, 2160)
+	off := image.Rect(0, 0, 3840, 2160)
+	duplicates := []image.Rectangle{a, b, off}
+	for range 100 {
+		duplicates = append(duplicates, a)
+	}
+	if pixels, area := view.Motion(size, duplicates); pixels != 2*960*540 || area != 3840*2160 {
+		t.Fatalf("overlap or hidden monitor counted: %d / %d", pixels, area)
+	}
+	view.Original = true
+	view.ScrollX = 2560
+	view.ScrollY = 1440
+	if pixels, area := view.Motion(size, []image.Rectangle{a, off}); pixels != 0 || area != 1280*720 {
+		t.Fatalf("offscreen damage: %d / %d", pixels, area)
+	}
+	if pixels, _ := view.Motion(size, []image.Rectangle{b}); pixels != 960*540 {
+		t.Fatal("lost visible motion", pixels)
+	}
+}
+
+func TestLocalMotionQuality(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		area         int
+		step, work   time.Duration
+		behind, jpeg bool
+	}{
+		{"720p on 4K", 1280 * 720, 50 * time.Millisecond, 25 * time.Millisecond, false, true},
+		{"slow wire", 1280 * 720, 500 * time.Millisecond, 300 * time.Millisecond, false, true},
+		{"sparse", 1280 * 720, 500 * time.Millisecond, 2 * time.Millisecond, false, false},
+		{"reader backlog", 800 * 600, 50 * time.Millisecond, 10 * time.Millisecond, true, true},
+		{"UI delay", 800 * 600, 50 * time.Millisecond, 2 * time.Millisecond, false, false},
+		{"caret", 160 * 20, 50 * time.Millisecond, 30 * time.Millisecond, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := NewQualityController(Auto)
+			s := QualitySample{Pixels: tc.area, DesktopPixels: 3840 * 2160, Work: tc.work, Behind: tc.behind, Bytes: 150 << 10}
+			var got Quality
+			for d := time.Duration(0); d <= 2*time.Second; d += tc.step {
+				got = q.Observe(time.Unix(0, int64(d)), s)
+			}
+			if (got.JPEG >= 0) != tc.jpeg {
+				t.Fatalf("got %+v, expected JPEG %t", got, tc.jpeg)
+			}
+		})
 	}
 }

@@ -119,8 +119,29 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 	// Count network and decoding time toward the interval. Leave the request
 	// queued while waiting, so input, a resize or a refresh can go first.
 	interval := s.frameInterval
-	if request && !full && !probe && interval > 0 {
-		wait := s.requestPacer.Delay(time.Now(), interval)
+	var due time.Time
+	if request && !full && !probe && video.repair.Empty() && interval > 0 {
+		now := time.Now()
+		wait := s.requestPacer.Delay(now, interval)
+		if interval < s.lastInterval {
+			// A faster mode should not inherit a slower mode's advance.
+			wait = min(wait, interval-now.Sub(s.lastRequest))
+		}
+		// Borrow part of a pending pull interval for a key, click or drag.
+		// Never add an extra request or exceed 60 requests/s. Pay back the
+		// advance on the next tick so sustained input respects the mode.
+		if wait > 0 && interval > time.Second/60 {
+			for _, e := range batch {
+				if e.edge || e.move && e.buttons != 0 {
+					s.expedite = true
+					break
+				}
+			}
+			if s.expedite {
+				due = now.Add(wait)
+				wait = max(wait-interval/2, time.Second/60-now.Sub(s.lastRequest))
+			}
+		}
 		request = wait <= 0
 		if !request && timer != nil {
 			timer.Reset(wait)
@@ -128,6 +149,9 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 	}
 	if request {
 		s.wantUpdate, s.wantFull = false, false
+	}
+	if !s.wantUpdate {
+		s.expedite = false
 	}
 	s.mu.Unlock()
 	if !final {
@@ -148,17 +172,23 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 	}
 	// During a separate download the last frame may still be in flight.
 	// Ask for changes after input without waiting for that round trip.
-	if request || probe {
+	if request || probe || !video.repair.Empty() {
 		send := s.conn.RequestChanges
 		if full {
 			send = s.conn.Refresh
+		} else if !video.repair.Empty() {
+			send = func() error { return s.conn.RefreshRegion(video.repair) }
 		}
 		if err := send(); err != nil {
 			s.cancel(err)
 			return err
 		}
-		s.lastRequest = time.Now()
-		s.requestPacer.Mark(s.lastRequest, interval)
+		s.lastRequest, s.lastInterval = time.Now(), interval
+		if due.After(s.lastRequest) {
+			s.requestPacer.Mark(due, interval)
+		} else {
+			s.requestPacer.Mark(s.lastRequest, interval)
+		}
 	}
 	return context.Cause(s.ctx)
 }

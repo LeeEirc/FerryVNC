@@ -1,6 +1,10 @@
 package display
 
-import "time"
+import (
+	"image"
+	"math/bits"
+	"time"
+)
 
 // Quality controls Tight encoding preferences without changing pixel depth.
 // Both levels range from 0 to 9. JPEG -1 requests lossless encoding only.
@@ -23,11 +27,51 @@ func (m Mode) Quality() Quality {
 
 // QualitySample covers one presented remote update. Bytes and Pixels are
 // the received byte count and accumulated damage since the previous update.
-// Work is the slower of decoding and presentation. RTT may be unavailable.
+// Work is the average receive + decode cost. UI-only stalls should throttle
+// presentation without reducing the quality of the remote image.
 type QualitySample struct {
 	RTT, Work             time.Duration
 	Bytes                 uint64
 	Pixels, DesktopPixels int
+	Behind                bool
+}
+
+// Motion estimates unique damage in the selected viewport. Overlapping
+// updates to one small area must not look like full-screen motion. A fixed
+// grid bounds the cost even if a peer sends thousands of tiny rectangles.
+func (v Viewport) Motion(size image.Point, dirty []image.Rectangle) (pixels, area int) {
+	region := v.Fit(size).Region
+	if v.Original {
+		window := v.visible(region.Size()).Inset(tileEdge).Add(region.Min)
+		region = region.Intersect(window)
+	}
+	w, h := region.Dx(), region.Dy()
+	if region.Empty() {
+		return 0, 0
+	}
+	area = w * h
+	var rows [64]uint64
+	for _, d := range dirty {
+		r := d.Intersect(region)
+		if r.Empty() {
+			continue
+		}
+		if r == region || len(dirty) == 1 {
+			return r.Dx() * r.Dy(), area
+		}
+		pixels = min(area, pixels+r.Dx()*r.Dy())
+		r = r.Sub(region.Min)
+		left, right := 64*r.Min.X/w, (64*r.Max.X+w-1)/w
+		mask := (^uint64(0) << left) & (uint64(1)<<right - 1)
+		for y := 64 * r.Min.Y / h; y < (64*r.Max.Y+h-1)/h; y++ {
+			rows[y] |= mask
+		}
+	}
+	var cells int
+	for _, row := range rows {
+		cells += bits.OnesCount64(row)
+	}
+	return min(pixels, int((int64(cells)*int64(area)+4095)/4096)), area
 }
 
 // QualityIdle is the inactivity period before Auto returns to lossless.
@@ -43,10 +87,10 @@ type QualityController struct {
 }
 
 type qualityWindow struct {
-	start         time.Time
-	frames, large int
-	work, rtt     time.Duration
-	bytes         uint64
+	start                 time.Time
+	frames, large, behind int
+	work, rtt             time.Duration
+	bytes                 uint64
 }
 
 func NewQualityController(mode Mode) QualityController {
@@ -88,8 +132,13 @@ func (q *QualityController) Observe(now time.Time, s QualitySample) Quality {
 	}
 	q.last = now
 	w.frames++
-	if s.Pixels > s.DesktopPixels/8 {
+	// A moving window can occupy a small part of a 4K or multi-head
+	// desktop. Cap the threshold while still ignoring tiny text changes.
+	if s.Pixels > min(s.DesktopPixels/8, 512*384) {
 		w.large++
+	}
+	if s.Behind {
+		w.behind++
 	}
 	w.work += s.Work
 	w.rtt = max(w.rtt, s.RTT)
@@ -105,15 +154,17 @@ func (q *QualityController) adjust(elapsed time.Duration) {
 	w := q.window
 	work := w.work / time.Duration(w.frames)
 	rate := float64(w.bytes) / elapsed.Seconds()
-	// A single expensive refresh need not be motion. Require three large updates
-	// per second and at least half of active frames before allowing JPEG.
-	moving := float64(w.large) >= 3*elapsed.Seconds() && w.large*2 >= w.frames
-	busy := work >= 20*time.Millisecond || w.rtt >= 50*time.Millisecond || rate >= 8<<20
-	slow := work >= 50*time.Millisecond || w.rtt >= 120*time.Millisecond
+	// Also recognize slow transfers when the wire is busy at least half
+	// of the time. Isolated repaints and idle gaps don't meet this test.
+	moving := w.large*2 >= w.frames && (float64(w.large) >= 3*elapsed.Seconds() ||
+		w.large >= 2 && w.work >= elapsed/2)
+	behind := w.behind*3 >= w.frames && (work >= 8*time.Millisecond || rate >= 2<<20)
+	busy := behind || work >= 20*time.Millisecond || w.rtt >= 50*time.Millisecond || rate >= 8<<20
+	slow := behind && rate >= 8<<20 || work >= 50*time.Millisecond || w.rtt >= 120*time.Millisecond
 	// Hysteresis applies independently at both transitions. Step down after
 	// two consecutive busy windows, and restore detail after three calm ones.
-	easing := work < 35*time.Millisecond && w.rtt < 80*time.Millisecond
-	recovered := work < 12*time.Millisecond && w.rtt < 25*time.Millisecond && rate < 2<<20
+	easing := !behind && work < 35*time.Millisecond && w.rtt < 80*time.Millisecond
+	recovered := !behind && work < 12*time.Millisecond && w.rtt < 25*time.Millisecond && rate < 2<<20
 	switch {
 	case moving && (q.level == 0 && busy || q.level == 1 && slow):
 		q.trend = max(0, q.trend) + 1

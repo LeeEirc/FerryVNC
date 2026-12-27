@@ -133,3 +133,88 @@ func TestDeferredFramePriority(t *testing.T) {
 		}
 	})
 }
+
+func TestInteractivePull(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		input            func(*Session)
+		wire             []byte
+		fast, switchRate bool
+	}{
+		{"key", func(s *Session) { s.Key('a', true) }, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}, true, false},
+		{"click", func(s *Session) { s.Pointer(1, 0, 1) }, []byte{5, 1, 0, 1, 0, 0}, true, false},
+		{"drag", func(s *Session) { s.Pointer(1, 1, 1) }, []byte{5, 1, 0, 1, 0, 1}, true, false},
+		{"hover", func(s *Session) { s.Pointer(1, 0, 0) }, []byte{5, 0, 0, 1, 0, 0}, false, false},
+		{"mode change", func(s *Session) { s.Key('a', true) }, []byte{4, 1, 0, 0, 0, 0, 0, 'a'}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, p := frameSession(t)
+				if tc.name == "drag" {
+					s.Pointer(0, 0, 1)
+					p.Want([]byte{5, 1, 0, 0, 0, 0})
+				}
+				const interval = time.Second / 15
+				pull := []byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2}
+				s.SetFrameInterval(interval)
+				p.Send(videoPixel())
+				p.Want(pull)
+				start := time.Now()
+				p.Send(videoPixel())
+				time.Sleep(5 * time.Millisecond)
+				tc.input(s)
+				p.Want(tc.wire)
+				if time.Since(start) != 5*time.Millisecond {
+					t.Fatal("input blocked behind frame pacing")
+				}
+				p.Want(pull)
+				want := interval
+				if tc.fast {
+					want = interval / 2
+				}
+				if elapsed := time.Since(start); elapsed != want {
+					t.Fatalf("pull at %v, want %v", elapsed, want)
+				}
+				p.Send(videoPixel())
+				want = 2 * interval
+				if tc.switchRate {
+					time.Sleep(5 * time.Millisecond)
+					s.SetFrameInterval(time.Second / 60)
+					want = interval/2 + time.Second/60
+				}
+				p.Want(pull)
+				if elapsed := time.Since(start); elapsed != want {
+					t.Fatalf("next pull at %v, want %v", elapsed, want)
+				}
+			})
+		})
+	}
+}
+
+func TestFrameCostsFollowDamage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := frameSession(t)
+		send := func(wait time.Duration) {
+			msg := videoPixel()
+			p.Send(msg[:16])
+			p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+			time.Sleep(wait)
+			p.Send(msg[16:])
+			synctest.Wait()
+		}
+		send(20 * time.Millisecond)
+		first := time.Now()
+		send(4 * time.Millisecond)
+		dirty, cost := s.TakeFrameUpdates()
+		send(time.Millisecond)
+		if len(dirty) != 2 || cost.FirstReady != first || cost.Updates != 2 || cost.Receive != 24*time.Millisecond || cost.Bytes != 40 {
+			t.Fatalf("mismatched aggregate: %v %+v", dirty, cost)
+		}
+		if _, c := s.TakeFrameUpdates(); c.Bytes != 20 || c.Updates != 1 || c.Receive != time.Millisecond {
+			t.Fatal("next frame included earlier work", c)
+		}
+		if _, c := s.TakeFrameUpdates(); c != (UpdateCost{}) {
+			t.Fatal("empty snapshot has cost", c)
+		}
+	})
+}

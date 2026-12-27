@@ -46,7 +46,8 @@ type Session struct {
 	workers              sync.WaitGroup
 	frames               chan struct{}
 	damage               []image.Rectangle
-	pendingUpdates       uint64
+	pendingCost          UpdateCost
+	lastPixelBytes       uint64
 	combinedUpdates      uint64
 	screens              []rfb.Screen
 	layoutChanged        chan struct{}
@@ -58,6 +59,7 @@ type Session struct {
 	input                []input
 	inputClosed          bool // no new input while the writer drains the final batch
 	wantUpdate, wantFull bool
+	expedite             bool
 	frameInterval        time.Duration
 	video                videoControl
 	dispatch             sync.Mutex
@@ -70,6 +72,7 @@ type Session struct {
 	stopDownloads        context.CancelCauseFunc
 	downloading          bool
 	lastRequest          time.Time     // guarded by dispatch
+	lastInterval         time.Duration // guarded by dispatch
 	requestPacer         display.Pacer // guarded by dispatch
 	answerProbe          func()
 	probeTimer           *time.Timer
@@ -263,6 +266,7 @@ func (s *Session) Secure() bool                   { return s.conn.Secure() }
 func (s *Session) TemporaryTrust() bool           { return s.temporaryTrust }
 func (s *Session) Frames() <-chan struct{}        { return s.frames }
 func (s *Session) Frame(f func([]byte, int, int)) { s.conn.Frame(f) }
+func (s *Session) Size() (int, int)               { return s.conn.Size() }
 
 // TakeDamage returns all changes since the renderer's last snapshot.
 // Frames coalesces notifications, so retaining just the last update would
@@ -274,24 +278,49 @@ func (s *Session) TakeDamage() []image.Rectangle {
 
 // TakeUpdates counts pixel messages separately from cursor/resize events.
 func (s *Session) TakeUpdates() ([]image.Rectangle, uint64) {
+	dirty, cost := s.TakeFrameUpdates()
+	return dirty, cost.Updates
+}
+
+// UpdateCost covers exactly the pixel updates associated with a damage batch.
+// The reader may already be decoding a later update by the time the UI runs.
+type UpdateCost struct {
+	Updates, Bytes  uint64
+	Receive, Decode time.Duration
+	FirstReady      time.Time
+}
+
+func (s *Session) TakeFrameUpdates() ([]image.Rectangle, UpdateCost) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	dirty, updates := s.damage, s.pendingUpdates
-	if updates > 1 {
-		s.combinedUpdates += updates - 1
+	dirty, cost := s.damage, s.pendingCost
+	if cost.Updates > 1 {
+		s.combinedUpdates += cost.Updates - 1
 	}
-	s.damage, s.pendingUpdates = nil, 0
-	return dirty, updates
+	s.damage, s.pendingCost = nil, UpdateCost{}
+	return dirty, cost
 }
 
 func (s *Session) redraw(rects []image.Rectangle) {
-	s.invalidate(rects, len(rects) > 0)
+	s.invalidate(rects, len(rects) > 0, image.Rectangle{})
 }
 
-func (s *Session) invalidate(rects []image.Rectangle, pixels bool) {
+func (s *Session) invalidate(rects []image.Rectangle, pixels bool, lossy image.Rectangle) {
+	var stats rfb.FrameStats
+	if pixels && s.conn != nil {
+		stats = s.conn.FrameStats()
+	}
 	s.mu.Lock()
 	if pixels {
-		s.pendingUpdates++
+		s.noteLossy(lossy)
+		if s.pendingCost.Updates == 0 {
+			s.pendingCost.FirstReady = time.Now()
+		}
+		s.pendingCost.Updates++
+		s.pendingCost.Bytes += stats.Bytes - s.lastPixelBytes
+		s.lastPixelBytes = stats.Bytes
+		s.pendingCost.Receive += stats.Receive
+		s.pendingCost.Decode += stats.Decode
 	}
 	// Keep a fired timer in place so we probe at most once per connection.
 	if len(rects) > 0 && s.probeTimer != nil && s.probeTimer.Stop() {
@@ -403,9 +432,9 @@ func (s *Session) receive() {
 		case rfb.ContinuousEndEvent:
 			s.continuousEnded()
 		case rfb.UpdateEvent:
-			s.redraw(e.Rects)
+			s.invalidate(e.Rects, true, e.Lossy)
 		case rfb.ResizeEvent:
-			s.invalidate([]image.Rectangle{image.Rect(0, 0, e.Width, e.Height)}, false)
+			s.invalidate([]image.Rectangle{image.Rect(0, 0, e.Width, e.Height)}, false, image.Rectangle{})
 		case rfb.LayoutEvent:
 			s.updateLayout(e)
 		case rfb.MonitorInfoEvent:

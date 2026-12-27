@@ -30,13 +30,14 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	mode := core.NewSignal(cx, v.frameMode)
 	settings := make(chan renderSettings, 1)
 	var presentation presentationStats // Read and written only on the UI thread.
-	go renderFrames(cx, s, settings, profile.Proxy.Kind == "", func(img *display.Frame, shape *core.CustomCursor, updated bool, started, posted time.Time) {
-		wait := time.Since(posted)
-		size.Set(img.Size)
-		frame.Set(img)
-		cursor.Set(shape)
-		if updated {
-			presentation.record(time.Now(), started, wait)
+	go renderFrames(cx, s, settings, profile.Proxy.Kind == "", func(p submission) {
+		wait := time.Since(p.posted)
+		size.Set(p.frame.Size)
+		frame.Set(p.frame)
+		cursor.Set(p.cursor)
+		if p.updated {
+			presentation.merged += p.merged
+			presentation.record(time.Now(), p.started, wait)
 		}
 	})
 	viewportState := func() display.Viewport {

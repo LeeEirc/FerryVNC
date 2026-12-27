@@ -4,6 +4,39 @@
 
 ## 画面编码与更新调度
 
+### 画面调度、解码流水线与输入回显
+
+2026-12-27，在 Apple M2 上对照 `2d304fe` 和本轮优化，固定 `-cpu=4`。按子项目交替运行新旧测试程序，各跑 4 轮，每轮至少 500 ms，取各自中位数。旧版补入相同的无损基准和快照计时包装，沿用原有的整段转换持锁方式。两版均启用本机 TurboJPEG。以下是分阶段的合成负载数据，环境负载和调度会影响结果，不能直接换算为实际帧率。
+
+| 项目 | 优化前 | 优化后 |
+| --- | ---: | ---: |
+| 1080p Tight JPEG | 1.96 ms | 1.43 ms |
+| 4K Tight JPEG | 8.24 ms | 6.26 ms |
+| 4K Tight 双色调色板 | 21.94 ms | 5.01 ms |
+| 4K Tight RGB 无损 | 91.39 ms | 76.50 ms |
+| 4K 全屏快照 | 2.95 ms | 2.32 ms |
+| 4K 局部滚动快照 | 0.241 ms | 0.167 ms |
+| 4K 插入符区域快照 | 26.2 µs | 26.5 µs |
+
+前四项使用 480 × 270 分块，计入 RFB 解析、解码和写入帧缓冲。JPEG 使用质量 85。无损测试使用同一条 Tight 压缩流，双色图按线条生成掩码，RGB 图保留渐变。整屏 RGB 无损仍超过每帧 16.67 ms 的预算。JPEG 最多有 4 个解码槽，读到完整块后立即解码，按协议顺序写入。独立的大矩形仍走串行路径。
+
+后三项使用 1120 × 640、像素比为 2 的视口。分配图像和复制未变像素移到了借用帧缓冲之前。全屏和局部滚动的借用耗时分别从 2.95 ms、0.241 ms 降至 1.89 ms、0.082 ms。该值取自测试源回调，排除了真实锁竞争和界面绘制。全屏每次仍分配约 33.18 MB，原生界面可以保留以前的不可变图块。原尺寸图块在 arm64 上使用 NEON，在支持 SSSE3 的 amd64 上使用 SSSE3。短尾、其他平台、`purego` 构建和竞态测试使用 Go 转换。
+
+- 自动模式模拟 10、40、80、220 ms 往返延迟。在允许恢复连续推送时，处理负载从 45 ms 降到 4 ms 后可从 15 FPS 恢复到 30、60 FPS，连续过载后会延长重试间隔。仅支持拉取的服务端仍受往返延迟限制。
+- 局部画质测试覆盖 4K 桌面内的 720p 动态区域、不可见屏幕、重复小块、积压和稀疏更新。补刷测试覆盖在途 JPEG、CopyRect、手动全刷、尺寸变化及忽略无损提示的服务端。
+- 在 15 FPS 的模拟拉取中，按键、点击和拖动可使下一次已排队的增量请求从约 66.7 ms 提前至 33.3 ms，下一轮保持原有节奏。纯悬停不提前。界面队列测试连续准备 240 次快照再更新指针，只提交一次最新画面。
+- 在本机回环 TCP 上用 NSGo 测试驱动向 1080p 模拟桌面分别发送 120 次点击和 120 次按键。对端每次返回唯一的 Tight 纯色标记，采样截止于画布末尾像素出现目标颜色。点击和按键 P95 分别为 18.03 ms 和 18.25 ms，包含驱动轮询时间，未计物理显示器刷新和真实服务器捕获。另用 macOS 原生窗口通过短回显测试。
+
+```sh
+go test -cpu=4 -run '^$' -bench '^Benchmark(TightJPEG|TightLossless4K)$' -benchmem -benchtime=500ms -count=4 ./internal/rfb
+go test -cpu=4 -run '^$' -bench '^BenchmarkSnapshot4K$' -benchmem -benchtime=500ms -count=4 ./internal/display
+go test -cpu=1,4 -run 'Test(FullRGBA|Snapshot|JPEG|Lossless|Lossy)' ./internal/display ./internal/rfb
+go test -race -run 'Test(PushRecovery|LocalMotion|ViewportMotion|FrameCosts|InteractivePull|VideoRepair|VideoRestore|FrameQueue)' ./internal/display ./internal/session ./internal/ui/desktop
+CGO_ENABLED=0 go test -count=1 -tags 'no_turbojpeg purego' ./...
+FERRY_VIDEO_BENCH=1 go test -count=1 -run '^TestVideoInputEcho$' -v ./internal/ui/desktop
+go tool nsgo test -target macos -run 'Test(VideoInputEcho|VideoReport|VideoReportJPEG|FrameModeMenu)$' ./internal/ui/desktop
+```
+
 ### Tight JPEG 解码与分块刷新
 
 2026-12-27，在 Apple M2 上对比 `185af40` 与新版。旧版本只补入同一份基准测试。每个分辨率使用相同的渐变与线条图案，以 480 × 270 分块，JPEG 质量 85。表中为三轮中位数，计入 RFB 解析、解码和写入帧缓冲区，不含网络、界面转换和屏幕绘制。

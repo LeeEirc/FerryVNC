@@ -101,7 +101,7 @@ type FrameStats struct {
 	Updates         uint64        // fully decoded pixel updates
 	Receive, Decode time.Duration // last pixel update, excluding idle time
 	JPEGDecoder     string        // actual backend for the last update containing JPEG
-	JPEGWorkers     int           // widest batch during that update
+	JPEGWorkers     int           // peak occupied JPEG slots, including ordered paint waits
 	latest, total   pixelCounts
 }
 

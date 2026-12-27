@@ -2,6 +2,7 @@ package rfb
 
 import (
 	"encoding/binary"
+	"image"
 	"io"
 	"time"
 )
@@ -46,17 +47,33 @@ func pair(b []byte, x, y int) []byte {
 	return binary.BigEndian.AppendUint16(b, uint16(y))
 }
 
-func (c *Conn) updateRequest(incremental bool) []byte {
-	b := []byte{3, 0, 0, 0, 0, 0}
+func regionRequest(r image.Rectangle, incremental bool) []byte {
+	b := make([]byte, 2, 10)
+	b[0] = 3
 	if incremental {
 		b[1] = 1
 	}
+	return pair(pair(b, r.Min.X, r.Min.Y), r.Dx(), r.Dy())
+}
+
+func (c *Conn) updateRequest(incremental bool) []byte {
 	w, h := c.Size()
-	return pair(b, w, h)
+	return regionRequest(image.Rect(0, 0, w, h), incremental)
 }
 
 func (c *Conn) RequestChanges() error { return c.send(c.updateRequest(true)) }
 func (c *Conn) Refresh() error        { return c.send(c.updateRequest(false)) }
+
+// RefreshRegion requests fresh pixels without changing the continuous
+// subscription. A concurrent resize can invalidate the queued rectangle.
+func (c *Conn) RefreshRegion(r image.Rectangle) error {
+	w, h := c.Size()
+	screen := image.Rect(0, 0, w, h)
+	if r.Empty() || !r.In(screen) {
+		r = screen
+	}
+	return c.send(regionRequest(r, false))
+}
 
 func (c *Conn) Key(keysym uint32, down bool) error {
 	b := []byte{4, 0, 0, 0}

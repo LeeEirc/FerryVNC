@@ -86,6 +86,7 @@ func (c *Conn) resize(w, h int, screens []Screen) error {
 	if !c.filesOnly {
 		c.frame = make([]byte, 4*w*h)
 		c.decoder.recycle(nil)
+		c.lossy = nil
 	}
 	c.width, c.height = w, h
 	return nil
@@ -242,6 +243,13 @@ func (c *Conn) update() error {
 					c.compression.Store(true)
 				}
 			}
+			// Track in wire order. Publish only after every queued JPEG
+			// has decoded successfully, including overlapping rectangles.
+			if jpeg {
+				c.lossy.add(rect)
+			} else if code != 1 {
+				c.lossy.erase(rect)
+			}
 			pixels.add(code, jpeg, w*h)
 			damage = append(damage, rect)
 		}
@@ -254,7 +262,7 @@ func (c *Conn) update() error {
 	}
 	if len(damage) > 0 {
 		c.recordFrame(time.Since(started), pixels)
-		c.events = append(c.events, UpdateEvent{Rects: damage})
+		c.events = append(c.events, UpdateEvent{Rects: damage, Lossy: c.lossy.bounds()})
 	}
 	// A new framebuffer has no valid base for incremental updates.
 	if !c.filesOnly && c.queueUpdate != nil {
@@ -294,6 +302,7 @@ func (c *Conn) copyRect(x, y, w, h int) error {
 	if sx+w > c.width || sy+h > c.height {
 		return invalid("CopyRect source out of bounds")
 	}
+	c.lossy.copyRect(image.Rect(x, y, x+w, y+h), image.Pt(sx, sy))
 	c.display.Lock()
 	defer c.display.Unlock()
 	for i := range h {

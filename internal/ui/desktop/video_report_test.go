@@ -117,7 +117,7 @@ func TestPresentationIntervals(t *testing.T) {
 	m.video.Interval, m.video.Bytes = time.Second/60, 1024
 	m.video.JPEGDecoder, m.video.JPEGWorkers = "TurboJPEG", 4
 	got := frameReport(m, &p)
-	for _, want := range []string{"P95 17.0 ms", "P99 17.0 ms", "界面排队", "TurboJPEG · 4 路"} {
+	for _, want := range []string{"P95 17.0 ms", "P99 17.0 ms", "界面排队", "TurboJPEG · 峰值 4 块"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %s in %s", want, got)
 		}

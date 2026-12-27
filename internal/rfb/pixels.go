@@ -216,13 +216,57 @@ func (d *pixelDecoder) readPalette(r io.Reader, n int, rgb bool) ([][4]byte, err
 // Read each packed row into the tail of its own output row. Expanding
 // from left to right never overwrites unread input.
 func (p pixelRect) indexed(r io.Reader, palette [][4]byte, bits int) error {
+	// Pre-expand each possible nibble using this rectangle's colours.
+	// Only full palettes can skip the per-index bounds checks.
+	var table [16][16]byte
+	full := len(palette) == 1<<bits
+	if full && bits <= 2 && p.w*bits >= 8 {
+		for nibble := range table {
+			for i := range 4 / bits {
+				index := (nibble >> (4 - (i+1)*bits)) & (len(palette) - 1)
+				copy(table[nibble][i*4:], palette[index][:])
+			}
+		}
+	}
 	for y := 0; y < p.h; y++ {
 		row := p.row(y)
 		src := row[len(row)-(p.w*bits+7)/8:]
 		if _, err := io.ReadFull(r, src); err != nil {
 			return err
 		}
-		for x := 0; x < p.w; x++ {
+		switch {
+		case bits == 8:
+			for i, index := range src {
+				if int(index) >= len(palette) {
+					return invalid("index %d outside %d-colour palette", index, len(palette))
+				}
+				copy(row[i*4:i*4+4], palette[index][:])
+			}
+			continue
+		case full && bits == 1:
+			for len(row) >= 32 {
+				v := src[0]
+				copy(row[:16], table[v>>4][:])
+				copy(row[16:32], table[v&15][:])
+				row, src = row[32:], src[1:]
+			}
+		case full && bits == 2:
+			for len(row) >= 16 {
+				v := src[0]
+				copy(row[:8], table[v>>4][:8])
+				copy(row[8:16], table[v&15][:8])
+				row, src = row[16:], src[1:]
+			}
+		case full && bits == 4:
+			for len(row) >= 8 {
+				v := src[0]
+				copy(row[:4], palette[v>>4][:])
+				copy(row[4:8], palette[v&15][:])
+				row, src = row[8:], src[1:]
+			}
+		}
+		// Incomplete palette or last padded byte of a row.
+		for x := 0; x < len(row)/4; x++ {
 			bit := x * bits
 			index := int(src[bit/8]>>(8-bits-bit%8)) & (1<<bits - 1)
 			if index >= len(palette) {
@@ -242,12 +286,33 @@ func (p pixelRect) triples(r io.Reader, rgb, gradient bool) error {
 		if _, err := io.ReadFull(r, src); err != nil {
 			return err
 		}
-		for i, j := 0, 0; i < len(row); i, j = i+4, j+3 {
-			b, g, red := src[j], src[j+1], src[j+2]
+		dst := row
+		// Read 12 packed bytes as two overlapping words, then separate
+		// the two 24-bit pixels in each word with zero padding.
+		for len(src) >= 12 {
+			var a, b uint64
+			if rgb {
+				a = binary.BigEndian.Uint64(src) >> 16
+				b = binary.BigEndian.Uint64(src[4:])
+				a = (a>>24)&0xffffff | (a&0xffffff)<<32
+				b = (b>>24)&0xffffff | (b&0xffffff)<<32
+			} else {
+				a = binary.LittleEndian.Uint64(src)
+				b = binary.LittleEndian.Uint64(src[4:]) >> 16
+				a = a&0xffffff | (a>>24&0xffffff)<<32
+				b = b&0xffffff | (b>>24&0xffffff)<<32
+			}
+			binary.LittleEndian.PutUint64(dst, a)
+			binary.LittleEndian.PutUint64(dst[8:], b)
+			dst, src = dst[16:], src[12:]
+		}
+		for len(src) != 0 {
+			b, g, red := src[0], src[1], src[2]
 			if rgb {
 				b, red = red, b
 			}
-			row[i], row[i+1], row[i+2], row[i+3] = b, g, red, 0
+			dst[0], dst[1], dst[2], dst[3] = b, g, red, 0
+			dst, src = dst[4:], src[3:]
 		}
 		if gradient {
 			restoreGradient(row, prev)

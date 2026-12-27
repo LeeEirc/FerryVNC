@@ -48,9 +48,27 @@ func (v Viewport) visible(size image.Point) image.Rectangle {
 	return image.Rect(x, y, x+w, y+h).Inset(-tileEdge)
 }
 
+// FrameSource lends its pixels only for the duration of Frame.
+type FrameSource interface {
+	Size() (int, int)
+	Frame(func([]byte, int, int))
+}
+
+// Snapshot plans damage, allocates immutable images and copies unchanged
+// portions before borrowing the reader's framebuffer. A nil receiver creates
+// the first frame. Only conversion of the changed pixels holds the read lock.
+func (prev *Frame) Snapshot(src FrameSource, v Viewport, dirty []image.Rectangle) *Frame {
+	w, h := src.Size()
+	return prev.update(src, nil, image.Pt(w, h), v, dirty)
+}
+
 // Update consumes a borrowed BGRX buffer and the accumulated damage since
 // the previous frame. A nil receiver creates the first frame.
 func (prev *Frame) Update(p []byte, size image.Point, v Viewport, dirty []image.Rectangle) *Frame {
+	return prev.update(nil, p, size, v, dirty)
+}
+
+func (prev *Frame) update(src FrameSource, p []byte, size image.Point, v Viewport, dirty []image.Rectangle) *Frame {
 	g := v.Fit(size)
 	scale := g.Scale * v.PixelRatio
 	half := scale > 0 && scale <= .5
@@ -87,7 +105,25 @@ func (prev *Frame) Update(p []byte, size image.Point, v Viewport, dirty []image.
 		}
 	}
 	if len(changes) != 0 {
-		next.convert(p, changes)
+		eachTile(changes, func(c *tileChange) {
+			next.Tiles[c.index] = c.prepare(half, next.Tiles[c.index])
+		})
+		convert := func(p []byte, w, h int) {
+			if w != size.X || h != size.Y {
+				// A resize raced preparation. Use the current framebuffer
+				// under this same lock instead of retrying stale coordinates.
+				next = (*Frame)(nil).Update(p, image.Pt(w, h), v, nil)
+				return
+			}
+			eachTile(changes, func(c *tileChange) {
+				c.write(p, w, half, next.Tiles[c.index])
+			})
+		}
+		if src != nil {
+			src.Frame(convert)
+		} else {
+			convert(p, size.X, size.Y)
+		}
 	}
 	*work = changes
 	tileWork.Put(work)
@@ -116,30 +152,28 @@ type tileChange struct {
 // may keep any of the frozen images after Update returns.
 var tileWork = sync.Pool{New: func() any { return new([]tileChange) }}
 
-// Conversion runs under the framebuffer read lock. Use the caller for one
-// lane and join all helpers before returning the borrowed pixels.
-func (f *Frame) convert(p []byte, changes []tileChange) {
+// Join all helpers before returning the borrowed pixels. There is no
+// synchronization overhead for the usual single-tile change.
+func eachTile(changes []tileChange, visit func(*tileChange)) {
 	workers := min(4, runtime.GOMAXPROCS(0), len(changes))
-	if workers == 1 {
-		f.convertTiles(p, changes, 1)
+	if len(changes) == 1 {
+		visit(&changes[0])
 		return
+	}
+	work := func(start int) {
+		for i := start; i < len(changes); i += workers {
+			visit(&changes[i])
+		}
 	}
 	var wg sync.WaitGroup
 	for i := 1; i < workers; i++ {
-		wg.Go(func() { f.convertTiles(p, changes[i:], workers) })
+		wg.Go(func() { work(i) })
 	}
-	f.convertTiles(p, changes, workers)
+	work(0)
 	wg.Wait()
 }
 
-func (f *Frame) convertTiles(p []byte, changes []tileChange, step int) {
-	for i := 0; i < len(changes); i += step {
-		c := changes[i]
-		f.Tiles[c.index] = c.convert(p, f.Size.X, f.half, f.Tiles[c.index])
-	}
-}
-
-func (c tileChange) convert(p []byte, width int, half bool, old *image.RGBA) *image.RGBA {
+func (c *tileChange) prepare(half bool, old *image.RGBA) *image.RGBA {
 	r := c.tile
 	size := r.Size()
 	if half {
@@ -150,8 +184,14 @@ func (c tileChange) convert(p []byte, width int, half bool, old *image.RGBA) *im
 	// for small patches instead of converting the entire tile again.
 	if old != nil && 2*c.area.Dx()*c.area.Dy() < r.Dx()*r.Dy() {
 		copy(img.Pix, old.Pix)
-		r = c.area
+	} else {
+		c.area = r
 	}
+	return img
+}
+
+func (c tileChange) write(p []byte, width int, half bool, img *image.RGBA) {
+	r := c.area
 	if half {
 		// Align to the tile's filter grid, even on odd monitor origins.
 		origin := r.Min.Sub(c.tile.Min).Div(2)
@@ -165,7 +205,6 @@ func (c tileChange) convert(p []byte, width int, half bool, old *image.RGBA) *im
 		offset := img.PixOffset(origin.X, origin.Y)
 		fullRGBA(img.Pix[offset:], img.Stride, p, width, r)
 	}
-	return img
 }
 
 func fullRGBA(dst []byte, stride int, p []byte, width int, r image.Rectangle) {
@@ -173,6 +212,8 @@ func fullRGBA(dst []byte, stride int, p []byte, width int, r image.Rectangle) {
 		at := 4 * ((r.Min.Y+y)*width + r.Min.X)
 		row := p[at : at+4*r.Dx()]
 		out := dst[y*stride : y*stride+len(row)]
+		n := rgbaPrefix(out, row)
+		row, out = row[n:], out[n:]
 		// Reverse bytes within each BGRX pixel, ignoring both X bytes.
 		// Swap the two halves to keep pixel order across the endian change.
 		for len(row) >= 8 {

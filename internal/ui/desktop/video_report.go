@@ -44,7 +44,7 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	if status.JPEGDecoder != "" {
 		decoder := "JPEG 解码  " + status.JPEGDecoder
 		if status.JPEGWorkers > 1 {
-			decoder += fmt.Sprintf(" · %d 路", status.JPEGWorkers)
+			decoder += fmt.Sprintf(" · 峰值 %d 块", status.JPEGWorkers)
 		}
 		lines = append(lines, decoder)
 	}

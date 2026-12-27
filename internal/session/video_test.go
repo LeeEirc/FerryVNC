@@ -1,7 +1,10 @@
 package session
 
 import (
+	"bytes"
 	"encoding/binary"
+	"image"
+	"image/jpeg"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -13,6 +16,17 @@ import (
 
 func videoPixel() []byte {
 	return []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 11, 22, 33, 0}
+}
+
+func videoJPEG(t *testing.T) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 1, 1)), nil); err != nil {
+		t.Fatal(err)
+	}
+	// One JPEG pixel at (1, 0) on the 2x2 desktop.
+	msg := []byte{0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 7, 0x90}
+	return append(binary.AppendUvarint(msg, uint64(data.Len())), data.Bytes()...)
 }
 
 // SetEncodings replaces the entire list. Keep negotiated extensions across
@@ -85,7 +99,7 @@ func TestVideoContinuousUpdates(t *testing.T) {
 		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
 		p.Send(videoPixel())
 		synctest.Wait()
-		if status := s.VideoStatus(); !status.Continuous || status.Bytes != 40 {
+		if status := s.VideoStatus(); !status.Continuous || !status.CanPush || status.Bytes != 40 {
 			t.Fatal("push mode did not deliver both frames", status)
 		}
 		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 255, 255, 255, 33})
@@ -102,7 +116,7 @@ func TestVideoContinuousUpdates(t *testing.T) {
 		s.SetVideoPolicy(display.Smooth.Quality(), true)
 		p.wantQuality(display.Smooth.Quality(), false)
 		synctest.Wait()
-		if s.VideoStatus().Continuous {
+		if status := s.VideoStatus(); status.Continuous || status.CanPush {
 			t.Fatal("resubscribed before the server acknowledged disable")
 		}
 		p.Send([]byte{150}) // Late acknowledgement releases the new subscription.
@@ -115,7 +129,7 @@ func TestVideoContinuousUpdates(t *testing.T) {
 		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'})
 		p.Send(videoPixel())
 		p.Want(pull)
-		if status := s.VideoStatus(); status.Continuous || !status.SupportsContinuous {
+		if status := s.VideoStatus(); status.Continuous || status.CanPush || !status.SupportsContinuous {
 			t.Fatal("unexpected stop lost capability or restarted push mode", status)
 		}
 	})
@@ -194,12 +208,132 @@ func TestVideoRestoreLossless(t *testing.T) {
 		lossless := display.HighDefinition.Quality()
 		s.SetVideoPolicy(lossless, true)
 		p.wantQuality(lossless, true)
-		p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+		synctest.Wait()
 		if st := s.VideoStatus(); st.Requested != rfb.EncodingQuality(lossless) || !st.Continuous {
 			t.Fatal("unexpected lossless status", st)
 		}
 		s.SetVideoPolicy(lossless, true)
 		s.Key('a', true)
-		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'}) // No second refresh.
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'}) // Raw only. No repair.
+	})
+}
+
+func TestVideoRepairInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{}, 8, false, nil)
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false)
+		msg := videoJPEG(t)
+		p.Send(append([]byte{150}, msg[:17]...))
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		// Only the header had arrived when the mode changed. Finish the
+		// JPEG, then copy the affected pixel while the repair is in flight.
+		p.Send(msg[17:])
+		p.Want([]byte{3, 0, 0, 1, 0, 0, 0, 1, 0, 1})
+		p.Send(msg) // Repeated JPEG in the same area must not loop.
+		p.Send([]byte{0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0})
+		p.Want([]byte{3, 0, 0, 1, 0, 0, 0, 1, 0, 2})
+		p.Send([]byte{0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 7, 0x80, 1, 2, 3})
+		synctest.Wait()
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false)
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		s.Key('x', true)
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'x'}) // Both pixels have been restored.
+	})
+}
+
+func TestVideoRepairIgnoresRepeatedLossyReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{}, 8, false, nil)
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false)
+		p.Send(append([]byte{150}, videoJPEG(t)...))
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		synctest.Wait()
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		// This peer redraws the requested pixel losslessly, but always
+		// paints the other pixel using JPEG in the same update.
+		x := byte(1)
+		for i := range maxLosslessRepairs + 4 {
+			if i < maxLosslessRepairs {
+				p.Want([]byte{3, 0, 0, x, 0, 0, 0, 1, 0, 1})
+			}
+			raw, lossy := videoPixel(), videoJPEG(t)
+			raw[3], raw[5] = 2, x
+			x ^= 1
+			lossy[5] = x
+			p.Send(append(raw, lossy[4:]...))
+			synctest.Wait()
+		}
+		s.Key('z', true)
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'z'})
+		// A new lossy-to-lossless transition permits repairs again.
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false)
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		p.Want([]byte{3, 0, 0, x, 0, 0, 0, 1, 0, 1})
+	})
+}
+
+func TestVideoRepairReplacesDeferredPull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{}, 8, false, nil)
+		s.SetFrameInterval(time.Second)
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false)
+		pull := []byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2}
+		p.Send(videoPixel())
+		p.Want(pull)
+		p.Send(videoJPEG(t))
+		synctest.Wait()
+		start := time.Now()
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		p.Want([]byte{3, 0, 0, 1, 0, 0, 0, 1, 0, 1})
+		if time.Since(start) != 0 {
+			t.Fatal("repair waited for the next incremental request")
+		}
+		restored := videoPixel()
+		restored[5] = 1
+		p.Send(restored)
+		p.Want(pull) // Resume incremental updates on the entire screen.
+		if time.Since(start) != time.Second {
+			t.Fatal("extra pull or repair disrupted pacing")
+		}
+	})
+}
+
+func TestVideoRepairResizeAndManualRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{}, 8, false, nil)
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false)
+		p.Send(append([]byte{150}, videoJPEG(t)...))
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 255, 255, 255, 33})
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 4, 0, 3})
+		full := []byte{3, 0, 0, 0, 0, 0, 0, 4, 0, 3}
+		p.Want(full)
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false) // No old JPEG on new desktop.
+		p.Send(videoJPEG(t))
+		synctest.Wait()
+		// Force a manual refresh and mode change into the same writer batch.
+		s.dispatch.Lock()
+		s.queueUpdate(true)
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		s.dispatch.Unlock()
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		p.Want(full)
+		s.Key('y', true)
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'y'})
 	})
 }
