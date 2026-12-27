@@ -16,6 +16,10 @@ func (v *viewer) multipleSessions() bool {
 }
 
 func (c *deviceCenter) launch(p app.Profile, address string, opt session.Options) bool {
+	return c.openSession(p, func(v *viewer) { v.startSession(p, address, opt, 0) })
+}
+
+func (c *deviceCenter) openSession(p app.Profile, start func(*viewer)) bool {
 	key := p.ID
 	if key == "" {
 		key = "quick:" + rand.Text()
@@ -40,7 +44,11 @@ func (c *deviceCenter) launch(p app.Profile, address string, opt session.Options
 			delete(open, key)
 			c.windows.Set(open)
 			if len(open) == 0 && !c.main.Visible() {
-				c.main.Focus()
+				if c.sessionOnly {
+					c.cx.Quit()
+				} else {
+					c.main.Focus()
+				}
 			}
 		})
 		v.window.OnClosing(cx, func(e *core.WindowClosing) {
@@ -51,7 +59,7 @@ func (c *deviceCenter) launch(p app.Profile, address string, opt session.Options
 				v.disconnect(s)
 			}
 		})
-		v.startSession(p, address, opt, 0)
+		start(v)
 		return v.sessionView(p)
 	})
 	if w == nil {
@@ -75,6 +83,9 @@ func (v *viewer) sessionView(p app.Profile) core.Node {
 			if warning := v.warning.Get(); warning != nil {
 				return core.Group{handle, v.identityPage(warning)}
 			}
+			if v.direct != nil && (v.direct.prompt.Get() != nil || !v.busy.Get()) {
+				return core.Group{handle, v.directForm(cx)}
+			}
 			return core.Group{handle, core.View{TestID: "connecting", Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 				Children: []core.Node{
 					icon(lucide.Monitor(), 36, teal), core.Text{Content: p.DisplayName(), Class: ink, Style: deviceNameType(20)},
@@ -96,6 +107,11 @@ func (v *viewer) returnToCenter(p app.Profile) {
 	}
 	c := v.center
 	if msg := v.msg.Get(); msg != "" {
+		if v.direct != nil {
+			// Direct sessions own their login and retry UI. Never replace an
+			// open device form when a link fails in a different window.
+			return
+		}
 		if c.page.Get() == libraryPage {
 			// A failed quick connection is still a draft. A saved device
 			// may have been edited while the old window was open.

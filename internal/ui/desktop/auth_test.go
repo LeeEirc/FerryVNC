@@ -180,8 +180,7 @@ func TestManualAuthenticationFailure(t *testing.T) {
 	}
 }
 
-// Complete RFB 3.8 VNC authentication against a loopback test server.
-func passwordLogin(t *testing.T, ln net.Listener, accept bool, methods ...byte) (testpeer.Peer, []byte) {
+func passwordChallenge(t *testing.T, ln net.Listener, methods ...byte) testpeer.Peer {
 	t.Helper()
 	nc, err := ln.Accept()
 	if err != nil {
@@ -198,6 +197,13 @@ func passwordLogin(t *testing.T, ln net.Listener, accept bool, methods ...byte) 
 	p.Send(append([]byte{byte(len(methods))}, methods...))
 	p.Want([]byte{2})
 	p.Send([]byte("test challenge 1"))
+	return p
+}
+
+// Complete RFB 3.8 VNC authentication against a loopback test server.
+func passwordLogin(t *testing.T, ln net.Listener, accept bool, methods ...byte) (testpeer.Peer, []byte) {
+	t.Helper()
+	p := passwordChallenge(t, ln, methods...)
 	response := p.ReadN(16)
 	if !accept {
 		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0})

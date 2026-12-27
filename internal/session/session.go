@@ -25,7 +25,10 @@ type Options struct {
 	Auth           rfb.AuthMode
 	// SavedPassword resolves a stored credential only after authentication
 	// has been negotiated and the required server identity checks have passed.
-	SavedPassword     func(rfb.Negotiation) (string, error)
+	SavedPassword func(rfb.Negotiation) (string, error)
+	// PromptPassword asks interactively on a password challenge, leaving
+	// passwordless servers free to connect immediately.
+	PromptPassword    func(context.Context) (string, error)
 	RequireTLS, Files bool
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
 	ViewOnly          bool
@@ -117,6 +120,17 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		}
 		defer timer.Reset(timeout)
 		return confirm()
+	}
+	if opt.PromptPassword != nil && opt.Password == "" && opt.SavedPassword == nil {
+		cfg.Password = func(rfb.Negotiation) (string, error) {
+			var password string
+			err := paused(func() error {
+				var err error
+				password, err = opt.PromptPassword(dial)
+				return err
+			})
+			return password, err
+		}
 	}
 	if opt.VerifyRA2 != nil {
 		cfg.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {

@@ -43,6 +43,7 @@ type viewer struct {
 	retryWithoutFiles *core.Signal[bool]
 	active            *core.Signal[activeDesktop]
 	warning           *core.Signal[*identityWarning]
+	direct            *directLogin
 	cancel            context.CancelFunc
 	disconnecting     bool
 	loginNotice       string
@@ -218,12 +219,7 @@ func (c *deviceCenter) submit() {
 		}
 		p = *c.editing.Get()
 	}
-	if p.CanUseSavedPassword() && options.Password == "" {
-		store := c.cx.Secrets()
-		options.SavedPassword = func(n rfb.Negotiation) (string, error) {
-			return p.LoadPassword(store, n)
-		}
-	}
+	c.useSavedPassword(p, &options)
 	c.password.Set("")
 	c.proxy.password.Set("")
 	if c.main != nil {
@@ -235,6 +231,15 @@ func (c *deviceCenter) submit() {
 	// Automatic retries keep the selection. A new login starts in Auto.
 	c.frameMode = display.Auto
 	c.startSession(p, address, options, 0)
+}
+
+func (v *viewer) useSavedPassword(p app.Profile, opt *session.Options) {
+	if p.CanUseSavedPassword() && opt.Password == "" {
+		store := v.cx.Secrets()
+		opt.SavedPassword = func(n rfb.Negotiation) (string, error) {
+			return p.LoadPassword(store, n)
+		}
+	}
 }
 
 func (c *deviceCenter) loginFields(fields ...*core.Input) {

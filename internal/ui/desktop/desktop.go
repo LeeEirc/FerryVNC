@@ -208,7 +208,9 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	var title core.Node
 	if v.window != nil {
 		more.OnOpenChange = func(open bool, _ base.Reason) { menuOpen.Set(open) }
-		more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
+		if !v.center.sessionOnly {
+			more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
+		}
 		identity.watchTitle(cx, infoOpen)
 		status := identity.titleControl(cx, infoOpen, func() string {
 			sz := input.geometry().Region.Size()

@@ -69,7 +69,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			v.disconnecting = false
 			v.loginNotice = notice
 			v.active.Set(activeDesktop{session: s, profile: p})
-			if v.center != nil {
+			if v.center != nil && v.direct == nil {
 				v.center.connected(p)
 			}
 		})

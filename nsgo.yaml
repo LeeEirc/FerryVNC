@@ -1,6 +1,7 @@
 name: FerryVNC
 id: io.github.leeeirc.ferryvnc
 version: 0.1.0
+url_schemes: [ferryvnc]
 
 icon:
   png: assets/Icon.png

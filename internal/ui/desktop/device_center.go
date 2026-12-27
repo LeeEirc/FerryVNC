@@ -17,6 +17,7 @@ type deviceCenter struct {
 	devices       *core.Signal[[]app.Profile]
 	page          *core.Signal[connectionPage]
 	main          *core.Window
+	sessionOnly   bool
 	toolsLeft     *core.Signal[core.Points]
 	section       *core.Signal[app.DeviceSection]
 	query, notice *core.Signal[string]
@@ -34,6 +35,7 @@ func Root(cx *core.Scope) core.Node {
 		c.notice.Set("无法读取视图偏好：" + viewErr.Error())
 	}
 	c.list.Set(list)
+	c.listenForLinks()
 	return c.view()
 }
 
