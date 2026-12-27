@@ -48,6 +48,15 @@ func (c *Conn) Receive() (Event, error) {
 			if event != nil || err != nil {
 				return event, err
 			}
+		case msgContinuousUpdates, msgFence:
+			if !c.filesOnly {
+				event, err := c.readUpdateExtension(kind)
+				if event != nil || err != nil {
+					return event, err
+				}
+				continue
+			}
+			fallthrough
 		default:
 			if kind == monitorInfo && c.ultraMonitorPeer() {
 				return c.readMonitorInfo()
@@ -116,6 +125,12 @@ func (c *Conn) readLayout(w, h int) ([]Screen, error) {
 
 func (c *Conn) update() error {
 	started := time.Now()
+	var pixels pixelCounts
+	var pipelined bool
+	c.input.measuring = !c.filesOnly
+	c.input.bytes = 1 + uint64(c.r.Buffered()) // include the message type
+	c.input.wait = 0
+	defer func() { c.input.measuring = false }()
 	var header [12]byte
 	if _, err := io.ReadFull(c.r, header[:3]); err != nil {
 		return err
@@ -174,6 +189,21 @@ func (c *Conn) update() error {
 			if w == 0 || h == 0 || x+w > c.width || y+h > c.height {
 				return invalid("rectangle (%d,%d) %dx%d outside desktop", x, y, w, h)
 			}
+			// A valid pixel header consumes the previous request. Let the
+			// asynchronous writer request its successor while this payload
+			// is still arriving. Never advance a second time for this update.
+			if !resized && !pipelined && c.queueUpdate != nil {
+				c.queueUpdate(false)
+				pipelined = true
+			}
+			var jpeg bool
+			if code == 7 {
+				control, err := c.r.Peek(1)
+				if err != nil {
+					return err
+				}
+				jpeg = control[0]>>4 == 9
+			}
 			if code == 1 {
 				if err := c.copyRect(x, y, w, h); err != nil {
 					return err
@@ -184,10 +214,11 @@ func (c *Conn) update() error {
 					return err
 				}
 				c.paint(pix, x, y, w, h)
-				if code == 7 || code == 16 {
+				if code == 6 || code == 7 || code == 16 {
 					c.compression.Store(true)
 				}
 			}
+			pixels.add(code, jpeg, w*h)
 			damage = append(damage, image.Rect(x, y, x+w, y+h))
 		}
 	}
@@ -195,12 +226,14 @@ func (c *Conn) update() error {
 		return nil
 	}
 	if len(damage) > 0 {
-		c.frameTime.Store(int64(time.Since(started)))
+		c.recordFrame(time.Since(started), pixels)
 		c.events = append(c.events, UpdateEvent{Rects: damage})
 	}
 	// A new framebuffer has no valid base for incremental updates.
 	if !c.filesOnly && c.queueUpdate != nil {
-		c.queueUpdate(resized)
+		if !pipelined || resized {
+			c.queueUpdate(resized)
+		}
 		return nil
 	}
 	if resized {

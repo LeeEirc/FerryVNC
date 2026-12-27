@@ -57,7 +57,7 @@ func (r *compressedInput) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// RFC 6143 section 7.7.6 and Tight use byte-aligned flushes. Append a
+// Zlib, ZRLE and Tight use byte-aligned flushes. Append a
 // final empty DEFLATE block so each rectangle can be decoded synchronously.
 // A shared flate reader resumes the chosen stream with its last 32 KiB.
 func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*bufio.Reader) error) (err error) {
@@ -128,19 +128,42 @@ func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*b
 	}
 }
 
-func (d *pixelDecoder) decodeZRLE(r *bufio.Reader, p pixelRect) error {
+// Zlib and ZRLE prefix each rectangle with the compressed byte count.
+func compressedLength(r *bufio.Reader, encoding string, limit int) (int, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
-		return err
+		return 0, err
 	}
 	n := binary.BigEndian.Uint32(header[:])
+	if n == 0 || n > uint32(limit) {
+		return 0, invalid("invalid %s length %d", encoding, n)
+	}
+	return int(n), nil
+}
+
+// Encoding 6 carries Raw pixels, including the unused fourth byte. Its
+// dictionary belongs to the connection, independent of Tight and ZRLE.
+func (d *pixelDecoder) decodeZlib(r *bufio.Reader, p pixelRect) error {
+	// Allow one extra byte per pixel plus framing for small rectangles.
+	n, err := compressedLength(r, "Zlib", 5*p.w*p.h+1024)
+	if err != nil {
+		return err
+	}
+	return d.inflate.block(r, n, &d.zlib, func(src *bufio.Reader) error {
+		_, err := io.ReadFull(src, p.data)
+		return err
+	})
+}
+
+func (d *pixelDecoder) decodeZRLE(r *bufio.Reader, p pixelRect) error {
 	// Allow a 127-colour palette per tile and four bytes per plain RLE
 	// singleton, with headroom for DEFLATE framing.
 	tiles := ((p.w + 63) / 64) * ((p.h + 63) / 64)
-	if n == 0 || n > uint32(5*p.w*p.h+400*tiles+1024) {
-		return invalid("invalid ZRLE length %d", n)
+	n, err := compressedLength(r, "ZRLE", 5*p.w*p.h+400*tiles+1024)
+	if err != nil {
+		return err
 	}
-	return d.inflate.block(r, int(n), &d.zrle, func(src *bufio.Reader) error {
+	return d.inflate.block(r, n, &d.zrle, func(src *bufio.Reader) error {
 		return p.tiles(64, func(t pixelRect) error { return d.zrleTile(src, t) })
 	})
 }

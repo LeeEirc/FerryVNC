@@ -55,7 +55,7 @@ func TestSessionInfo(t *testing.T) {
 		if a.Find("id:session-name").Text != "工作室" {
 			t.Fatal("missing connection name in the popup", a.Dump())
 		}
-		if a.Find("id:protocol").Text != "RFB 3.3（服务端 3.6）" || a.Find("id:server-extension").Text != "UltraVNC" ||
+		if a.Find("id:protocol").Text != "RFB 3.3 · UltraVNC" || a.Exists("id:server-extension") ||
 			a.Find("id:authentication").Text != "无认证" || a.Find("id:encryption").Text != "未加密" {
 			t.Fatal("missing negotiated connection details", a.Dump())
 		}

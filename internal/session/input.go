@@ -113,8 +113,9 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 	batch := s.input
 	s.input = nil
 	final := s.inputClosed
+	video := s.planVideo()
 	request, full := s.wantUpdate, s.wantFull
-	probe := len(batch) != 0 && s.downloading && time.Since(s.lastRequest) >= 100*time.Millisecond
+	probe := !video.on && len(batch) != 0 && s.downloading && time.Since(s.lastRequest) >= 100*time.Millisecond
 	// Count network and decoding time toward the interval. Leave the request
 	// queued while waiting, so input, a resize or a refresh can go first.
 	interval := s.frameInterval
@@ -129,6 +130,12 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 		s.wantUpdate, s.wantFull = false, false
 	}
 	s.mu.Unlock()
+	if !final {
+		if err := video.send(s.conn); err != nil {
+			s.cancel(err)
+			return err
+		}
+	}
 	for _, e := range batch {
 		if err := e.send(); err != nil {
 			s.cancel(err)

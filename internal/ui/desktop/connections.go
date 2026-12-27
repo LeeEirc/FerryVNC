@@ -69,7 +69,7 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 		return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 			core.Text{TestID: "error", Class: "text-danger", ContentFunc: c.msg.Get, Style: core.Style{FontSize: 13}},
 			core.Show{When: func() bool { return !edit && !c.busy.Get() && c.diagnostic.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-				return diagnosticDisclosure(cx, c.diagnostic.Get, nil)
+				return detailDisclosure("protocol-diagnostics", "协商详情", diagnosticReport(c.diagnostic.Get))
 			}},
 			core.Show{When: func() bool {
 				return !edit && c.retryWithoutFiles.Get() && c.files.Get() && !c.viewOnly.Get() && !c.busy.Get()

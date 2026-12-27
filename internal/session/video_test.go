@@ -1,0 +1,188 @@
+package session
+
+import (
+	"encoding/binary"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/display"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
+)
+
+func videoPixel() []byte {
+	return []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 11, 22, 33, 0}
+}
+
+// SetEncodings replaces the entire list. Keep negotiated extensions across
+// changes and verify the actual compression and JPEG hints sent to the peer.
+func (p peer) wantQuality(q display.Quality, ultra bool) {
+	p.t.Helper()
+	p.Want([]byte{2, 0})
+	enc := make([]int32, binary.BigEndian.Uint16(p.ReadN(2)))
+	if err := binary.Read(p, binary.BigEndian, enc); err != nil {
+		p.t.Fatal(err)
+	}
+	for _, code := range []int32{7, 6, 16, 0, -223, -308, -312, -313} {
+		if !slices.Contains(enc, code) {
+			p.t.Fatalf("missing encoding %d in %v", code, enc)
+		}
+	}
+	got := display.Quality{Compression: -1, JPEG: -1}
+	for _, code := range enc {
+		switch {
+		case code >= -256 && code <= -247:
+			got.Compression = int(code) + 256
+		case code >= -32 && code <= -23:
+			got.JPEG = int(code) + 32
+		}
+	}
+	if got != q || slices.Contains(enc, -32763) != ultra {
+		p.t.Fatalf("unexpected SetEncodings %v, want %+v with UltraVNC=%v", enc, q, ultra)
+	}
+}
+
+func TestVideoRequestPipeline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := frameSession(t)
+		// Hold back the first pixel of a two-rectangle update. The successor
+		// request and keyboard input must already travel in the other direction.
+		b := videoPixel()
+		b[3] = 2
+		p.Send(b[:16])
+		p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		s.Key('q', true)
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'q'})
+		synctest.Wait()
+		if len(s.Frames()) != 0 || s.VideoStatus().Bytes != 0 {
+			t.Fatal("published an incomplete update")
+		}
+		time.Sleep(17 * time.Millisecond)
+		// Finish with a CopyRect and read ahead into a Bell message.
+		p.Send(append(b[16:], 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 2))
+		synctest.Wait()
+		status := s.VideoStatus()
+		main, others := status.Encodings()
+		if len(s.Frames()) != 1 || status.Bytes != 36 || status.Receive != 17*time.Millisecond ||
+			main != "Raw" || !slices.Equal(others, []string{"CopyRect"}) {
+			t.Fatalf("unexpected frame stats %+v, encodings %q %v", status, main, others)
+		}
+		s.Key('q', false)
+		p.Want([]byte{4, 0, 0, 0, 0, 0, 0, 'q'}) // No second request on completion.
+	})
+}
+
+func TestVideoContinuousUpdates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{}, 8, false, nil)
+		p.Send([]byte{150})
+		synctest.Wait()
+		if status := s.VideoStatus(); !status.SupportsContinuous || status.Continuous {
+			t.Fatal("subscription must wait for the first update")
+		}
+		p.Send(videoPixel())
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		p.Send(videoPixel())
+		synctest.Wait()
+		if status := s.VideoStatus(); !status.Continuous || status.Bytes != 40 {
+			t.Fatal("push mode did not deliver both frames", status)
+		}
+		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 255, 255, 255, 33})
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 4, 0, 3}) // Replace subscribed area.
+		p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 4, 0, 3})   // New desktop has no valid base.
+
+		s.SetVideoPolicy(display.DataSaver.Quality(), false)
+		p.wantQuality(display.DataSaver.Quality(), false)
+		p.Want([]byte{150, 0, 0, 0, 0, 0, 0, 4, 0, 3})
+		pull := []byte{3, 1, 0, 0, 0, 0, 0, 4, 0, 3}
+		p.Want(pull)
+		p.Send(videoPixel())
+		p.Want(pull)
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), false)
+		synctest.Wait()
+		if s.VideoStatus().Continuous {
+			t.Fatal("resubscribed before the server acknowledged disable")
+		}
+		p.Send([]byte{150}) // Late acknowledgement releases the new subscription.
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 4, 0, 3})
+		p.Send([]byte{150}) // Unsolicited stop must return to pull mode.
+		p.Want(pull)
+		p.Send([]byte{150})
+		synctest.Wait()
+		s.Key('a', true)
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'})
+		p.Send(videoPixel())
+		p.Want(pull)
+		if status := s.VideoStatus(); status.Continuous || !status.SupportsContinuous {
+			t.Fatal("unexpected stop lost capability or restarted push mode", status)
+		}
+	})
+}
+
+func TestVideoFenceAndRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{ViewOnly: true}, 8, false, nil)
+		p.Send([]byte{248, 0, 0, 0, 128, 0, 0, 0, 1, 0})
+		p.Want([]byte{248, 0, 0, 0, 0, 0, 0, 0, 1, 0})
+		p.Want([]byte{248, 0, 0, 0, 128, 0, 0, 0, 16})
+		token := p.ReadN(16)
+		time.Sleep(23 * time.Millisecond)
+		p.Send(append([]byte{248, 0, 0, 0, 0, 0, 0, 0, 16}, token...))
+		synctest.Wait()
+		if st := s.VideoStatus(); !st.SupportsFence || st.FenceRTT != 23*time.Millisecond {
+			t.Fatal("missing protocol RTT sample", st)
+		}
+		s.SetFrameInterval(time.Second)
+		p.Send(append([]byte{150}, videoPixel()...))
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		start := time.Now()
+		p.Send([]byte{248, 0, 0, 0, 128, 0, 0, 1, 1, 1})
+		p.Send(videoPixel()) // Hold the writer in ReplyFence while receiving pixels.
+		synctest.Wait()
+		if s.VideoStatus().Bytes != 40 {
+			t.Fatal("pending Fence reply blocked incoming frames")
+		}
+		p.Want([]byte{248, 0, 0, 0, 0, 0, 0, 1, 1, 1})
+		done := make(chan error, 1)
+		go func() { done <- s.Refresh() }()
+		p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+		if err := <-done; err != nil || time.Since(start) != 0 || !s.VideoStatus().Continuous {
+			t.Fatal("Fence or manual refresh delayed or interrupted push mode", err)
+		}
+		// Even without outgoing input or pull requests, an active stream
+		// should keep its RTT sample current.
+		p.SetDeadline(time.Now().Add(10 * time.Second))
+		time.Sleep(5 * time.Second)
+		p.Send(videoPixel())
+		p.Want([]byte{248, 0, 0, 0, 128, 0, 0, 0, 16})
+		token = p.ReadN(16)
+		time.Sleep(9 * time.Millisecond)
+		p.Send(append([]byte{248, 0, 0, 0, 0, 0, 0, 0, 16}, token...))
+		synctest.Wait()
+		if got := s.VideoStatus().FenceRTT; got != 9*time.Millisecond {
+			t.Fatal("stale protocol RTT", got)
+		}
+	})
+}
+
+func TestVideoRestoreLossless(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{}, 8, true, nil)
+		s.SetVideoPolicy(display.Smooth.Quality(), true)
+		p.wantQuality(display.Smooth.Quality(), true)
+		p.Send(append([]byte{150}, videoPixel()...))
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		lossless := display.HighDefinition.Quality()
+		s.SetVideoPolicy(lossless, true)
+		p.wantQuality(lossless, true)
+		p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+		if st := s.VideoStatus(); st.Requested != rfb.EncodingQuality(lossless) || !st.Continuous {
+			t.Fatal("unexpected lossless status", st)
+		}
+		s.SetVideoPolicy(lossless, true)
+		s.Key('a', true)
+		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'}) // No second refresh.
+	})
+}

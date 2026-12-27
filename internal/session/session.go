@@ -57,6 +57,7 @@ type Session struct {
 	inputClosed          bool // no new input while the writer drains the final batch
 	wantUpdate, wantFull bool
 	frameInterval        time.Duration
+	video                videoControl
 	dispatch             sync.Mutex
 	buttons              byte
 	wake                 chan struct{}
@@ -91,7 +92,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
 	cfg := rfb.Config{
-		QueueUpdate: s.queueUpdate, Report: opt.Report,
+		QueueUpdate: s.queueFrame, Report: opt.Report,
 		Traffic: &s.traffic,
 		Auth:    opt.Auth,
 		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
@@ -132,6 +133,8 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		return nil, err
 	}
 	s.conn = conn
+	initial := display.Quality(conn.FrameStats().Requested)
+	s.video = videoControl{allowPush: true, desired: initial, sent: initial}
 	unverified := conn.Negotiated().AnonymousTLS() || conn.Negotiated().MSLogon()
 	if _, ok := conn.RA2Identity(); ok || unverified {
 		s.temporaryTrust = true
@@ -239,6 +242,7 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 
 // Traffic includes the desktop and any separate file download stream.
 func (s *Session) Traffic() (received, sent uint64)     { return s.traffic.Bytes() }
+func (s *Session) FenceRTT() (time.Duration, bool)      { return s.conn.FenceRTT() }
 func (s *Session) TCPRTT() (time.Duration, bool)        { return s.conn.TCPRTT() }
 func (s *Session) Negotiated() rfb.Negotiation          { return s.conn.Negotiated() }
 func (s *Session) RA2Identity() (rfb.RA2Identity, bool) { return s.conn.RA2Identity() }
@@ -346,6 +350,15 @@ func (s *Session) receive() {
 			return
 		}
 		switch e := event.(type) {
+		case rfb.UpdateSupportEvent:
+			s.wakeWriter()
+		case rfb.FenceRequestEvent:
+			if err := s.queueFence(e); err != nil {
+				s.cancel(err)
+				return
+			}
+		case rfb.ContinuousEndEvent:
+			s.continuousEnded()
 		case rfb.UpdateEvent:
 			s.redraw(e.Rects)
 		case rfb.ResizeEvent:

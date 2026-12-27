@@ -60,7 +60,8 @@ type Config struct {
 	JPEG          JPEGDecoder
 	Traffic       *Traffic // Optional counters shared by the session's streams.
 	// QueueUpdate schedules the next framebuffer request without blocking
-	// Receive. If nil the reader writes the request synchronously.
+	// Receive. It can run before the first pixel payload has arrived.
+	// If nil the reader writes synchronously after decoding the update.
 	QueueUpdate func(full bool)
 	// Called after the message type has been consumed. Read exactly one body.
 	ReadExtension func(byte, io.Reader) (Event, error)
@@ -111,6 +112,9 @@ type Negotiation struct {
 
 // A Conn has one Receive loop. Input and snapshots may run concurrently.
 type Conn struct {
+	updateExtensions
+	video       videoStats
+	input       videoReader
 	nc          net.Conn
 	r           *bufio.Reader
 	traffic     *Traffic
@@ -127,7 +131,6 @@ type Conn struct {
 	display       sync.RWMutex
 	width, height int
 	frame         []byte
-	frameTime     atomic.Int64
 	layout        []Screen
 	ultraMonitors int
 	clip          clipboard
@@ -150,12 +153,15 @@ func (c *Conn) RA2Identity() (RA2Identity, bool) { return c.ra2, c.ra2.SecurityT
 func (c *Conn) Close() error                     { return c.nc.Close() }
 
 // x11vnc can use zlib for file transfers once it has advertised its
-// compression support by sending a Tight or ZRLE rectangle.
+// compression support by sending a Tight, Zlib or ZRLE rectangle.
 func (c *Conn) ZlibEncodingSeen() bool { return c.compression.Load() }
 
 // LastFrameTime includes reading and decoding the most recent pixel
 // update. Waiting for the server to announce the next update is excluded.
-func (c *Conn) LastFrameTime() time.Duration { return time.Duration(c.frameTime.Load()) }
+func (c *Conn) LastFrameTime() time.Duration {
+	stats := c.FrameStats()
+	return stats.Receive + stats.Decode
+}
 
 func (c *Conn) SetWriteBuffer(n int) {
 	if socket, ok := c.transport().(interface{ SetWriteBuffer(int) error }); ok {
@@ -387,10 +393,12 @@ func (h *handshake) negotiate() (*Conn, error) {
 		src = trafficReader{h.conn, h.cfg.Traffic}
 	}
 	c := &Conn{
-		nc: h.conn, r: bufio.NewReaderSize(src, 64<<10), name: name, traffic: h.cfg.Traffic,
+		nc: h.conn, name: name, traffic: h.cfg.Traffic,
 		negotiated: h.negotiated, ra2: h.ra2, tlsActive: h.secure, filesOnly: h.cfg.NoFramebuffer,
 		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
 	}
+	c.input.Reader = src
+	c.r = bufio.NewReaderSize(&c.input, 64<<10)
 	// Some servers start with no active screen and announce its size later.
 	if w, h := u16(init[:]), u16(init[2:]); w != 0 || h != 0 {
 		if err := c.resize(w, h, nil); err != nil {
@@ -400,16 +408,8 @@ func (h *handshake) negotiate() (*Conn, error) {
 	if !c.filesOnly {
 		// Choose 32-bit little-endian true colour, 8 bits per component.
 		format := []byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}
-		// Tight, ZRLE, Hextile, CopyRect, RRE, Raw. Request lossless
-		// compression level 6 without advertising a JPEG quality level.
-		prefs := []int32{7, 16, 5, 1, 2, 0, -239, -223, -308, -1063131698, -224, -250}
-		if c.ultraMonitorPeer() {
-			prefs = append(prefs, encodingMonitorInfo)
-		}
-		setup := append(format, 2, 0, 0, byte(len(prefs)))
-		for _, id := range prefs {
-			setup = binary.BigEndian.AppendUint32(setup, uint32(id))
-		}
+		c.video.stats.Requested = EncodingQuality{Compression: 6, JPEG: -1}
+		setup := c.appendEncodings(format, c.video.stats.Requested)
 		if _, err := h.conn.Write(setup); err != nil {
 			return nil, err
 		}

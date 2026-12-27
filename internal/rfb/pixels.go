@@ -15,6 +15,7 @@ import (
 type pixelDecoder struct {
 	pixels  []byte
 	palette [256][4]byte
+	zlib    zStream
 	tight   [4]zStream
 	zrle    zStream
 	inflate blockInflater
@@ -26,6 +27,9 @@ func (d *pixelDecoder) recycle(pix []byte) { d.pixels = pix }
 // The caller validates the rectangle against the framebuffer and consumes
 // the result before the next decode. Partial rectangles are never published.
 func (d *pixelDecoder) decode(r *bufio.Reader, encoding int32, w, h int, decodeJPEG JPEGDecoder) ([]byte, error) {
+	if !validSize(w, h) {
+		return nil, invalid("invalid pixel rectangle %dx%d", w, h)
+	}
 	if cap(d.pixels) < 4*w*h {
 		d.pixels = make([]byte, 4*w*h)
 	}
@@ -40,6 +44,8 @@ func (d *pixelDecoder) decode(r *bufio.Reader, encoding int32, w, h int, decodeJ
 	case 5:
 		var colors hexColors
 		err = p.tiles(16, func(t pixelRect) error { return colors.tile(r, t) })
+	case 6:
+		err = d.decodeZlib(r, p)
 	case 7:
 		err = d.decodeTight(r, p, decodeJPEG)
 	case 16:

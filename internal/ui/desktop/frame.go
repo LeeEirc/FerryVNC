@@ -65,18 +65,31 @@ type renderSettings struct {
 	mode display.Mode
 }
 
-func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(*display.Frame, *core.CustomCursor, bool)) {
+func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(*display.Frame, *core.CustomCursor, bool, time.Time)) {
 	var prev *display.Frame
 	var cursor *core.CustomCursor
 	var shape *byte
 	var cfg renderSettings
 	var ready bool
 	var pacer display.Pacer
-	var rtt func() (time.Duration, bool)
-	if direct {
-		rtt = s.TCPRTT
-	}
+	var lastBytes uint64
+	var nextRTT time.Time
+	var tcp time.Duration
 	rate := display.NewFrameRate(display.Auto)
+	quality := display.NewQualityController(display.Auto)
+	idle := time.NewTimer(0)
+	idle.Stop()
+	defer idle.Stop()
+	apply := func(q display.Quality) {
+		// Push has no wire-level frame cap. Pull at 15 FPS for data
+		// saver and under sustained automatic overload.
+		s.SetVideoPolicy(q, rate.Interval() < time.Second/15)
+		if cfg.mode == display.Auto && q.JPEG >= 0 {
+			idle.Reset(display.QualityIdle)
+		} else {
+			idle.Stop()
+		}
+	}
 	s.SetFrameInterval(rate.Interval())
 	frames := s.Frames()
 	timer := time.NewTimer(0)
@@ -88,12 +101,18 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			return
 		case <-frames:
 			ready = true
+		case <-idle.C:
+			apply(quality.Idle(time.Now()))
+			continue
 		case next := <-settings:
-			if next.mode != cfg.mode {
-				rate = display.NewFrameRate(next.mode)
-				s.SetFrameInterval(rate.Interval())
-			}
+			changed := next.mode != cfg.mode
 			cfg = next
+			if changed {
+				rate = display.NewFrameRate(next.mode)
+				quality = display.NewQualityController(next.mode)
+				s.SetFrameInterval(rate.Interval())
+				apply(next.mode.Quality())
+			}
 		case <-timer.C:
 		}
 		if cx.Disposed() {
@@ -142,7 +161,7 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		updated := frame != prev && len(dirty) > 0
 		prev = frame
 		shown := make(chan struct{})
-		cx.Post(func() { present(frame, cursor, updated); close(shown) })
+		cx.Post(func() { present(frame, cursor, updated, start); close(shown) })
 		select {
 		case <-s.Done():
 			return
@@ -151,11 +170,32 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		pacer.Mark(start, rate.Interval())
 		if updated && cfg.mode == display.Auto {
 			now := time.Now()
+			status := s.VideoStatus()
+			rtt := status.FenceRTT
+			if rtt == 0 && direct {
+				if !now.Before(nextRTT) {
+					tcp, _ = s.TCPRTT()
+					nextRTT = now.Add(time.Second)
+				}
+				rtt = tcp
+			}
+			// A continuous stream does not wait a round trip per frame.
+			// Keep latency as an input to compression, not a cap on push FPS.
+			work := max(now.Sub(start), status.Receive+status.Decode)
 			before := rate.Interval()
-			rate.Observe(now, max(now.Sub(start), s.LastFrameTime()), rtt)
+			rate.Observe(now, work, func() (time.Duration, bool) { return rtt, rtt > 0 && !status.Continuous })
 			if rate.Interval() != before {
 				s.SetFrameInterval(rate.Interval())
 			}
+			var pixels int
+			for _, r := range dirty {
+				pixels += r.Dx() * r.Dy()
+			}
+			area := frame.Size.X * frame.Size.Y
+			apply(quality.Observe(now, display.QualitySample{
+				RTT: rtt, Work: work, Bytes: status.Bytes - lastBytes, Pixels: min(area, pixels), DesktopPixels: area,
+			}))
+			lastBytes = status.Bytes
 		}
 	}
 }

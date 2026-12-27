@@ -40,14 +40,17 @@ func (info sessionInfo) sample(now time.Time, previous sessionSample) (sessionSa
 		m.up = formatRate(float64(tx) / dt)
 		m.fps = fmt.Sprintf("%.0f FPS", float64(current.presented-previous.presented)/dt)
 	}
-	// An RTT to a proxy does not describe the connection to the desktop.
-	if info.profile.Proxy.Kind == "" {
-		if rtt, ok := s.TCPRTT(); ok {
-			if rtt < time.Millisecond {
-				m.network += " · <1 ms"
-			} else {
-				m.network += fmt.Sprintf(" · %d ms", rtt.Round(time.Millisecond).Milliseconds())
-			}
+	// A protocol echo traverses the complete route. A TCP sample to a
+	// proxy would describe only the first hop, so omit it there.
+	rtt, ok := s.FenceRTT()
+	if !ok && info.profile.Proxy.Kind == "" {
+		rtt, ok = s.TCPRTT()
+	}
+	if ok {
+		if rtt < time.Millisecond {
+			m.network += " · <1 ms"
+		} else {
+			m.network += fmt.Sprintf(" · %d ms", rtt.Round(time.Millisecond).Milliseconds())
 		}
 	}
 	return current, m
@@ -66,7 +69,7 @@ func formatRate(n float64) string {
 	return fmt.Sprintf("%.0f %s", n, units[i])
 }
 
-func (info sessionInfo) liveStatus(cx *core.Scope) core.Group {
+func (info sessionInfo) metrics(cx *core.Scope) *core.Signal[sessionMetrics] {
 	previous, first := info.sample(cx.Now(), sessionSample{})
 	values := core.NewSignal(cx, first)
 	var tick func()
@@ -77,7 +80,10 @@ func (info sessionInfo) liveStatus(cx *core.Scope) core.Group {
 		cx.AfterFunc(time.Second, tick)
 	}
 	cx.AfterFunc(time.Second, tick)
+	return values
+}
 
+func (info sessionInfo) liveStatus(values *core.Signal[sessionMetrics]) core.Group {
 	number := func(id string, value func() string) core.Text {
 		return core.Text{TestID: id, Class: ink, ContentFunc: value, MaxLines: 1,
 			Style: metricType}
@@ -87,7 +93,7 @@ func (info sessionInfo) liveStatus(cx *core.Scope) core.Group {
 	status := row(7, core.View{Class: "bg-accent", Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4}},
 		core.Text{Content: "已连接", Class: ink, Style: sectionType.Merge(core.Style{FlexGrow: 1})}, duration)
 	network := infoRow("网络", core.Text{TestID: "network-status", ContentFunc: func() string { return values.Get().network }})
-	network.Tooltip = text("直连时显示系统提供的 TCP 往返时间", 12, ink)
+	network.Tooltip = text("优先显示 Fence 往返时间，直连时可使用 TCP 往返时间", 12, ink)
 	metric := func(label string, svg *core.SVG, value core.Text) core.View {
 		value.LabelFunc = func() string { return label + " " + value.ContentFunc() }
 		value.Style.FlexShrink = core.Shrink(1)

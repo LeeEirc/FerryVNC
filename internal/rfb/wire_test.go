@@ -94,7 +94,7 @@ func openBanner(t *testing.T, major, minor int, cfg *rfb.Config) (*rfb.Conn, tes
 		p.Want([]byte{2, 0})
 		enc := make([]int32, binary.BigEndian.Uint16(p.ReadN(2)))
 		check(t, binary.Read(p, binary.BigEndian, enc))
-		for _, id := range []int32{0, 1, 2, 5, 7, 16, -239, -223, -224, -308, 0xc0a1e5ce - 1<<32} {
+		for _, id := range []int32{0, 1, 2, 5, 6, 7, 16, -239, -223, -224, -308, -312, -313, -250, 0xc0a1e5ce - 1<<32} {
 			if !slices.Contains(enc, id) {
 				t.Fatalf("encoding %d missing from %v", id, enc)
 			}

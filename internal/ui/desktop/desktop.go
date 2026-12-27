@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"path"
+	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/display"
@@ -28,14 +29,18 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	scrollY := core.NewSignal(cx, core.Points(0))
 	mode := core.NewSignal(cx, v.frameMode)
 	settings := make(chan renderSettings, 1)
+	var submitTime time.Duration
 	var presented uint64 // Read and written only on the UI thread.
-	go renderFrames(cx, s, settings, profile.Proxy.Kind == "", func(img *display.Frame, shape *core.CustomCursor, updated bool) {
+	go renderFrames(cx, s, settings, profile.Proxy.Kind == "", func(img *display.Frame, shape *core.CustomCursor, updated bool, started time.Time) {
 		if updated {
 			presented++
 		}
 		size.Set(img.Size)
 		frame.Set(img)
 		cursor.Set(shape)
+		if updated {
+			submitTime = time.Since(started)
+		}
 	})
 	viewportState := func() display.Viewport {
 		a := area.Get()
@@ -172,7 +177,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	})
 	actions := displayActions(cx, s, original, feedback, mode, screens.menu(key.ViewOnly, resetViewport))
 	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly))
-	identity := sessionInfo{profile: profile, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented}
+	identity := sessionInfo{profile: profile, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented, submitTime: &submitTime}
 
 	// Keep both the canvas and the file list mounted across width changes.
 	backdrop := core.Show{When: covered, Then: func(*core.Scope) core.Node {

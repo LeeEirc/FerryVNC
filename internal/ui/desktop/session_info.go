@@ -19,6 +19,7 @@ type sessionInfo struct {
 	dimensions func() string
 	started    time.Time
 	presented  *uint64
+	submitTime *time.Duration
 }
 
 func (info sessionInfo) control(open *core.Signal[bool], showName bool) core.Node {
@@ -148,11 +149,7 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 		name = core.Text{TestID: "session-name", Content: profile.DisplayName(), Class: ink,
 			MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: deviceNameType(15)}
 	}
-	protocol, auth, extension := negotiationDetails(s.Negotiated())
-	var extensionRow core.Node
-	if extension != "" {
-		extensionRow = infoRow("服务端扩展", core.Text{TestID: "server-extension", Content: extension})
-	}
+	negotiated := negotiationRows(s)
 	mode := "可控制"
 	if profile.ViewOnly {
 		mode = "只读"
@@ -162,13 +159,11 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 		reconnect = "开启"
 	}
 	divider := core.View{Class: "bg-text/15", Style: core.Style{Height: core.Pt(1)}}
+	metrics := info.metrics(cx)
 	summary := core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-		name, info.liveStatus(cx),
+		name, info.liveStatus(metrics),
 		infoRow("地址", core.Text{TestID: "address", Style: addressType, Content: profile.DisplayAddress(), MaxLines: 3, Selectable: core.SelectableOn}),
-		infoRow("协议", core.Text{TestID: "protocol", Content: protocol, MaxLines: 2}),
-		extensionRow,
-		infoRow("认证方式", core.Text{TestID: "authentication", Content: auth, MaxLines: 2}),
-		infoRow("VNC 加密", core.Text{TestID: "encryption", Content: connectionSecurity(s)}),
+		negotiated,
 		infoRow("画面", core.Text{TestID: "dimensions", Style: core.Style{FontVariant: core.FontTabularNums}, ContentFunc: info.dimensions}),
 		infoRow("权限", core.Text{Content: mode}),
 		divider,
@@ -179,7 +174,49 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 	if info.diagnostic == nil || info.diagnostic.Get() == "" {
 		return summary
 	}
-	return diagnosticDisclosure(cx, func() string { return info.diagnostic.Get() + capabilityDetails(s, profile) }, summary)
+	showDetails := core.NewSignal(cx, false)
+	return core.Dynamic(func(*core.Scope) core.Node {
+		label, symbol := "连接诊断", lucide.ChevronRight()
+		if showDetails.Get() {
+			label, symbol = "连接信息", lucide.ChevronLeft()
+		}
+		link := button("protocol-diagnostics", label, symbol, func() { showDetails.Set(!showDetails.Get()) })
+		link.Style.Padding = core.Symmetric(4, 0)
+		link.Style.JustifyContent = core.JustifyStart
+		link.Class = teal
+		if !showDetails.Get() {
+			return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{summary, link}}
+		}
+		report := diagnosticReport(func() string { return info.diagnostic.Get() + capabilityDetails(s, profile) })
+		return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+			link, negotiated, detailDisclosure("negotiation-details", "协商详情", report), divider, info.videoReport(metrics),
+		}}
+	})
+}
+
+// Show just the selected version and login method. The server greeting and
+// credential subtype remain available on hover and in the copyable report.
+func negotiationRows(s *session.Session) core.Group {
+	n := s.Negotiated()
+	fullProtocol, fullAuth, extension := negotiationDetails(n)
+	protocol := fmt.Sprintf("RFB 3.%d", n.Minor)
+	if extension != "" {
+		protocol += " · " + extension
+	}
+	auth := rfb.SecurityName(n.SecurityType)
+	switch {
+	case n.Tight:
+		auth = "Tight · " + auth
+	case n.VeNCrypt && !n.AnonymousTLS() && !s.Secure():
+		auth = "VeNCrypt · " + auth
+	case n.VeNCrypt && !n.UsesPassword():
+		auth += "（免登录）"
+	}
+	version := infoRow("协议", core.Text{TestID: "protocol", Content: protocol})
+	version.Tooltip = text(fullProtocol, 12, ink)
+	login := infoRow("认证", core.Text{TestID: "authentication", Content: auth})
+	login.Tooltip = text(fullAuth, 12, ink)
+	return core.Group{version, login, infoRow("加密", core.Text{TestID: "encryption", Content: connectionSecurity(s), MaxLines: 2})}
 }
 
 func infoRow(label string, value core.Text) core.View {

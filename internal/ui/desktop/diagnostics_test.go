@@ -24,8 +24,20 @@ func TestProtocolDiagnostics(t *testing.T) {
 			t.Fatal("diagnostics must be collapsed initially")
 		}
 		a.Press("id:protocol-diagnostics")
+		if a.Exists("id:protocol-report") || a.Exists("id:frame-report") ||
+			a.Find("id:protocol").Text != "RFB 3.3 · UltraVNC" || a.Find("id:authentication").Text != "无认证" ||
+			a.Find("id:encryption").Text != "未加密" || !a.Exists("id:frame-encoding") || !a.Exists("id:frame-update") {
+			t.Fatal("expected compact diagnostic rows with both sections closed", a.Dump())
+		}
+		if nsgotest.Target() != "" {
+			a.Screenshot("protocol-diagnostics")
+		}
+		a.Press("id:negotiation-details")
 		report := a.Find("id:protocol-report").Text
-		for _, line := range []string{"已连接", "3.6 → 3.3", "服务端提供", "无认证 (1)", "本次选择", "自动协商", "UltraVNC 文件传输已启用"} {
+		if a.Exists("id:frame-report") || strings.Contains(report, "RA2") || strings.Count(report, "\n") > 4 {
+			t.Fatal("details should only include relevant capabilities", report)
+		}
+		for _, line := range []string{"3.6 → 3.3", "服务端", "无认证 (1)", "本次选择", "自动协商", "UltraVNC 文件传输"} {
 			if !strings.Contains(report, line) {
 				t.Fatalf("missing %q in %q", line, report)
 			}
@@ -34,7 +46,12 @@ func TestProtocolDiagnostics(t *testing.T) {
 			t.Fatal("private connection details in report")
 		}
 		if nsgotest.Target() != "" {
-			a.Screenshot("protocol-diagnostics")
+			a.Screenshot("negotiation-details")
+		}
+		a.Press("id:protocol-diagnostics")
+		a.Press("id:protocol-diagnostics")
+		if a.Exists("id:protocol-report") {
+			t.Fatal("returning should reset detail expansion")
 		}
 		a.Press("id:protocol-diagnostics")
 		if a.Exists("id:protocol-report") || !a.Exists("id:authentication") || a.Find("id:viewport-y").Frame != before {
