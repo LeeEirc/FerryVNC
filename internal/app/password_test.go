@@ -138,6 +138,40 @@ func TestPasswordMemoryStore(t *testing.T) {
 	}
 }
 
+func TestPasswordNegotiatedMethod(t *testing.T) {
+	store := memoryPasswords{}
+	p := Profile{Host: "desktop.example", Port: "5900", User: "viewer", RememberPassword: true}
+	methods := []rfb.Negotiation{
+		{SecurityType: 2},
+		{SecurityType: 2, Tight: true},
+		{SecurityType: 2, VeNCrypt: true},
+		{SecurityType: 258, VeNCrypt: true}, // TLSVNC
+		{SecurityType: 259, VeNCrypt: true}, // TLSPlain
+		{SecurityType: 261, VeNCrypt: true}, // X509VNC
+		{SecurityType: 113}, {SecurityType: 118}, {SecurityType: 119}, {SecurityType: 0xfffffffa},
+	}
+	for _, saved := range methods {
+		if err := p.SavePassword(store, "example", saved); err != nil {
+			t.Fatal(err)
+		}
+		for _, current := range methods {
+			password, err := p.LoadPassword(store, current)
+			if current == saved {
+				if err != nil || password != "example" {
+					t.Fatalf("failed to restore %+v: %v", current, err)
+				}
+			} else if err == nil || password != "" {
+				t.Fatalf("reused a password from %+v for %+v", saved, current)
+			}
+		}
+	}
+	for _, n := range []rfb.Negotiation{{SecurityType: 1, Tight: true}, {SecurityType: 257, VeNCrypt: true}} {
+		if password, err := p.LoadPassword(store, n); password != "" || err != nil {
+			t.Fatalf("requested a password for %+v", n)
+		}
+	}
+}
+
 func TestPasswordUnavailable(t *testing.T) {
 	var store memoryPasswords
 	p := Profile{Host: "desktop.example", Port: "5900", RememberPassword: true}

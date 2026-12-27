@@ -1,0 +1,159 @@
+package rfb
+
+import (
+	"context"
+	"errors"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/anontls"
+)
+
+// All test peers stop before a successful TLS handshake. Neither prompting
+// for trust nor reading credentials is safe at this stage.
+func anonymousTestConfig(t *testing.T) *Config {
+	return &Config{
+		User: "viewer",
+		ConfirmUnverified: func(context.Context, Negotiation) error {
+			t.Error("prompted before completing TLS")
+			return context.Canceled
+		},
+		Password: func(Negotiation) (string, error) {
+			t.Error("requested credentials before confirming the server")
+			return "", context.Canceled
+		},
+	}
+}
+
+func TestVeNCryptAnonymousSelection(t *testing.T) {
+	all := []uint32{260, 262, 257, 259, 258}
+	for _, tc := range []struct {
+		name   string
+		mode   AuthMode
+		offers []uint32
+		want   uint32
+	}{
+		{"automaticNone", AuthAuto, []uint32{257}, 257},
+		{"automaticVNC", AuthAuto, []uint32{257, 259, 258}, 258},
+		{"automaticPlain", AuthAuto, []uint32{257, 259}, 259},
+		{"preferCertificate", AuthAuto, all, 262},
+		{"manualNone", AuthTLSNone, all, 257},
+		{"manualVNC", AuthTLSVNC, all, 258},
+		{"manualPlain", AuthTLSPlain, all, 259},
+		{"vncPassword", AuthVNC, all, 258},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := anonymousTestConfig(t)
+			cfg.Auth = tc.mode
+			h := &handshake{version: 8, cfg: cfg}
+			server, result := runAuth(t, h)
+			anonymous := tc.want >= 257 && tc.want <= 259
+			if anonymous && !anontls.Available() {
+				negotiateVeNCrypt(t, server, []byte{1, 19}, tc.offers, 0)
+				if err := <-result; !errors.Is(err, anontls.ErrUnavailable) || !h.diag.MissingAnonymousTLS {
+					t.Fatalf("missing GnuTLS: %v, diagnostics %+v", err, h.diag)
+				}
+				return
+			}
+			negotiateVeNCrypt(t, server, []byte{1, 19}, tc.offers, tc.want)
+			authStep(t, server, []byte{0}, nil) // Server declines the subtype.
+			if err := <-result; !errors.Is(err, ErrSecurity) || errors.Is(err, errRetryPlain) {
+				t.Fatalf("rejected subtype: %v", err)
+			}
+			n := h.negotiated
+			if n.SecurityType != tc.want || n.AnonymousTLS() != anonymous || n.UsesPassword() != (tc.want != 257) {
+				t.Fatalf("negotiated %+v", n)
+			}
+		})
+	}
+}
+
+func TestVeNCryptAnonymousPolicy(t *testing.T) {
+	all := []uint32{257, 258, 259}
+	for _, tc := range []struct {
+		name   string
+		mode   AuthMode
+		offers []uint32
+		setup  func(*Config)
+		want   error
+	}{
+		{"strict", AuthAuto, all, func(c *Config) { c.RequireTLS = true }, ErrSecurity},
+		{"strictVNC", AuthVNC, all, func(c *Config) { c.RequireTLS = true }, ErrSecurity},
+		{"pin", AuthAuto, all, func(c *Config) { c.CertificatePin = &[32]byte{} }, ErrSecurity},
+		{"manualX509", AuthVeNCrypt, all, nil, ErrSecurity},
+		{"manualNone", AuthTLSNone, []uint32{258, 259, 260}, nil, ErrSecurity},
+		{"manualVNC", AuthTLSVNC, []uint32{257, 259, 261, 2}, nil, ErrSecurity},
+		{"manualPlain", AuthTLSPlain, []uint32{257, 258, 262, 256}, nil, ErrSecurity},
+		{"vncPassword", AuthVNC, []uint32{257, 259}, nil, ErrSecurity},
+		{"username", AuthAuto, []uint32{259}, func(c *Config) { c.User = "  " }, ErrUsernameRequired},
+		{"manualUsername", AuthTLSPlain, []uint32{259}, func(c *Config) { c.User = "" }, ErrUsernameRequired},
+		{"noConfirmation", AuthAuto, all, func(c *Config) { c.ConfirmUnverified = nil }, ErrSecurity},
+		{"manualNoConfirmation", AuthTLSVNC, all, func(c *Config) { c.ConfirmUnverified = nil }, ErrSecurity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := anonymousTestConfig(t)
+			cfg.Auth = tc.mode
+			if tc.setup != nil {
+				tc.setup(cfg)
+			}
+			h := &handshake{version: 8, cfg: cfg}
+			server, result := runAuth(t, h)
+			negotiateVeNCrypt(t, server, []byte{1, 19}, tc.offers, 0)
+			if err := <-result; !errors.Is(err, tc.want) || h.retry != 0 || h.negotiated.SecurityType != 0 || h.diag.MissingAnonymousTLS {
+				t.Fatalf("unexpected selection %+v (retry %d), got %v, want %v", h.negotiated, h.retry, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestVeNCryptAnonymousConfig(t *testing.T) {
+	for _, mode := range []AuthMode{AuthTLSNone, AuthTLSVNC, AuthTLSPlain} {
+		if err := mode.Validate(false, "viewer"); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if mode.SupportsTLS() || mode.Validate(true, "viewer") == nil {
+			t.Fatalf("allowed %s with strict TLS", mode)
+		}
+		if (mode.Validate(false, " ") != nil) != (mode == AuthTLSPlain) {
+			t.Fatalf("incorrect username requirement for %s", mode)
+		}
+	}
+}
+
+func TestVeNCryptTLSFailureStopsDial(t *testing.T) {
+	// Always exercise the standard TLS path, even without the optional library.
+	for _, subtype := range []uint32{261, 258} {
+		t.Run(SecurityName(subtype), func(t *testing.T) {
+			if subtype == 258 && !anontls.Available() {
+				t.Skip("anonymous TLS requires GnuTLS")
+			}
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			server.SetDeadline(time.Now().Add(5 * time.Second))
+			cfg := anonymousTestConfig(t)
+			dials := 0
+			cfg.Dial = func(context.Context, string, string) (net.Conn, error) {
+				dials++
+				if dials > 1 {
+					return nil, errors.New("unexpected plaintext retry")
+				}
+				return client, nil
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := Dial(t.Context(), "127.0.0.1:5900", cfg)
+				result <- err
+			}()
+			banner := []byte("RFB 003.008\n")
+			authStep(t, server, banner, banner)
+			negotiateVeNCrypt(t, server, []byte{2, 2, 19}, []uint32{subtype}, subtype)
+			authStep(t, server, []byte{1}, nil)
+			server.Close() // Disconnect during TLS with ordinary VNC also offered.
+			if err := <-result; !errors.Is(err, ErrTLS) || dials != 1 {
+				t.Fatalf("TLS failure: %v, dialed %d times", err, dials)
+			}
+		})
+	}
+}

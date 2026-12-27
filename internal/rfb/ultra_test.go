@@ -39,7 +39,7 @@ func TestUltraAuthBoundaries(t *testing.T) {
 		{"rejected", []byte{0, 0, 0, 1, 0, 0, 0, 2, 'n', 'o'}, nil, nil, nil, ErrAuth},
 		{"empty list", nil, []byte{0, 0, 0, 0, 2, 'n', 'o'}, nil, nil, ErrSecurity},
 		{"repeated marker", nil, []byte{1, 17}, nil, nil, ErrSecurity},
-		{"unsupported second round", nil, []byte{2, 113, 114}, nil, nil, ErrSecurity},
+		{"unsupported second round", nil, []byte{2, 112, 114}, nil, nil, ErrSecurity},
 		{"unexpected continuation", nil, []byte{1, 1}, []byte{1}, []byte{255, 255, 255, 255}, ErrProtocol},
 		{"second round rejected", nil, []byte{1, 1}, []byte{1}, []byte{0, 0, 0, 1, 0, 0, 0, 2, 'n', 'o'}, ErrAuth},
 	} {

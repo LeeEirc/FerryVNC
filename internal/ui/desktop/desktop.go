@@ -44,15 +44,18 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	}
 	input := &controls{key: s.Key, pointer: s.Pointer,
 		geometry: func() display.Geometry { return viewportState().Fit(size.Get()) }}
+	resetViewport := func() {
+		input.blur()
+		horizontal.ScrollTo(core.Point{}, false)
+		vertical.ScrollTo(core.Point{}, false)
+		scrollX.Set(0)
+		scrollY.Set(0)
+	}
 	var previous image.Rectangle
 	core.Watch(cx, screens.region, func(region image.Rectangle) {
 		if region != previous {
 			previous = region
-			input.blur()
-			horizontal.ScrollTo(core.Point{}, false)
-			vertical.ScrollTo(core.Point{}, false)
-			scrollX.Set(0)
-			scrollY.Set(0)
+			resetViewport()
 		}
 	})
 	core.Watch(cx, func() renderSettings {
@@ -167,9 +170,9 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		}
 		return toolbarButton("fullscreen", label, symbol, func() { input.blur(); desktop.ToggleFullScreen(cx) })
 	})
-	actions := displayActions(cx, s, original, feedback, mode, screens.menu(key.ViewOnly))
+	actions := displayActions(cx, s, original, feedback, mode, screens.menu(key.ViewOnly, resetViewport))
 	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly))
-	identity := sessionInfo{profile: profile, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented}
+	identity := sessionInfo{profile: profile, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented}
 
 	// Keep both the canvas and the file list mounted across width changes.
 	backdrop := core.Show{When: covered, Then: func(*core.Scope) core.Node {

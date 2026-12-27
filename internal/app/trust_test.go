@@ -54,6 +54,58 @@ func TestIdentityDecision(t *testing.T) {
 	}
 }
 
+func TestUnverifiedRequest(t *testing.T) {
+	const address = "desktop.local:5900"
+	for _, n := range []rfb.Negotiation{
+		{SecurityType: 113}, {SecurityType: 118}, {SecurityType: 119}, {SecurityType: 0xfffffffa},
+		{SecurityType: 257, VeNCrypt: true}, {SecurityType: 258, VeNCrypt: true}, {SecurityType: 259, VeNCrypt: true},
+	} {
+		w := unverifiedRequest(address, n)
+		if w.Kind != "unverified" || w.Address != address || w.Fingerprint != "" || w.Action != "仅本次继续" ||
+			!strings.Contains(w.Title, "无法验证服务器身份") || !strings.Contains(w.Reason, "可信网络或加密隧道") ||
+			!strings.Contains(w.Notice, "不会自动重连") || !strings.Contains(w.Details, rfb.SecurityName(n.SecurityType)) ||
+			strings.Contains(w.Details, "匿名 TLS 加密整个会话") != n.VeNCrypt ||
+			strings.Contains(w.Details, "文件不会加密") == n.VeNCrypt {
+			t.Fatalf("incorrect warning for %+v: %+v", n, w)
+		}
+	}
+}
+
+func TestUnverifiedDialCancellation(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		client, server := net.Pipe()
+		server.SetDeadline(time.Now().Add(3 * time.Second))
+		p := testpeer.New(t, server)
+		opt := session.Options{
+			User: "viewer",
+			Dial: func(context.Context, string, string) (net.Conn, error) { return client, nil },
+			SavedPassword: func(rfb.Negotiation) (string, error) {
+				t.Error("requested password for an unconfirmed connection")
+				return "", rfb.ErrAuth
+			},
+		}
+		if custom {
+			opt.ConfirmUnverified = func(context.Context, rfb.Negotiation) error { return context.Canceled }
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := Dial(t.Context(), "desktop.local:5900", opt, nil)
+			done <- err
+		}()
+		p.Send([]byte("RFB 003.008\n"))
+		p.Want([]byte("RFB 003.008\n"))
+		p.Send([]byte{1, 119})
+		p.Want([]byte{119})
+		if n, err := p.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			t.Fatalf("unconfirmed login continued: n=%d err=%v", n, err)
+		}
+		p.Close()
+		if err := <-done; err == nil || errors.Is(err, context.Canceled) != custom {
+			t.Fatalf("custom=%t got %v", custom, err)
+		}
+	}
+}
+
 func TestRA2DialConfirmation(t *testing.T) {
 	const address = "desktop.local:5900"
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

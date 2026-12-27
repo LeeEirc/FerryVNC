@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -64,6 +66,57 @@ func TestRA2IdentityPrompt(t *testing.T) {
 	if err := <-result; err != nil || a.Exists("id:ra2-warning") {
 		t.Fatal("confirmation did not release the handshake", err)
 	}
+}
+
+func TestUnverifiedLoginPrompt(t *testing.T) {
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	const timeout = 4 * time.Second
+	a.Type("id:user", "viewer")
+	a.Type("id:password", "example")
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	a.Press("id:advanced")
+	warn := func() testpeer.Peer {
+		t.Helper()
+		a.Press("id:connect")
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(time.Now().Add(timeout))
+		p := testpeer.New(t, conn)
+		p.Send([]byte("RFB 003.008\n"))
+		p.Want([]byte("RFB 003.008\n"))
+		p.Send([]byte{1, 119}) // MS-Logon IV
+		p.Want([]byte{119})
+		a.WaitFor("id:unverified-warning", timeout)
+		if !a.Exists("text:无法验证服务器身份") || !a.Exists("text:仅本次继续") ||
+			a.Exists("id:unverified-fingerprint") || strings.Contains(a.Dump(), "指纹") {
+			t.Fatal("unexpected identity prompt", a.Dump())
+		}
+		return p
+	}
+	first := warn()
+	a.Press("id:unverified-cancel")
+	a.WaitFor("id:connect", timeout)
+	first.Close()
+	p := warn()
+	a.Press("id:unverified-continue")
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Send(key.PublicKey().Bytes())
+	p.ReadN(32 + 272 + 80) // Public key and two encrypted login fields.
+	p.Send([]byte{0, 0, 0, 0})
+	p.Want([]byte{1})
+	p.Send(append([]byte{0, 2, 0, 2}, make([]byte, 20)...))
+	a.WaitFor("id:more-menu", timeout)
+	p.Close()
+	// A one-time confirmation must suppress the requested automatic retry.
+	a.WaitFor("id:connect", timeout)
 }
 
 func TestCertificateConfirmation(t *testing.T) {

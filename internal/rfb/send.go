@@ -78,9 +78,9 @@ func (c *Conn) SetSize(w, h int) error {
 	c.tx.Lock()
 	defer c.tx.Unlock()
 	c.display.RLock()
-	layout := c.layout
+	layout, monitors := c.layout, c.ultraMonitors
 	c.display.RUnlock()
-	if len(layout) != 1 || !validSize(w, h) {
+	if len(layout) != 1 || monitors > 1 || !validSize(w, h) {
 		return ErrResize
 	}
 	screen := layout[0]

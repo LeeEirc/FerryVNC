@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/anontls"
 )
 
 var (
@@ -45,6 +47,10 @@ type Config struct {
 	// VerifyRA2 must approve the server key before any RSA-AES credentials
 	// can be requested. A nil verifier refuses this authentication method.
 	VerifyRA2 func(context.Context, RA2Identity) error
+	// ConfirmUnverified authorizes one login to a server without a verifiable
+	// identity. Never invoke the password callback before this approval.
+	ConfirmUnverified func(context.Context, Negotiation) error
+	Report            func(Diagnostics)
 	// Match requires an auxiliary stream to negotiate the same protocol
 	// and authentication as the desktop before it can send credentials.
 	Match *Negotiation
@@ -99,6 +105,7 @@ type Negotiation struct {
 	SecurityType           uint32
 	RA2Subtype             byte // 1: username and password, 2: password only, 0: not RA2
 	VeNCrypt               bool // true even for ordinary RFB subtypes without TLS
+	Tight                  bool // Tight security type, independent of pixel encoding
 	UltraVNC               bool // legacy 3.6 or completed Type 17 / AuthContinue
 }
 
@@ -122,6 +129,7 @@ type Conn struct {
 	frame         []byte
 	frameTime     atomic.Int64
 	layout        []Screen
+	ultraMonitors int
 	clip          clipboard
 	compression   atomic.Bool
 	probeUpdates  atomic.Int32
@@ -186,6 +194,9 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 	for {
 		socket, err := open(ctx, "tcp", address)
 		if err != nil {
+			if cfg.Report != nil {
+				cfg.Report(Diagnostics{Stage: "建立连接", Failure: failureReason(err)})
+			}
 			return nil, err
 		}
 		h := handshake{ctx: ctx, conn: socket, host: host, cfg: cfg, retry: retry}
@@ -223,6 +234,7 @@ type handshake struct {
 	retry                 uint32 // direct method offered alongside VeNCrypt
 	secure                bool
 	negotiated            Negotiation
+	diag                  Diagnostics
 	ra2                   RA2Identity
 }
 
@@ -270,7 +282,22 @@ func readString(r io.Reader, n uint32) (string, error) {
 	return string(b), err
 }
 
-func (h *handshake) start() (*Conn, error) {
+func (h *handshake) start() (result *Conn, err error) {
+	// Once the TLS handshake completes, the native session must also be
+	// released if a later login or desktop initialization step fails.
+	defer func() {
+		if c, ok := h.conn.(*anontls.Conn); ok && result == nil {
+			c.Close()
+		}
+	}()
+	h.diag.Stage = "协议版本"
+	if h.cfg.Report != nil {
+		defer func() {
+			h.diag.Negotiated = h.negotiated
+			h.diag.Failure = failureReason(err)
+			h.cfg.Report(h.diag)
+		}()
+	}
 	if err := h.deadline(); err != nil {
 		return nil, err
 	}
@@ -311,6 +338,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 		}
 		h.minor = h.minor*10 + int(ch-'0')
 	}
+	h.negotiated.AdvertisedMajor, h.negotiated.AdvertisedMinor = h.major, h.minor
 	switch {
 	case h.major == 4 && h.minor <= 1, h.major == 5 && h.minor == 0:
 		h.version = 8
@@ -332,6 +360,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 	if err := h.authenticate(); err != nil {
 		return nil, err
 	}
+	h.diag.Stage = "桌面初始化"
 	shared := byte(1)
 	if h.cfg.Exclusive {
 		shared = 0
@@ -347,6 +376,11 @@ func (h *handshake) negotiate() (*Conn, error) {
 	name, err := readString(h.conn, binary.BigEndian.Uint32(init[20:]))
 	if err != nil {
 		return nil, err
+	}
+	if h.negotiated.Tight {
+		if err := readTightCapabilities(h.conn); err != nil {
+			return nil, err
+		}
 	}
 	var src io.Reader = h.conn
 	if h.cfg.Traffic != nil {
@@ -369,6 +403,9 @@ func (h *handshake) negotiate() (*Conn, error) {
 		// Tight, ZRLE, Hextile, CopyRect, RRE, Raw. Request lossless
 		// compression level 6 without advertising a JPEG quality level.
 		prefs := []int32{7, 16, 5, 1, 2, 0, -239, -223, -308, -1063131698, -224, -250}
+		if c.ultraMonitorPeer() {
+			prefs = append(prefs, encodingMonitorInfo)
+		}
 		setup := append(format, 2, 0, 0, byte(len(prefs)))
 		for _, id := range prefs {
 			setup = binary.BigEndian.AppendUint32(setup, uint32(id))
@@ -380,5 +417,6 @@ func (h *handshake) negotiate() (*Conn, error) {
 			return nil, err
 		}
 	}
+	h.diag.Stage = "已连接"
 	return c, nil
 }

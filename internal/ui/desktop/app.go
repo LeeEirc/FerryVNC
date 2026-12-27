@@ -38,7 +38,7 @@ type viewer struct {
 	reviews           map[app.Profile]fileReview
 	cx                *core.Scope
 	life              context.Context
-	msg               *core.Signal[string]
+	msg, diagnostic   *core.Signal[string]
 	busy              *core.Signal[bool]
 	retryWithoutFiles *core.Signal[bool]
 	active            *core.Signal[activeDesktop]
@@ -52,7 +52,7 @@ func newViewer(cx *core.Scope) *viewer {
 	cx.SetTheme(ferryTheme())
 	return &viewer{
 		cx: cx, life: cx.Context(),
-		msg: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
+		msg: core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
 		retryWithoutFiles: core.NewSignal(cx, false),
 		active:            core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
 	}
@@ -150,6 +150,7 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.separateDownloads.Set(p.Files && p.SeparateDownloads)
 	c.retryWithoutFiles.Set(false)
 	c.password.Set("")
+	c.diagnostic.Set("")
 	c.msg.Set("")
 }
 
@@ -194,6 +195,7 @@ func (c *deviceCenter) submit() {
 		return
 	}
 	p := c.profile()
+	c.diagnostic.Set("")
 	c.retryWithoutFiles.Set(false)
 	if c.editingSettings() {
 		c.saveDevice(c.editing.Get(), &p)

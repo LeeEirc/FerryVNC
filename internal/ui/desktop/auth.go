@@ -16,11 +16,16 @@ var authChoices = [...]struct {
 	{rfb.AuthAuto, "自动协商"},
 	{rfb.AuthVNC, "VNC 密码"},
 	{rfb.AuthApple, "Apple 屏幕共享"},
+	{rfb.AuthMSLogon, "MS-Logon"},
+	{rfb.AuthTight, "Tight"},
 	{rfb.AuthRA2, "RA2"},
 	{rfb.AuthRA2_256, "RA2_256"},
 	{rfb.AuthRA2ne, "RA2ne"},
 	{rfb.AuthRA2ne256, "RA2ne_256"},
 	{rfb.AuthVeNCrypt, "VeNCrypt"},
+	{rfb.AuthTLSNone, "TLSNone"},
+	{rfb.AuthTLSVNC, "TLSVNC"},
+	{rfb.AuthTLSPlain, "TLSPlain"},
 }
 
 func authName(mode rfb.AuthMode) string {
@@ -59,6 +64,7 @@ func (c *deviceCenter) authOptions(cx *core.Scope) core.Node {
 		Class: "bg-inset hover:bg-surface-hover text-text", Style: style,
 		Trigger:    core.Group{core.Text{TestID: "auth-current", ContentFunc: current, Style: core.Style{FontSize: 13}}, icon(lucide.ChevronsUpDown(), 14, muted)},
 		PopupClass: glassSurface, PopupStyle: glassPopup(5, 10), Margin: 8,
+		ListStyle: core.Style{MaxHeight: core.Pt(288)},
 		ItemClass: "text-text hover:bg-surface-hover focus:bg-secondary", ItemStyle: item,
 		RenderItem: func(entry base.SelectEntry) core.Node {
 			return core.Group{text(entry.Title, 13, ink), menuCheck(func() bool { return string(c.auth.Get()) == entry.Value })}
@@ -105,14 +111,25 @@ func (c *deviceCenter) authHint() string {
 	switch mode {
 	case rfb.AuthApple:
 		return "请填写 Mac 用户名和密码。VNC 画面未加密。"
+	case rfb.AuthMSLogon:
+		return "请填写 Windows 用户名和密码。仅加密登录信息，无法验证服务器身份。"
+	case rfb.AuthTight:
+		return "由 Tight 协商 VNC 密码或免登录。VNC 画面未加密。"
 	case rfb.AuthRA2, rfb.AuthRA2_256:
 		return "登录与会话全程加密。连接前请核对服务器公钥指纹。"
 	case rfb.AuthRA2ne, rfb.AuthRA2ne256:
 		return "仅登录过程加密。连接前请核对服务器公钥指纹。"
 	case rfb.AuthVeNCrypt:
-		if !c.tls.Get() {
-			return "仅使用 VeNCrypt 的 X509 子类型，全程使用 TLS。"
+		if c.tls.Get() {
+			return "仅使用 VeNCrypt 的 X.509 子类型，服务器证书须受系统信任。"
 		}
+		return "仅使用 VeNCrypt 的 X.509 子类型，全程使用 TLS。"
+	case rfb.AuthTLSNone:
+		return "匿名 TLS 免登录，无法验证服务器身份。"
+	case rfb.AuthTLSVNC:
+		return "匿名 TLS 无法验证服务器身份。VNC 密码只使用前 8 字节。"
+	case rfb.AuthTLSPlain:
+		return "匿名 TLS 无法验证服务器身份。请填写用户名和密码。"
 	}
 	if mode == rfb.AuthVNC || mode == rfb.AuthAuto && len(c.password.Get()) > 8 {
 		if c.tls.Get() {

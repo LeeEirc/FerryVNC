@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 )
 
@@ -16,6 +17,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 	v.cancel = cancel
 	v.busy.Set(true)
 	v.msg.Set("")
+	v.diagnostic.Set("")
 	store := v.cx.Secrets()
 	reminder := v.reviews[p.ReviewKey()].message()
 	if reminder != "" {
@@ -28,7 +30,11 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		if err := retry.Wait(ctx); err != nil {
 			return
 		}
+		var reports []rfb.Diagnostics
+		opt.Report = func(d rfb.Diagnostics) { reports = append(reports, d) }
 		s, err := app.Dial(ctx, address, opt, v.confirm)
+		opt.Report = nil
+		diagnostic := formatDiagnostic(reports, opt.Auth, opt.RequireTLS)
 		var auto bool
 		var notice string
 		if err == nil {
@@ -45,6 +51,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			if ctx.Err() != nil {
 				return
 			}
+			v.diagnostic.Set(diagnostic)
 			if err != nil {
 				cancel()
 				if next := retry.AfterFailure(err); next != 0 {

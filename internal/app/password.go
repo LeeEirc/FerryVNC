@@ -53,6 +53,7 @@ type savedPassword struct {
 	SecurityType uint32
 	RA2Subtype   byte
 	VeNCrypt     bool
+	Tight        bool
 	Password     string
 }
 
@@ -79,7 +80,7 @@ func (p Profile) LoadPassword(store PasswordStore, n rfb.Negotiation) (string, e
 	if !ok || json.Unmarshal([]byte(value), &saved) != nil || saved.Password == "" {
 		return "", errors.New("未找到已保存的 VNC 密码，请手动输入")
 	}
-	if saved.SecurityType != n.SecurityType || saved.RA2Subtype != n.RA2Subtype || saved.VeNCrypt != n.VeNCrypt {
+	if saved.SecurityType != n.SecurityType || saved.RA2Subtype != n.RA2Subtype || saved.VeNCrypt != n.VeNCrypt || saved.Tight != n.Tight {
 		return "", errors.New("VNC 认证方式已变化，请重新手动输入密码")
 	}
 	return saved.Password, nil
@@ -92,7 +93,7 @@ func (p *Profile) SavePassword(store PasswordStore, password string, n rfb.Negot
 		return nil
 	}
 	value, err := json.Marshal(savedPassword{
-		SecurityType: n.SecurityType, RA2Subtype: n.RA2Subtype, VeNCrypt: n.VeNCrypt, Password: password,
+		SecurityType: n.SecurityType, RA2Subtype: n.RA2Subtype, VeNCrypt: n.VeNCrypt, Tight: n.Tight, Password: password,
 	})
 	account := passwordAccount(*p)
 	if err != nil || account == "" || store.Set(account, string(value)) != nil {

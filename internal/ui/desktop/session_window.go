@@ -107,6 +107,7 @@ func (v *viewer) returnToCenter(p app.Profile) {
 			}
 			c.retryWithoutFiles.Set(v.retryWithoutFiles.Get())
 			c.msg.Set(msg)
+			c.diagnostic.Set(v.diagnostic.Get())
 			c.main.Focus()
 		} else {
 			c.notice.Set(p.DisplayName() + " · " + msg)

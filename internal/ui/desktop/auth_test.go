@@ -18,7 +18,9 @@ import (
 func chooseAuth(t *testing.T, a *nsgotest.App, label string) {
 	t.Helper()
 	a.Press("id:auth-mode")
-	a.Press("role:option " + label + " >> nth=0")
+	choice := "role:option " + label + " >> nth=0"
+	a.ScrollIntoView(choice)
+	a.Press(choice)
 	a.WaitForGone("role:option "+label, time.Second)
 	if got := a.Find("id:auth-current").Text; got != label {
 		t.Fatalf("selected %q, got %q", label, got)
@@ -63,13 +65,18 @@ func TestAuthenticationPicker(t *testing.T) {
 	}
 	a.Press("id:tls")
 	a.Press("id:auth-mode")
-	for _, name := range []string{"Apple 屏幕共享", "RA2", "RA2_256", "RA2ne", "RA2ne_256"} {
-		if !a.Find("role:option " + name + " >> nth=0").Props.Disabled {
-			t.Fatalf("%q should be unavailable in strict TLS mode", name)
+	for _, choice := range authChoices {
+		enabled := choice.mode == rfb.AuthAuto || choice.mode == rfb.AuthVNC || choice.mode == rfb.AuthVeNCrypt
+		if a.Find("role:option "+choice.name+" >> nth=0").Props.Disabled == enabled {
+			t.Fatalf("strict TLS should enable %q: %v", choice.name, enabled)
 		}
 	}
+	a.ScrollIntoView("role:option VeNCrypt")
 	a.Press("role:option VeNCrypt")
 	a.WaitForGone("role:option VeNCrypt", time.Second)
+	if hint := a.Find("id:auth-hint").Text; !strings.Contains(hint, "X.509") || !strings.Contains(hint, "系统信任") {
+		t.Fatal("strict VeNCrypt certificate requirements missing", hint)
+	}
 	a.Press("id:advanced")
 	if !a.Exists("role:button 高级选项 · VeNCrypt") {
 		t.Fatal("collapsed form hid the manual preference")
@@ -95,6 +102,60 @@ func TestAuthenticationPicker(t *testing.T) {
 			t.Fatal("narrow window lost the authentication summary")
 		}
 	}
+}
+
+func TestAdditionalAuthenticationOptions(t *testing.T) {
+	a := startUI(t, newConnectionRoot)
+	a.Type("id:host", "studio.local")
+	a.Press("id:advanced")
+	for _, tc := range []struct {
+		label, user, hint string
+	}{
+		{"MS-Logon", "必填", "Windows 用户名"},
+		{"Tight", "可选", "VNC 密码或免登录"},
+		{"TLSNone", "可选", "免登录"},
+		{"TLSVNC", "可选", "8 字节"},
+		{"TLSPlain", "必填", "用户名和密码"},
+	} {
+		chooseAuth(t, a, tc.label)
+		if got := a.Find("id:user").Input.Placeholder; got != tc.user {
+			t.Fatalf("%s username placeholder: %q", tc.label, got)
+		}
+		if !a.Find("id:tls").Props.Disabled || a.Exists("id:error") {
+			t.Fatalf("%s left incompatible strict TLS or stale error visible", tc.label)
+		}
+		hint := a.Find("id:auth-hint").Text
+		if !strings.Contains(hint, tc.hint) || strings.HasPrefix(tc.label, "TLS") && !strings.Contains(hint, "无法验证服务器身份") {
+			t.Fatalf("%s missing authentication hint: %s", tc.label, hint)
+		}
+		if tc.user == "必填" {
+			a.Press("id:connect")
+			if !strings.Contains(a.Find("id:error").Text, "用户名") {
+				t.Fatal("expected local username validation for", tc.label)
+			}
+		}
+	}
+	chooseAuth(t, a, "VeNCrypt")
+	if a.Find("id:tls").Props.Disabled || !strings.Contains(a.Find("id:auth-hint").Text, "X.509") {
+		t.Fatal("manual VeNCrypt must require X.509 even outside strict TLS")
+	}
+}
+
+func TestAuthenticationPickerScroll(t *testing.T) {
+	a := startUI(t, newConnectionRoot)
+	a.Resize(360, 500)
+	a.Press("id:advanced")
+	a.ScrollIntoView("id:auth-mode")
+	a.Press("id:auth-mode")
+	a.ScrollIntoView("role:option TLSPlain")
+	if a.Find("role:listbox").Offset.Y <= 0 {
+		t.Fatal("expected the authentication options to scroll in a small window")
+	}
+	a.Press("role:option TLSPlain")
+	if a.Find("id:auth-current").Text != "TLSPlain" {
+		t.Fatal("last option unreachable")
+	}
+	chooseAuth(t, a, "自动协商")
 }
 
 func TestManualAuthenticationFailure(t *testing.T) {

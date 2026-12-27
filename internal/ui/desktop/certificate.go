@@ -42,6 +42,27 @@ func (v *viewer) identityPage(w *identityWarning) core.Node {
 		}
 	})
 	cancel.Style.FlexGrow, accept.Style.FlexGrow = 1, 1
+	card := core.View{TestID: w.Kind + "-warning", Class: "bg-surface text-text border-border", Style: core.Style{
+		Width: core.Pct(100), MaxWidth: core.Pt(500), BorderWidth: 1, CornerRadius: 14, Padding: core.All(24), Gap: 16,
+	}, Children: []core.Node{
+		row(10, icon(lucide.ShieldAlert(), 22, "text-warning"),
+			core.Text{Content: w.Title, Style: panelType}),
+		core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+			text(w.Address, 14, ink), text(w.Reason, 14, danger), text(w.Details, 13, muted),
+		}},
+	}}
+	if w.Fingerprint != "" {
+		card.Children = append(card.Children, w.fingerprints(),
+			text("请通过可信渠道向管理员核对指纹。若无法确认，请取消连接，以免将密码或文件发送给冒充的服务器。", 14, ink))
+	}
+	card.Children = append(card.Children, text(w.Notice, 13, muted), row(12, cancel, accept))
+	return core.Scroll{Style: grow, Children: []core.Node{
+		core.View{Class: "bg-background", Style: core.Style{MinHeight: core.Pct(100), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			Padding: core.All(16)}, Children: []core.Node{card}},
+	}}
+}
+
+func (w *identityWarning) fingerprints() core.Node {
 	fingerprints := core.View{Class: "bg-background", Style: core.Style{Gap: 7, Padding: core.All(14), CornerRadius: 8}}
 	add := func(id, label, value string) {
 		fingerprints.Children = append(fingerprints.Children, text(label, 13, muted),
@@ -59,21 +80,5 @@ func (v *viewer) identityPage(w *identityWarning) core.Node {
 		}
 	}
 	add("-fingerprint", label, w.Fingerprint)
-	card := core.View{TestID: w.Kind + "-warning", Class: "bg-surface text-text border-border", Style: core.Style{
-		Width: core.Pct(100), MaxWidth: core.Pt(500), BorderWidth: 1, CornerRadius: 14, Padding: core.All(24), Gap: 16,
-	}, Children: []core.Node{
-		row(10, icon(lucide.ShieldAlert(), 22, "text-warning"),
-			core.Text{Content: w.Title, Style: panelType}),
-		core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-			text(w.Address, 14, ink), text(w.Reason, 14, danger), text(w.Details, 13, muted),
-		}},
-		fingerprints,
-		text("请通过可信渠道向管理员核对指纹。若无法确认，请取消连接，以免将密码或文件发送给冒充的服务器。", 14, ink),
-		text(w.Notice, 13, muted),
-		row(12, cancel, accept),
-	}}
-	return core.Scroll{Style: grow, Children: []core.Node{
-		core.View{Class: "bg-background", Style: core.Style{MinHeight: core.Pct(100), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-			Padding: core.All(16)}, Children: []core.Node{card}},
-	}}
+	return fingerprints
 }

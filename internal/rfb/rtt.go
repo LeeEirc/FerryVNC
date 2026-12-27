@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"net"
 	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/anontls"
 )
 
 // TCPRTT reads the kernel's smoothed round-trip time to the TCP peer.
@@ -29,6 +31,8 @@ func (c *Conn) transport() net.Conn {
 	switch nc := c.nc.(type) {
 	case *tls.Conn:
 		return nc.NetConn()
+	case *anontls.Conn:
+		return nc.Conn
 	case *ra2Conn:
 		return nc.Conn
 	default:

@@ -17,6 +17,11 @@ const (
 	AuthRA2ne    AuthMode = "ra2ne"
 	AuthRA2ne256 AuthMode = "ra2ne_256"
 	AuthVeNCrypt AuthMode = "vencrypt"
+	AuthTight    AuthMode = "tight"
+	AuthMSLogon  AuthMode = "mslogon"
+	AuthTLSNone  AuthMode = "tlsnone"
+	AuthTLSVNC   AuthMode = "tlsvnc"
+	AuthTLSPlain AuthMode = "tlsplain"
 )
 
 // SupportsTLS reports whether this mode can negotiate an X.509 TLS stream.
@@ -33,7 +38,11 @@ func (a AuthMode) Validate(requireTLS bool, user string) error {
 		if strings.TrimSpace(user) == "" {
 			return errors.New("Apple 屏幕共享认证需要用户名")
 		}
-	case AuthRA2, AuthRA2_256, AuthRA2ne, AuthRA2ne256:
+	case AuthMSLogon, AuthTLSPlain:
+		if strings.TrimSpace(user) == "" {
+			return errors.New("此认证方式需要用户名")
+		}
+	case AuthRA2, AuthRA2_256, AuthRA2ne, AuthRA2ne256, AuthTight, AuthTLSNone, AuthTLSVNC:
 	default:
 		return errors.New("未知的认证方式，请重新选择")
 	}
@@ -50,7 +59,17 @@ func (a AuthMode) allows(method uint32) bool {
 	case AuthAuto:
 		return true
 	case AuthVNC:
-		return method == secVNC || method == secVeNCrypt || method == subX509VNC
+		return method == secVNC || method == secTight || method == secVeNCrypt || method == subX509VNC || method == subTLSVNC
+	case AuthTight:
+		return method == secTight
+	case AuthMSLogon:
+		return isMSLogon(method)
+	case AuthTLSNone:
+		return method == secVeNCrypt || method == subTLSNone
+	case AuthTLSVNC:
+		return method == secVeNCrypt || method == subTLSVNC
+	case AuthTLSPlain:
+		return method == secVeNCrypt || method == subTLSPlain
 	case AuthApple:
 		return method == secApple
 	case AuthRA2:
@@ -70,9 +89,9 @@ func (a AuthMode) allows(method uint32) bool {
 // UsesPassword reports whether this session authenticated with a password.
 func (n Negotiation) UsesPassword() bool {
 	switch n.SecurityType {
-	case secVNC, secApple, secRA2, secRA2_256, secRA2ne, secRA2ne256, subX509VNC, subX509Plain:
+	case secVNC, secApple, secRA2, secRA2_256, secRA2ne, secRA2ne256, subX509VNC, subX509Plain, subTLSVNC, subTLSPlain:
 		return true
 	default:
-		return false
+		return isMSLogon(n.SecurityType)
 	}
 }

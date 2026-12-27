@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,7 +52,13 @@ func modernSession(t *testing.T, opt Options, minor int, ultra bool, auxiliary f
 	modernInit(t, p, minor, ultra)
 	p.ReadN(20) // SetPixelFormat
 	p.Want([]byte{2, 0})
-	p.ReadN(4 * int(binary.BigEndian.Uint16(p.ReadN(2))))
+	encodings := make([]uint32, binary.BigEndian.Uint16(p.ReadN(2)))
+	if err := binary.Read(p, binary.BigEndian, encodings); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(encodings, 0xffff8005) != ultra {
+		t.Fatalf("unexpected MonitorInfo negotiation for UltraVNC=%t: %x", ultra, encodings)
+	}
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
 	if auxiliary != nil {
 		auxiliary(aux)

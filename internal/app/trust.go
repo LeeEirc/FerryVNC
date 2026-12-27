@@ -16,14 +16,14 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// TrustRequest describes a server identity without exposing credentials
-// or a live connection to the prompt.
+// TrustRequest describes a server identity or the lack of one without
+// exposing credentials or a live connection to the prompt.
 type TrustRequest struct {
 	Kind, Title, Address, Reason, Details string
 	Fingerprint, Previous, Notice, Action string
 }
 
-// Confirm returns nil only after the user chooses to trust this identity.
+// Confirm returns nil only after the user explicitly chooses to continue.
 // A nil callback rejects untrusted endpoints.
 type Confirm func(context.Context, TrustRequest) error
 
@@ -69,9 +69,28 @@ func dialWithSSH(ctx context.Context, address string, opt session.Options, confi
 	}
 }
 
-// Dial verifies an RSA-AES server key on the same connection before login.
+func unverifiedRequest(address string, n rfb.Negotiation) TrustRequest {
+	method := rfb.SecurityName(n.SecurityType)
+	details := method + " 仅加密登录凭据。画面、键鼠、剪贴板和文件不会加密。"
+	if n.AnonymousTLS() {
+		details = method + " 使用匿名 TLS 加密整个会话。"
+	}
+	return TrustRequest{
+		Kind: "unverified", Title: "无法验证服务器身份", Address: address,
+		Reason: "请仅在可信网络或加密隧道中继续。", Details: details,
+		Notice: "确认仅本次有效，断开后不会自动重连。", Action: "仅本次继续",
+	}
+}
+
+// Dial confirms login without a verifiable server identity or verifies an
+// RSA-AES server key on the same connection before releasing credentials.
 // A TLS exception applies only to the exact certificate shown on the first dial.
 func Dial(ctx context.Context, address string, opt session.Options, confirm Confirm) (*session.Session, error) {
+	if opt.ConfirmUnverified == nil {
+		opt.ConfirmUnverified = func(ctx context.Context, n rfb.Negotiation) error {
+			return confirm.ask(ctx, unverifiedRequest(address, n))
+		}
+	}
 	if opt.VerifyRA2 == nil {
 		opt.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {
 			w := TrustRequest{

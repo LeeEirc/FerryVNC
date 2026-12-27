@@ -13,6 +13,7 @@ import (
 
 type sessionInfo struct {
 	profile    app.Profile
+	diagnostic *core.Signal[string]
 	files      *filePanel
 	clip       desktopClipboard
 	dimensions func() string
@@ -62,34 +63,23 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 		protocol += fmt.Sprintf("（服务端 %d.%d）", n.AdvertisedMajor, n.AdvertisedMinor)
 	}
 	switch {
-	case n.UltraVNC:
+	case n.UltraVNC || n.MSLogon():
 		extension = "UltraVNC"
 	case n.AdvertisedMinor == 889 || n.SecurityType == 30:
 		extension = "Apple"
 	}
-	switch n.SecurityType {
+	auth = rfb.SecurityName(n.SecurityType)
+	switch n.RA2Subtype {
 	case 1:
-		auth = "无认证"
+		auth += " · 用户名和密码"
 	case 2:
-		auth = "VNC 密码"
-	case 5, 6, 129, 130:
-		auth = rfb.RA2Identity{SecurityType: n.SecurityType}.Name()
-		switch n.RA2Subtype {
-		case 1:
-			auth += " · 用户名和密码"
-		case 2:
-			auth += " · 仅密码"
-		}
-	case 30:
-		auth = "Apple 屏幕共享"
-	case 260:
-		auth = "X509None（免登录）"
-	case 261:
-		auth = "X509VNC"
-	case 262:
-		auth = "X509Plain"
-	default:
-		auth = fmt.Sprintf("类型 %d", n.SecurityType)
+		auth += " · 仅密码"
+	}
+	if n.SecurityType == 260 || n.SecurityType == 257 {
+		auth += "（免登录）"
+	}
+	if n.Tight {
+		auth = "Tight · " + auth
 	}
 	if n.VeNCrypt {
 		auth = "VeNCrypt · " + auth
@@ -105,6 +95,10 @@ func connectionSecurity(s *session.Session) string {
 		return "仅登录加密"
 	}
 	switch {
+	case s.Negotiated().AnonymousTLS():
+		return "TLS（未验证身份）"
+	case s.Negotiated().MSLogon():
+		return "仅登录加密"
 	case s.Secure() && s.TemporaryTrust():
 		return "TLS（仅本次信任）"
 	case s.Secure():
@@ -168,7 +162,7 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 		reconnect = "开启"
 	}
 	divider := core.View{Class: "bg-text/15", Style: core.Style{Height: core.Pt(1)}}
-	return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
+	summary := core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
 		name, info.liveStatus(cx),
 		infoRow("地址", core.Text{TestID: "address", Style: addressType, Content: profile.DisplayAddress(), MaxLines: 3, Selectable: core.SelectableOn}),
 		infoRow("协议", core.Text{TestID: "protocol", Content: protocol, MaxLines: 2}),
@@ -182,6 +176,10 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 		infoRow("剪贴板", core.Text{ContentFunc: info.clipboardStatus}),
 		infoRow("自动重连", core.Text{Content: reconnect}),
 	}}
+	if info.diagnostic == nil || info.diagnostic.Get() == "" {
+		return summary
+	}
+	return diagnosticDisclosure(cx, func() string { return info.diagnostic.Get() + capabilityDetails(s, profile) }, summary)
 }
 
 func infoRow(label string, value core.Text) core.View {

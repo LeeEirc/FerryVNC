@@ -18,6 +18,13 @@ type resizeRequest struct {
 // unplugged without changing the framebuffer dimensions or its contents.
 func (s *Session) LayoutChanges() <-chan struct{} { return s.layoutChanged }
 
+func (s *Session) notifyLayout() {
+	select {
+	case s.layoutChanged <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Session) Screens() []rfb.Screen {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -29,10 +36,7 @@ func (s *Session) updateLayout(e rfb.LayoutEvent) {
 	defer s.mu.Unlock()
 	if !slices.Equal(s.screens, e.Screens) {
 		s.screens = e.Screens
-		select {
-		case s.layoutChanged <- struct{}{}:
-		default:
-		}
+		s.notifyLayout()
 	}
 	if req := s.resizing; e.Reason == 1 && req != nil {
 		// A previously forwarded request can complete after the user has
@@ -45,6 +49,30 @@ func (s *Session) updateLayout(e rfb.LayoutEvent) {
 	}
 }
 
+func (s *Session) UltraMonitors() int { return s.conn.UltraMonitors() }
+
+// SetMonitor changes WinVNC's capture source. Queue behind any pending key
+// and mouse releases. Refresh even if the next screen has the same size.
+func (s *Session) SetMonitor(index int) error {
+	count := s.UltraMonitors()
+	s.mu.Lock()
+	unavailable := s.viewOnly || len(s.screens) > 1
+	s.mu.Unlock()
+	if unavailable || count < 2 || index < 0 || index >= count {
+		return rfb.ErrMonitor
+	}
+	return s.enqueue(input{send: func() error {
+		if err := s.conn.SetMonitor(index); err != nil {
+			if errors.Is(err, rfb.ErrMonitor) {
+				return nil // The layout changed while queued. Keep the desktop open.
+			}
+			return err
+		}
+		s.queueUpdate(true)
+		return nil
+	}})
+}
+
 // Resize waits for the reply to this client's SetDesktopSize. RFB has no
 // request IDs. Keep a timed-out request reserved until its late reply arrives.
 func (s *Session) Resize(ctx context.Context, size image.Point) error {
@@ -52,8 +80,9 @@ func (s *Session) Resize(ctx context.Context, size image.Point) error {
 		return err
 	}
 	w, h := s.conn.Size()
+	monitors := s.UltraMonitors()
 	s.mu.Lock()
-	if s.viewOnly || len(s.screens) != 1 {
+	if s.viewOnly || len(s.screens) != 1 || monitors > 1 {
 		s.mu.Unlock()
 		return rfb.ErrResize
 	}

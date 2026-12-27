@@ -45,13 +45,18 @@ SSH 服务器需允许到 VNC 目标的 TCP 转发。SSH 只加密到代理这�
 | 认证方式 | 登录要求 |
 | --- | --- |
 | 自动协商 | 根据服务器支持的方式和填写的账号选择，优先尝试 VeNCrypt。也支持服务器允许的免登录连接。 |
-| VNC 密码 | 仅使用密码的前 8 字节。支持传统 VNC 和 TLS 下的 X509VNC。 |
+| VNC 密码 | 仅使用密码的前 8 字节。支持传统 VNC、Tight 下的 VncAuth，以及 VeNCrypt 下的 X509VNC 和 TLSVNC。 |
+| Tight | 使用 [Tight Security](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#tight-security-type)（Type 16），支持免登录和 VncAuth，不加密画面。暂不支持 Tight 内置隧道、Unix Login 或 TightVNC 文件传输。 |
+| MS-Logon | 填写 Windows 用户名和密码。支持 UltraVNC MS-Logon II、III、IV 及旧版，仅保护登录凭据，后续画面、输入和文件不加密。 |
 | Apple 屏幕共享 | 需要 Mac 用户名和密码。 |
 | RA2、RA2_256 | 登录和整个会话均加密。按服务器要求填写用户名和密码，或只填密码。 |
 | RA2ne、RA2ne_256 | 仅登录时加密。所需凭据由服务器决定。 |
 | VeNCrypt | 要求 X.509 TLS，支持 X509Plain、X509VNC 和 X509None。 |
+| TLSNone、TLSVNC、TLSPlain | 使用 VeNCrypt 匿名 TLS，分别对应免登录、VNC 密码和用户名加密码。连接全程加密，但没有服务器证书。 |
 
-开启「仅允许受信任的 TLS 连接」后，可选自动协商、VNC 密码或 VeNCrypt。此时选择「VNC 密码」只接受 X509VNC。
+**MS-Logon 和匿名 TLS 都无法验证服务器身份。** 仅在可信网络或已验证的加密隧道中使用。每次连接都需确认，无法自动重连。文件传输可用时只走桌面连接。
+
+开启「仅允许受信任的 TLS 连接」后，仅接受通过 X.509 校验的连接。可选自动协商、VNC 密码或 VeNCrypt。此时选择「VNC 密码」只接受 X509VNC。
 
 FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用服务端提供的安全类型列表。Apple `003.889` 使用 3.8 握手，可通过用户名和密码进行 Apple 屏幕共享认证（Type 30）。历史 UltraVNC `003.006` 使用 3.3 握手。
 
@@ -59,7 +64,7 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 如果服务端提供 [UltraVNC Type 17](https://github.com/ultravnc/UltraVNC/blob/main/winvnc/winvnc/vncclient.cpp#L1477-L1519)，客户端可用它声明兼容性。服务端回复 `AuthContinue`（`0xffffffff`）后，客户端在同一连接读取新的安全类型列表并完成登录。收到最终成功状态后才会初始化桌面。
 
-部分支持 UltraVNC 文件传输的服务端也会声明 `003.889`。FerryVNC 回复 `003.008` 后，如果服务端提供 Type 17 和可用的 RSA-AES 认证方式，且未提供 Apple Type 30，就会协商 UltraVNC 文件传输。
+部分支持 UltraVNC 文件传输的服务端也会声明 `003.889`。FerryVNC 回复 `003.008` 后，如果服务端提供 Type 17 和可用的 RSA-AES 或 MS-Logon 认证方式，且未提供 Apple Type 30，就会协商 UltraVNC 文件传输。
 
 使用 [RSA-AES](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#rsa-aes-security-type) 时，客户端会在发送凭据前显示服务器公钥的 SHA-256 指纹。指纹按 RFB 格式计算，包含密钥位数、模数和补齐后的指数。请通过可信渠道核对，无法确认时取消连接。公钥只对本次连接生效，下次登录需重新核对。
 
@@ -73,6 +78,12 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 需要强制加密时，在「高级选项」中开启「仅允许受信任的 TLS 连接」。此模式会拒绝明文连接和证书错误，无法临时放行。原先勾选「要求 TLS」的收藏继续使用严格模式。
 
+只有匿名 TLS 需要本机提供支持匿名密钥交换的 GnuTLS 运行库，安装包未附带。缺少运行库时，自动协商会跳过匿名 TLS，仍可能选用未加密的方式。请使用与客户端架构相同的版本。
+
+- macOS 可通过 Homebrew 安装 `gnutls`，也可使用 MacPorts 的 `/opt/local/lib/libgnutls.30.dylib`。
+- Linux 需能加载 `libgnutls.so.30`。
+- Windows 需将可信来源的 `libgnutls-30.dll` 及其依赖放在 FerryVNC 可执行文件所在目录。
+
 ## 远程桌面
 
 在桌面系统上，多个设备可同时连接，每台设备有独立的窗口、画面模式和文件面板。再次点击已打开的设备会切回原窗口。关闭远程桌面窗口只断开该会话。
@@ -83,7 +94,11 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 有远程窗口时，关闭设备中心会将它隐藏。在任一桌面窗口点击「更多」→「设备中心」可重新打开。关闭最后一个远程窗口时，隐藏的设备中心会自动显示。
 
-点击工具栏左侧的 ⓘ 打开「连接信息」，可查看实际使用的 RFB 版本、识别到的服务端扩展、最终认证方式及 VNC 加密状态。服务端声明的版本与实际版本不同时会同时显示两者。VeNCrypt 会列出所用的子类型，RSA-AES 会标明登录所需的凭据类型。
+点击工具栏左侧的 ⓘ 打开「连接信息」，可查看实际使用的 RFB 版本、识别到的服务端扩展、最终认证方式及 VNC 加密状态。服务端声明的版本与实际版本不同时会同时显示两者。Tight 和 VeNCrypt 会显示实际采用的子类型，RSA-AES 会标明登录所需的凭据类型。
+
+在「连接信息」中展开「协议能力诊断」，可对照服务端提供的安全类型、客户端设置和本次选择。遇到 UltraVNC `AuthContinue`、VeNCrypt 或 Tight 时，还会列出后续协商的选项。下方可查看已收到的显示器信息、可用的切屏或分辨率调整方式，以及已启用的文件传输和 UTF-8 剪贴板能力。
+
+握手失败时，可在连接错误提示下展开同一项，查看停止的阶段和原因。「服务端提供」可能包含客户端暂不支持的方式。诊断文本可选中复制，不包含地址、用户名、密码或服务端返回的原始错误文本。
 
 面板还显示连接时长、目标地址、分辨率、缩放比例、控制权限以及文件传输、剪贴板与自动重连状态。面板浮在画面上方，不改变缩放比例。再次点击 ⓘ、按 Esc 或点击面板外即可收起。
 
@@ -98,6 +113,7 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 ### 显示器与分辨率
 
 - 远端通过 `ExtendedDesktopSize` 报告多块显示器时，打开「更多」→「显示器」可选「全部显示器」或单块屏幕。切换只改变本地视图，键鼠仍使用远端坐标。只读会话也可切换。显示器重新排列时按 ID 保留选择，所选屏幕移除后恢复完整桌面。
+- 若 UltraVNC 只通过 `MonitorInfo` 报告多屏数量，可控制的会话会在「显示器」旁标注「远端」。选择编号后，客户端请求服务器切换采集的屏幕，可能影响其他连接。服务器不回报当前编号，切换结果以画面为准。此模式不提供「全部显示器」和分辨率跟随。
 - 远端报告单屏布局且会话可控制时，可勾选「更多」→「分辨率跟随窗口」。默认关闭，仅本次连接有效。窗口尺寸稳定约 400 毫秒后，客户端按画面可用区域的逻辑宽高请求远端调整分辨率。固定文件栏会缩小可用区域，浮动的工具栏和文件栏不会。
 - 更改远端分辨率可能影响其他用户。关闭跟随后远端保留最后一次设置。若只想在本机缩放，请使用「适应窗口」。服务器拒绝、未确认或切换到多屏时，客户端停止跟随，仍可使用原来的缩放功能。仅提供普通 `DesktopSize` 的服务器仍可主动通知分辨率变化。
 
@@ -216,7 +232,7 @@ go tool nsgo dev
 
 ## 代码与许可
 
-- [internal/rfb](../internal/rfb) 按 [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143.html) 和 [RFB 扩展规范](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst) 实现握手、认证、画面解码、键鼠和剪贴板。协议层使用纯 Go，在本仓库独立维护，不依赖外部 RFB 模块或 LibVNCClient。
+- [internal/rfb](../internal/rfb) 按 [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143.html) 和 [RFB 扩展规范](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst) 实现握手、认证、画面解码、键鼠和剪贴板。RFB 协议由本仓库使用 Go 独立实现，不依赖外部 RFB 模块或 LibVNCClient。[internal/anontls](../internal/anontls) 仅在使用匿名 TLS 时加载 GnuTLS。
 - [internal/session](../internal/session) 管理连接、输入和任务队列。[internal/uvft](../internal/uvft) 实现 WinVNC 和 x11vnc 兼容的 UltraVNC File Transfer v2 子集。每条连接按完整报文串行写入。x11vnc 和 LibVNCServer 仅用于服务端互通验证。
 - [internal/app](../internal/app) 负责设备保存、搜索、收藏、最近连接、身份确认和重连策略。[internal/display](../internal/display) 负责帧率调节、画面分块、缩放和坐标换算。以上各包均不依赖 NSGo。
 - [internal/ui/desktop](../internal/ui/desktop) 实现 NSGo 桌面界面，负责窗口、控件、键鼠事件、系统剪贴板、文件选择器和画面绘制。替换框架时，可在 [main.go](../main.go) 中接入新的界面包，复用上述逻辑。

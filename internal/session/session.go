@@ -27,9 +27,11 @@ type Options struct {
 	SavedPassword     func(rfb.Negotiation) (string, error)
 	RequireTLS, Files bool
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
-	ViewOnly       bool
-	CertificatePin *[32]byte
-	VerifyRA2      func(context.Context, rfb.RA2Identity) error
+	ViewOnly          bool
+	CertificatePin    *[32]byte
+	VerifyRA2         func(context.Context, rfb.RA2Identity) error
+	ConfirmUnverified func(context.Context, rfb.Negotiation) error
+	Report            func(rfb.Diagnostics)
 	// SeparateDownloads requires a server that allows concurrent viewers.
 	SeparateDownloads bool
 }
@@ -89,10 +91,10 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
 	cfg := rfb.Config{
-		QueueUpdate: s.queueUpdate,
-		Traffic:     &s.traffic,
-		Auth:        opt.Auth,
-		Dial:        opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
+		QueueUpdate: s.queueUpdate, Report: opt.Report,
+		Traffic: &s.traffic,
+		Auth:    opt.Auth,
+		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
 		Password: func(n rfb.Negotiation) (string, error) {
 			if opt.Password == "" && opt.SavedPassword != nil {
 				return opt.SavedPassword(n)
@@ -100,15 +102,23 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 			return opt.Password, nil
 		},
 	}
+	// Keep the exact socket while the user reviews the prompt. Only
+	// the network timeout pauses. Caller cancellation still applies.
+	paused := func(confirm func() error) error {
+		if !timer.Stop() {
+			return context.DeadlineExceeded
+		}
+		defer timer.Reset(timeout)
+		return confirm()
+	}
 	if opt.VerifyRA2 != nil {
-		// Keep this exact socket while the user checks the public key.
-		// Only the network timeout pauses; caller cancellation still applies.
 		cfg.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {
-			if !timer.Stop() {
-				return context.DeadlineExceeded
-			}
-			defer timer.Reset(timeout)
-			return opt.VerifyRA2(ctx, id)
+			return paused(func() error { return opt.VerifyRA2(ctx, id) })
+		}
+	}
+	if opt.ConfirmUnverified != nil {
+		cfg.ConfirmUnverified = func(ctx context.Context, n rfb.Negotiation) error {
+			return paused(func() error { return opt.ConfirmUnverified(ctx, n) })
 		}
 	}
 	if opt.Files {
@@ -122,7 +132,8 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		return nil, err
 	}
 	s.conn = conn
-	if _, ok := conn.RA2Identity(); ok {
+	unverified := conn.Negotiated().AnonymousTLS() || conn.Negotiated().MSLogon()
+	if _, ok := conn.RA2Identity(); ok || unverified {
 		s.temporaryTrust = true
 	}
 	s.ctx, s.cancel = context.WithCancelCause(ctx)
@@ -136,10 +147,12 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	s.workers.Go(conn.ClipboardWriter(s.ctx, s.cancel))
 	s.workers.Go(s.sendInput)
 	s.workers.Go(s.receive)
-	if s.files != nil && opt.SeparateDownloads {
+	s.separate = s.files != nil && opt.SeparateDownloads
+	if s.separate && !unverified {
 		// An optional channel must never take down a working desktop. Keep
 		// the original authenticated connection if the second dial fails.
-		s.separate = true
+		cfg.Report = nil
+		cfg.ConfirmUnverified = nil
 		aux, cancelAux := context.WithTimeout(dial, 5*time.Second)
 		s.openDownloads(aux, address, cfg)
 		cancelAux()
@@ -339,6 +352,8 @@ func (s *Session) receive() {
 			s.redraw([]image.Rectangle{image.Rect(0, 0, e.Width, e.Height)})
 		case rfb.LayoutEvent:
 			s.updateLayout(e)
+		case rfb.MonitorInfoEvent:
+			s.notifyLayout()
 		case rfb.CursorEvent:
 			s.mu.Lock()
 			s.cursor = e
@@ -440,3 +455,6 @@ func (s *Session) Upload(ctx context.Context, local, remote string, h uvft.Uploa
 	defer s.release()
 	return s.files.Upload(ctx, local, remote, h)
 }
+
+// UTF8Clipboard reports the negotiated text capability without reading clipboard contents.
+func (s *Session) UTF8Clipboard() bool { return s.conn.UTF8Clipboard() }

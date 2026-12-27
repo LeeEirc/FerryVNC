@@ -15,21 +15,31 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+
+	"github.com/LeeEirc/FerryVNC/internal/anontls"
 )
 
 const (
-	secNone     = 1
-	secVNC      = 2
-	secRA2      = 5
-	secRA2ne    = 6
-	secUltra    = 17
-	secVeNCrypt = 19
-	secApple    = 30
-	secRA2_256  = 129
-	secRA2ne256 = 130
+	secNone          = 1
+	secVNC           = 2
+	secRA2           = 5
+	secRA2ne         = 6
+	secTight         = 16
+	secUltra         = 17
+	secVeNCrypt      = 19
+	secApple         = 30
+	secMSLogonII     = 113
+	secMSLogonIII    = 118
+	secMSLogonIV     = 119
+	secMSLogonLegacy = 0xfffffffa
+	secRA2_256       = 129
+	secRA2ne256      = 130
 
 	authContinue = 0xffffffff
 
+	subTLSNone   = 257
+	subTLSVNC    = 258
+	subTLSPlain  = 259
 	subX509None  = 260
 	subX509VNC   = 261
 	subX509Plain = 262
@@ -80,6 +90,7 @@ func (h *handshake) verifyRA2(method uint32, serverKeyWire []byte) error {
 // SecurityResult in RFB 3.3 and 3.7.
 func (h *handshake) authenticate() error {
 	h.negotiated = Negotiation{AdvertisedMajor: h.major, AdvertisedMinor: h.minor, Minor: h.version, UltraVNC: h.major == 3 && h.minor == 6}
+	h.diag.Stage = "认证方式协商"
 	method, err := h.securityType()
 	if err != nil {
 		return err
@@ -87,6 +98,7 @@ func (h *handshake) authenticate() error {
 	// Type 17 identifies an UltraVNC viewer. WinVNC sends AuthContinue
 	// followed by a fresh list on this stream. It is not a login method.
 	if method == secUltra {
+		h.diag.Stage = "UltraVNC AuthContinue"
 		if err := h.securityResult(authContinue); err != nil {
 			return err
 		}
@@ -96,7 +108,16 @@ func (h *handshake) authenticate() error {
 			return err
 		}
 	}
+	if method == secTight {
+		h.negotiated.Tight = true
+		h.diag.Stage = "Tight"
+		method, err = h.tightAuth()
+		if err != nil {
+			return err
+		}
+	}
 	h.negotiated.SecurityType = method
+	h.diag.Stage = "登录认证"
 	if h.cfg.Match != nil {
 		expected := *h.cfg.Match
 		if isRA2(method) {
@@ -107,19 +128,37 @@ func (h *handshake) authenticate() error {
 			return fmt.Errorf("%w: auxiliary connection negotiated different security or protocol", ErrSecurity)
 		}
 	}
+	if h.negotiated.MSLogon() || h.negotiated.AnonymousTLS() {
+		if (h.negotiated.MSLogon() || method == subTLSPlain) && strings.TrimSpace(h.cfg.User) == "" {
+			return ErrUsernameRequired
+		}
+		if h.cfg.ConfirmUnverified == nil {
+			return fmt.Errorf("%w: unverified login requires confirmation", ErrSecurity)
+		}
+		h.diag.Stage = "确认服务器身份"
+		if err := h.cfg.ConfirmUnverified(h.ctx, h.negotiated); err != nil {
+			return err
+		}
+		if err := h.deadline(); err != nil {
+			return err
+		}
+	}
+	h.diag.Stage = "登录认证"
 	switch method {
 	case secNone:
 		if h.version < 8 {
 			return nil
 		}
-	case subX509None:
-	case secVNC, subX509VNC:
+	case subX509None, subTLSNone:
+	case secVNC, subX509VNC, subTLSVNC:
 		err = h.vncAuth()
+	case secMSLogonII, secMSLogonIII, secMSLogonIV, secMSLogonLegacy:
+		err = h.msLogon(method)
 	case secRA2, secRA2_256, secRA2ne, secRA2ne256:
 		err = h.ra2Auth(method)
 	case secApple:
 		err = h.appleAuth()
-	case subX509Plain:
+	case subX509Plain, subTLSPlain:
 		err = h.sendLogin()
 	default:
 		return fmt.Errorf("%w: security type %d", ErrSecurity, method)
@@ -163,7 +202,8 @@ func (h *handshake) securityType() (uint32, error) {
 		if method == 0 {
 			return 0, fmt.Errorf("%w: %s", ErrSecurity, h.reason())
 		}
-		if h.cfg.tlsOnly() || !allows(method) || (method != secNone && method != secVNC) {
+		h.diag.Offered = []uint32{method}
+		if h.cfg.tlsOnly() || !allows(method) || (method != secNone && method != secVNC && method != secMSLogonLegacy) {
 			return 0, fmt.Errorf("%w: server requires security type %d", ErrSecurity, method)
 		}
 		return method, nil
@@ -180,6 +220,15 @@ func (h *handshake) securityType() (uint32, error) {
 	if _, err := io.ReadFull(h.conn, offered); err != nil {
 		return 0, err
 	}
+	list := make([]uint32, len(offered))
+	for i, id := range offered {
+		list[i] = uint32(id)
+	}
+	if h.negotiated.UltraVNC {
+		h.diag.Continue = list
+	} else {
+		h.diag.Offered = list
+	}
 
 	has := func(method byte) bool {
 		return allows(uint32(method)) && slices.Contains(offered, method)
@@ -191,11 +240,18 @@ func (h *handshake) securityType() (uint32, error) {
 			break
 		}
 	}
+	var ms byte
+	for _, candidate := range []byte{secMSLogonIV, secMSLogonIII, secMSLogonII} {
+		if has(candidate) {
+			ms = candidate
+			break
+		}
+	}
 	ultra := h.version == 8 && !h.negotiated.UltraVNC && slices.Contains(offered, secUltra)
 	if ultra && h.minor == 889 {
 		// Some UltraVNC-compatible servers also advertise RFB 3.889.
 		// Skip Type 17 whenever the server offers Apple authentication.
-		ultra = !slices.Contains(offered, secApple) && ra2 != 0
+		ultra = !slices.Contains(offered, secApple) && (ra2 != 0 || ms != 0)
 	}
 	if h.retry == secUltra && !h.negotiated.UltraVNC && !ultra {
 		return 0, fmt.Errorf("%w: missing Type 17 on VeNCrypt retry", ErrSecurity)
@@ -213,8 +269,12 @@ func (h *handshake) securityType() (uint32, error) {
 			method = ra2
 		case h.cfg.User != "" && has(secApple):
 			method = secApple
+		case ms != 0 && strings.TrimSpace(h.cfg.User) != "":
+			method = ms
 		case h.cfg.Password != nil && has(secVNC):
 			method = secVNC
+		case has(secTight):
+			method = secTight
 		case has(secNone):
 			method = secNone
 		case has(secVNC):
@@ -226,6 +286,7 @@ func (h *handshake) securityType() (uint32, error) {
 			return 0, err
 		}
 		h.negotiated.VeNCrypt = true
+		h.diag.Stage = "VeNCrypt"
 		subtype, err := h.veNCrypt(uint32(method))
 		if err == errRetryPlain {
 			h.retry = uint32(method)
@@ -233,6 +294,9 @@ func (h *handshake) securityType() (uint32, error) {
 		return subtype, err
 	}
 	if method == 0 {
+		if !h.cfg.tlsOnly() && ms != 0 {
+			return 0, ErrUsernameRequired
+		}
 		if !h.cfg.tlsOnly() && has(secApple) {
 			return 0, fmt.Errorf("%w for Apple screen sharing", ErrUsernameRequired)
 		}
@@ -275,17 +339,32 @@ func (h *handshake) veNCrypt(fallback uint32) (uint32, error) {
 	if err := binary.Read(h.conn, binary.BigEndian, offered); err != nil {
 		return 0, err
 	}
+	h.diag.VeNCrypt = offered
 	var method uint32
 	candidates := []uint32{subX509Plain, subX509VNC, subX509None}
 	if !h.cfg.tlsOnly() {
 		candidates = append(candidates, ra2Preference...)
-		candidates = append(candidates, secVNC, secNone)
+		candidates = append(candidates, subTLSVNC, subTLSPlain, secVNC, subTLSNone, secNone)
 	}
+	var missingUser bool
 	for _, candidate := range candidates {
-		if candidate == subX509Plain && h.cfg.User == "" {
-			continue
-		}
 		if h.cfg.Auth.allows(candidate) && slices.Contains(offered, candidate) {
+			if (candidate == subX509Plain || candidate == subTLSPlain) && strings.TrimSpace(h.cfg.User) == "" {
+				missingUser = true
+				continue
+			}
+			if candidate >= subTLSNone && candidate <= subTLSPlain {
+				if h.cfg.ConfirmUnverified == nil {
+					continue
+				}
+				if !anontls.Available() {
+					h.diag.MissingAnonymousTLS = true
+					continue
+				}
+				if candidate == subTLSNone && fallback != 0 && fallback != secNone {
+					return 0, errRetryPlain
+				}
+			}
 			method = candidate
 			break
 		}
@@ -299,11 +378,15 @@ func (h *handshake) veNCrypt(fallback uint32) (uint32, error) {
 		if fallback != 0 && !h.cfg.tlsOnly() {
 			return 0, errRetryPlain
 		}
-		if h.cfg.Auth.allows(subX509Plain) && slices.Contains(offered, subX509Plain) {
-			return 0, fmt.Errorf("%w for X509Plain", ErrUsernameRequired)
+		if h.diag.MissingAnonymousTLS {
+			return 0, anontls.ErrUnavailable
+		}
+		if missingUser {
+			return 0, ErrUsernameRequired
 		}
 		return 0, fmt.Errorf("%w: available VeNCrypt subtypes %v", ErrSecurity, offered)
 	}
+	h.negotiated.SecurityType = method
 	if _, err := h.conn.Write(binary.BigEndian.AppendUint32(nil, method)); err != nil {
 		return 0, err
 	}
@@ -315,6 +398,15 @@ func (h *handshake) veNCrypt(fallback uint32) (uint32, error) {
 	}
 	if ack[0] != 1 {
 		return 0, fmt.Errorf("%w: VeNCrypt subtype %d rejected", ErrSecurity, method)
+	}
+	h.diag.Stage = "TLS 握手"
+	if h.negotiated.AnonymousTLS() {
+		conn, err := anontls.Client(h.conn)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %w", ErrTLS, err)
+		}
+		h.conn = conn
+		return method, nil
 	}
 	return method, h.startTLS()
 }
@@ -370,6 +462,7 @@ func (h *handshake) sendLogin() error {
 	login = binary.BigEndian.AppendUint32(login, uint32(len(password)))
 	login = append(login, h.cfg.User...)
 	login = append(login, password...)
+	defer clear(login)
 	_, err = h.conn.Write(login)
 	return err
 }

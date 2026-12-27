@@ -16,14 +16,24 @@ import (
 )
 
 type screenControls struct {
-	screens  *core.Signal[[]rfb.Screen]
-	selected *core.Signal[*rfb.Screen] // nil means the entire desktop. ID 0 is valid.
-	follow   *core.Signal[bool]
+	screens     *core.Signal[[]rfb.Screen]
+	ultraCount  *core.Signal[int]
+	switchUltra func(int)
+	selected    *core.Signal[*rfb.Screen] // nil means the entire desktop. ID 0 is valid.
+	follow      *core.Signal[bool]
 }
 
 func newScreenControls(cx *core.Scope, s *session.Session, area *core.Signal[core.Size], feedback *core.Signal[string]) screenControls {
 	d := screenControls{
-		screens:  core.NewSignalFunc(cx, s.Screens(), slices.Equal[[]rfb.Screen]),
+		screens:    core.NewSignalFunc(cx, s.Screens(), slices.Equal[[]rfb.Screen]),
+		ultraCount: core.NewSignal(cx, s.UltraMonitors()),
+		switchUltra: func(index int) {
+			if err := s.SetMonitor(index); err != nil {
+				feedback.Set("当前无法切换远端显示器")
+				return
+			}
+			feedback.Set(fmt.Sprintf("已请求切换到显示器 %d", index+1))
+		},
 		selected: core.NewSignal[*rfb.Screen](cx, nil),
 		follow:   core.NewSignal(cx, false),
 	}
@@ -36,7 +46,7 @@ func newScreenControls(cx *core.Scope, s *session.Session, area *core.Signal[cor
 			case <-s.Done():
 				return
 			case <-s.LayoutChanges():
-				cx.Post(func() { d.applyLayout(s.Screens(), feedback) })
+				cx.Post(func() { d.applyLayout(s.Screens(), s.UltraMonitors(), feedback) })
 			}
 		}
 	}()
@@ -44,9 +54,10 @@ func newScreenControls(cx *core.Scope, s *session.Session, area *core.Signal[cor
 	return d
 }
 
-func (d screenControls) applyLayout(next []rfb.Screen, feedback *core.Signal[string]) {
+func (d screenControls) applyLayout(next []rfb.Screen, ultraCount int, feedback *core.Signal[string]) {
 	d.screens.Set(next)
-	if len(next) != 1 && d.follow.Get() {
+	d.ultraCount.Set(ultraCount)
+	if (len(next) != 1 || ultraCount > 1) && d.follow.Get() {
 		d.follow.Set(false)
 		feedback.Set("显示器布局已变化，已停止跟随窗口")
 	}
@@ -129,7 +140,7 @@ func resizeFailure(err error) string {
 	}
 }
 
-func (d screenControls) menu(readOnly bool) core.Node {
+func (d screenControls) menu(readOnly bool, resetViewport func()) core.Node {
 	return core.Dynamic(func(*core.Scope) core.Node {
 		screens := d.screens.Get()
 		if len(screens) > 1 {
@@ -137,6 +148,9 @@ func (d screenControls) menu(readOnly bool) core.Node {
 		}
 		if readOnly {
 			return nil
+		}
+		if count := d.ultraCount.Get(); count > 1 {
+			return d.ultraMonitorMenu(count, resetViewport)
 		}
 		resize := desktopMenuItem("follow-window", "分辨率跟随窗口", func() { d.follow.Set(!d.follow.Get()) })
 		resize.Checked = d.follow.Get
@@ -149,6 +163,25 @@ func (d screenControls) menu(readOnly bool) core.Node {
 		resize.Tooltip = text(hint, 13, ink)
 		return resize
 	})
+}
+
+// MonitorInfo contains no geometry or active index. Offer server actions
+// rather than local crops or a checkmark that the server cannot confirm.
+func (d screenControls) ultraMonitorMenu(count int, resetViewport func()) base.Submenu {
+	menu := base.Submenu{
+		TestID: "monitors", Label: "显示器，UltraVNC 服务端切换",
+		Class: menuItemClass, Style: menuItemStyle(),
+		Trigger: core.Group{text("显示器", 13, ink), row(4, text("远端", 12, muted), icon(lucide.ChevronRight(), 13, muted))},
+	}
+	for i := range count {
+		item := desktopMenuItem(fmt.Sprintf("monitor-%d", i+1), fmt.Sprintf("显示器 %d", i+1), func() {
+			resetViewport()
+			d.switchUltra(i)
+		})
+		item.Tooltip = text("由服务器切换画面，可能影响其他连接", 13, ink)
+		menu.Children = append(menu.Children, item)
+	}
+	return menu
 }
 
 func (d screenControls) monitorMenu(screens []rfb.Screen) base.Submenu {

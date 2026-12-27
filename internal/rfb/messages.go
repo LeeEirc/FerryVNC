@@ -49,6 +49,9 @@ func (c *Conn) Receive() (Event, error) {
 				return event, err
 			}
 		default:
+			if kind == monitorInfo && c.ultraMonitorPeer() {
+				return c.readMonitorInfo()
+			}
 			if c.extension == nil {
 				return nil, invalid("server message %d", kind)
 			}
