@@ -20,23 +20,17 @@ type sessionInfo struct {
 	presented  *uint64
 }
 
-func (info sessionInfo) control(open *core.Signal[bool], inline bool) core.Node {
-	var name core.Node
-	if inline {
-		name = core.Text{TestID: "session-name", Content: info.profile.DisplayName(), Class: ink, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle,
-			Style: deviceNameType(15).Merge(core.Style{FlexShrink: core.Shrink(1)})}
-	}
+func (info sessionInfo) control(open *core.Signal[bool], showName bool) core.Node {
 	trigger := toolbarButton("session-info", "连接信息", lucide.Info(), func() { open.Set(!open.Get()) })
 	trigger.Style.FlexShrink = core.NoShrink
 	trigger.Class = "text-text-muted hover:bg-surface-hover hover:text-text aria-expanded:bg-secondary aria-expanded:text-accent"
 	trigger.Expanded = open.Get
 	trigger.Ref = &core.Ref{}
-	var anchor core.Ref
 	// Leave the overlay in the main window so it samples the remote frame.
 	// Anchored overlays may be promoted to separate native windows.
 	popup := core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
 		const width = 290
-		bounds, _ := anchor.Bounds()
+		bounds, _ := trigger.Ref.Bounds()
 		top := bounds.Origin.Y + bounds.Size.Height + 12
 		style := glassPopup(16, 15)
 		style.Top, style.Width = core.Pt(top), core.Pt(width)
@@ -44,10 +38,7 @@ func (info sessionInfo) control(open *core.Signal[bool], inline bool) core.Node 
 			Role: core.RoleDialog, Label: trigger.Label, Class: glassSurface, Style: style,
 			StyleFunc: func() core.Style {
 				window := cx.Env().Window()
-				left := bounds.Origin.X
-				if !inline {
-					left = max(12, (window.Width-width)/2)
-				}
+				left := max(12, (window.Width-width)/2)
 				return core.Style{Left: core.Pt(left), MaxWidth: core.Pt(max(0, window.Width-left-12)), MaxHeight: core.Pt(max(0, window.Height-top-12))}
 			},
 			OnCancel: func() { open.Set(false) },
@@ -58,22 +49,17 @@ func (info sessionInfo) control(open *core.Signal[bool], inline bool) core.Node 
 			},
 			Children: []core.Node{core.Scroll{TestID: "session-details",
 				Style:    core.Style{MinHeight: core.Pt(0), FlexShrink: core.Shrink(1)},
-				Children: []core.Node{info.details(cx)}}},
+				Children: []core.Node{info.details(cx, showName)}}},
 		}
 	}}
-	title := row(3, name, trigger, popup)
-	title.Ref = &anchor
-	if inline {
-		title.Style.FlexGrow, title.Style.FlexBasis = 1, core.Pt(0)
-	}
-	return title
+	return core.Group{trigger, popup}
 }
 
 // Report the selected protocol and extension, never infer a product from the desktop name.
 func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 	protocol = fmt.Sprintf("RFB 3.%d", n.Minor)
-	if n.AdvertisedMinor != n.Minor {
-		protocol += fmt.Sprintf("（服务端 3.%d）", n.AdvertisedMinor)
+	if n.AdvertisedMajor != 3 || n.AdvertisedMinor != n.Minor {
+		protocol += fmt.Sprintf("（服务端 %d.%d）", n.AdvertisedMajor, n.AdvertisedMinor)
 	}
 	switch {
 	case n.UltraVNC:
@@ -86,7 +72,7 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 		auth = "无认证"
 	case 2:
 		auth = "VNC 密码"
-	case 6, 130:
+	case 5, 6, 129, 130:
 		auth = rfb.RA2Identity{SecurityType: n.SecurityType}.Name()
 		switch n.RA2Subtype {
 		case 1:
@@ -112,7 +98,10 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 }
 
 func connectionSecurity(s *session.Session) string {
-	if _, ok := s.RA2Identity(); ok {
+	if id, ok := s.RA2Identity(); ok {
+		if id.FullEncryption() {
+			return "全程加密（仅本次信任）"
+		}
 		return "仅登录加密"
 	}
 	switch {
@@ -158,8 +147,13 @@ func (info sessionInfo) fileStatus() string {
 
 const detailLabel = "text-text/75 contrast-more:text-text"
 
-func (info sessionInfo) details(cx *core.Scope) core.Node {
+func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 	profile, s := info.profile, info.files.s
+	var name core.Node
+	if showName {
+		name = core.Text{TestID: "session-name", Content: profile.DisplayName(), Class: ink,
+			MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: deviceNameType(15)}
+	}
 	protocol, auth, extension := negotiationDetails(s.Negotiated())
 	var extensionRow core.Node
 	if extension != "" {
@@ -175,7 +169,7 @@ func (info sessionInfo) details(cx *core.Scope) core.Node {
 	}
 	divider := core.View{Class: "bg-text/15", Style: core.Style{Height: core.Pt(1)}}
 	return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
-		info.liveStatus(cx),
+		name, info.liveStatus(cx),
 		infoRow("地址", core.Text{TestID: "address", Style: addressType, Content: profile.DisplayAddress(), MaxLines: 3, Selectable: core.SelectableOn}),
 		infoRow("协议", core.Text{TestID: "protocol", Content: protocol, MaxLines: 2}),
 		extensionRow,

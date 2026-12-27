@@ -13,6 +13,10 @@ func (c *Conn) send(msg []byte) error {
 	}
 	c.tx.Lock()
 	defer c.tx.Unlock()
+	return c.sendLocked(msg)
+}
+
+func (c *Conn) sendLocked(msg []byte) error {
 	if c.txErr != nil {
 		return c.txErr
 	}
@@ -66,18 +70,24 @@ func (c *Conn) Pointer(x, y int, buttons uint8) error {
 	return c.send(pair([]byte{5, buttons}, min(65535, max(0, x)), min(65535, max(0, y))))
 }
 
-// SetSize keeps the first screen's identity and flags in the requested layout.
+// SetSize requests a new resolution for a single-screen desktop. SetDesktopSize
+// replaces the complete layout, so sending one screen on a multi-head server
+// would remove its other screens. The server reports the result in LayoutEvent.
 func (c *Conn) SetSize(w, h int) error {
+	// Snapshot the layout after waiting for any earlier writers.
+	c.tx.Lock()
+	defer c.tx.Unlock()
 	c.display.RLock()
-	screen := c.layout
+	layout := c.layout
 	c.display.RUnlock()
-	if screen == nil || !validSize(w, h) {
+	if len(layout) != 1 || !validSize(w, h) {
 		return ErrResize
 	}
+	screen := layout[0]
 	b := pair([]byte{251, 0}, w, h)
 	b = append(b, 1, 0)
-	b = binary.BigEndian.AppendUint32(b, screen.id)
+	b = binary.BigEndian.AppendUint32(b, screen.ID)
 	b = pair(b, 0, 0)
 	b = pair(b, w, h)
-	return c.send(binary.BigEndian.AppendUint32(b, screen.flags))
+	return c.sendLocked(binary.BigEndian.AppendUint32(b, screen.Flags))
 }

@@ -19,6 +19,8 @@ func TestAuthModeValidationBeforeIO(t *testing.T) {
 		{"other", "", false, "未知"},
 		{AuthApple, "  ", false, "用户名"},
 		{AuthApple, "demo", true, "TLS"},
+		{AuthRA2, "", true, "TLS"},
+		{AuthRA2_256, "", true, "TLS"},
 		{AuthRA2ne, "", true, "TLS"},
 		{AuthRA2ne256, "", true, "TLS"},
 	} {
@@ -55,7 +57,7 @@ func TestAppleUsernameRequired(t *testing.T) {
 
 func TestPasswordUsesNegotiatedMethod(t *testing.T) {
 	declined := errors.New("password unavailable")
-	want := Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 2, VeNCrypt: true}
+	want := Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 2, VeNCrypt: true}
 	cfg := &Config{Auth: AuthVNC, Password: func(n Negotiation) (string, error) {
 		if n != want {
 			t.Errorf("credential request for %+v, want %+v", n, want)
@@ -85,13 +87,15 @@ func TestManualAuthSelection(t *testing.T) {
 		method byte
 	}{
 		{AuthApple, 30},
+		{AuthRA2, 5},
+		{AuthRA2_256, 129},
 		{AuthRA2ne, 6},
 		{AuthRA2ne256, 130},
 	} {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			h := &handshake{version: 8, minor: 8, cfg: &Config{Auth: tc.mode, User: "demo"}}
 			server, done := runAuth(t, h)
-			authStep(t, server, []byte{6, 1, 2, 6, 19, 30, 130}, []byte{tc.method})
+			authStep(t, server, []byte{8, 1, 2, 5, 6, 19, 30, 129, 130}, []byte{tc.method})
 			// Stop before the server key exchange.
 			server.Close()
 			if err := <-done; !errors.Is(err, io.EOF) || h.negotiated.SecurityType != uint32(tc.method) || h.negotiated.VeNCrypt {
@@ -113,6 +117,10 @@ func TestManualAuthRejectsOtherMethods(t *testing.T) {
 		{"vnc", Config{Auth: AuthVNC}, 7, []byte{4, 1, 6, 30, 130}},
 		{"vnc strict", Config{Auth: AuthVNC, RequireTLS: true}, 8, []byte{2, 1, 2}},
 		{"apple", Config{Auth: AuthApple, User: "demo"}, 8, []byte{5, 1, 2, 6, 19, 130}},
+		{"ra2", Config{Auth: AuthRA2}, 8, []byte{6, 1, 2, 6, 19, 129, 130}},
+		{"ra2_256", Config{Auth: AuthRA2_256}, 8, []byte{6, 1, 2, 5, 6, 19, 130}},
+		{"ra2 strict", Config{RequireTLS: true}, 8, []byte{4, 5, 6, 129, 130}},
+		{"ra2 pinned", Config{CertificatePin: &[32]byte{}}, 8, []byte{2, 5, 129}},
 		{"ra2ne", Config{Auth: AuthRA2ne}, 8, []byte{5, 1, 2, 19, 30, 130}},
 		{"ra2ne256", Config{Auth: AuthRA2ne256}, 8, []byte{5, 1, 2, 6, 19, 30}},
 		{"vencrypt", Config{Auth: AuthVeNCrypt}, 8, []byte{5, 1, 2, 6, 30, 130}},
@@ -150,9 +158,68 @@ func TestManualVNCAfterUltra(t *testing.T) {
 	}
 }
 
+func TestAutoRSAEncryptionPreference(t *testing.T) {
+	for _, tc := range []struct {
+		offers []byte
+		want   byte
+		name   string
+	}{
+		{[]byte{4, 6, 130, 5, 129}, 129, "RA2_256"},
+		{[]byte{3, 6, 130, 5}, 5, "RA2"},
+		{[]byte{2, 6, 130}, 130, "RA2ne_256"},
+		{[]byte{1, 6}, 6, "RA2ne"},
+	} {
+		h := &handshake{version: 8}
+		server, done := runAuth(t, h)
+		authStep(t, server, tc.offers, []byte{tc.want})
+		server.Close()
+		if err := <-done; !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		id := RA2Identity{SecurityType: h.negotiated.SecurityType}
+		if id.Name() != tc.name {
+			t.Errorf("negotiated %s, want %s", id.Name(), tc.name)
+		}
+	}
+}
+
+func TestVeNCryptRSAEncryption(t *testing.T) {
+	for _, tc := range []struct {
+		cfg    *Config
+		choice uint32
+		want   error
+	}{
+		{nil, 129, io.EOF},
+		{&Config{RequireTLS: true}, 0, ErrSecurity},
+		{&Config{CertificatePin: &[32]byte{}}, 0, ErrSecurity},
+		{&Config{Auth: AuthVeNCrypt}, 0, ErrSecurity},
+	} {
+		h := &handshake{version: 8, cfg: tc.cfg}
+		server, done := runAuth(t, h)
+		negotiateVeNCrypt(t, server, []byte{1, 19}, []uint32{1, 2, 5, 6, 129, 130}, tc.choice)
+		server.Close()
+		if err := <-done; !errors.Is(err, tc.want) || !h.negotiated.VeNCrypt || h.negotiated.SecurityType != tc.choice {
+			t.Fatalf("got %+v, %v, want %d, %v", h.negotiated, err, tc.choice, tc.want)
+		}
+	}
+	// A direct encrypted method was available before VeNCrypt. Do not
+	// downgrade to login-only encryption on this socket or on the retry.
+	h := &handshake{version: 8}
+	server, done := runAuth(t, h)
+	negotiateVeNCrypt(t, server, []byte{2, 5, 19}, []uint32{1, 2, 130}, 0)
+	if err := <-done; !errors.Is(err, errRetryPlain) || h.retry != 5 {
+		t.Fatalf("direct RA2 fallback: %d, %v", h.retry, err)
+	}
+	server, done = runAuth(t, &handshake{version: 8, retry: h.retry})
+	authStep(t, server, []byte{2, 19, 130}, nil)
+	if err := <-done; !errors.Is(err, ErrSecurity) {
+		t.Fatalf("changed method on redial: %v", err)
+	}
+}
+
 func TestNegotiationUsesPassword(t *testing.T) {
 	for method, want := range map[uint32]bool{
-		0: false, 1: false, 2: true, 6: true, 30: true, 130: true,
+		0: false, 1: false, 2: true, 5: true, 6: true, 30: true, 129: true, 130: true,
 		260: false, 261: true, 262: true, 999: false,
 	} {
 		n := Negotiation{SecurityType: method}

@@ -26,9 +26,14 @@ func TestAutoReconnect(t *testing.T) {
 	a.WaitFor("id:cancel", timeout)
 	second := testpeer.Accept(t, ln, 6)
 	a.WaitFor("id:more-menu", timeout)
-	if a.Exists("id:panel") || a.Find("id:session-name").Text != "工作室" {
-		t.Fatal("reconnect lost the name or opened the file panel")
+	if a.Exists("id:panel") {
+		t.Fatal("reconnect opened the file panel")
 	}
+	withSessionInfo(a, func() {
+		if a.Find("id:session-name").Text != "工作室" {
+			t.Fatal("reconnect lost the session name")
+		}
+	})
 	pressDesktopAction(a, "frame-mode")
 	if !a.Find("id:mode-saver").Props.Checked {
 		t.Fatal("automatic reconnect lost the frame mode")

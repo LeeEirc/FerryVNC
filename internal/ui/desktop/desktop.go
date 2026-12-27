@@ -22,6 +22,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	cursor := core.NewSignal[*core.CustomCursor](cx, nil)
 	original := core.NewSignal(cx, false)
 	feedback := core.NewSignal(cx, v.loginNotice)
+	screens := newScreenControls(cx, s, area, feedback)
 	var horizontal, vertical core.Ref
 	scrollX := core.NewSignal(cx, core.Points(0))
 	scrollY := core.NewSignal(cx, core.Points(0))
@@ -38,10 +39,22 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	})
 	viewportState := func() display.Viewport {
 		a := area.Get()
-		return display.Viewport{Width: float32(a.Width), Height: float32(a.Height), Original: original.Get(), PixelRatio: cx.Env().PixelRatio()}
+		return display.Viewport{Width: float32(a.Width), Height: float32(a.Height),
+			Original: original.Get(), PixelRatio: cx.Env().PixelRatio(), Region: screens.region()}
 	}
 	input := &controls{key: s.Key, pointer: s.Pointer,
 		geometry: func() display.Geometry { return viewportState().Fit(size.Get()) }}
+	var previous image.Rectangle
+	core.Watch(cx, screens.region, func(region image.Rectangle) {
+		if region != previous {
+			previous = region
+			input.blur()
+			horizontal.ScrollTo(core.Point{}, false)
+			vertical.ScrollTo(core.Point{}, false)
+			scrollX.Set(0)
+			scrollY.Set(0)
+		}
+	})
 	core.Watch(cx, func() renderSettings {
 		view := viewportState()
 		view.ScrollX, view.ScrollY = float32(scrollX.Get()), float32(scrollY.Get())
@@ -83,9 +96,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 			}
 			return style
 		},
-		Children: []core.Node{core.Dynamic(func(*core.Scope) core.Node {
-			return tileViews(size.Get(), frame.Get, input.geometry)
-		})},
+		Children: []core.Node{tileViews(cx, size.Get, frame.Get, input.geometry)},
 	}
 	if !key.ViewOnly {
 		canvas.Focusable = func() bool { return !blocked() }
@@ -142,11 +153,12 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 
 	clip := v.clipboardActions(cx, s, feedback)
 	dimensions := func() string {
-		sz := size.Get()
+		g := input.geometry()
+		sz := g.Region.Size()
 		if sz.X == 0 {
 			return "等待首帧"
 		}
-		return fmt.Sprintf("%d × %d · %.0f%%", sz.X, sz.Y, input.geometry().Scale*100)
+		return fmt.Sprintf("%d × %d · %.0f%%", sz.X, sz.Y, g.Scale*100)
 	}
 	full := core.Dynamic(func(*core.Scope) core.Node {
 		label, symbol := "全屏", lucide.Maximize()
@@ -155,8 +167,8 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		}
 		return toolbarButton("fullscreen", label, symbol, func() { input.blur(); desktop.ToggleFullScreen(cx) })
 	})
-	more := moreMenu(input.blur, func() { v.disconnect(s) },
-		displayActions(cx, s, original, feedback, mode), inputActions(input, clip, key.ViewOnly))
+	actions := displayActions(cx, s, original, feedback, mode, screens.menu(key.ViewOnly))
+	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly))
 	identity := sessionInfo{profile: profile, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presented: &presented}
 
 	// Keep both the canvas and the file list mounted across width changes.
@@ -187,21 +199,25 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Children: []core.Node{fileReminder(cx, reminder, input.blur), content}}
 	info := identity.control(infoOpen, v.window == nil)
 	files := filesButton(p, key.ViewOnly)
-	if v.window == nil {
-		// Single-surface devices may have neither a title bar nor a mouse.
-		bar := row(4, info, files, full, more)
-		bar.Class = "bg-surface/40 contrast-more:bg-surface"
-		bar.Style.Padding = core.Symmetric(5, 12)
-		surface.Children = append([]core.Node{bar}, surface.Children...)
-		return surface
-	}
 	menuOpen := core.NewSignal(cx, false)
-	more.OnOpenChange = func(open bool, _ base.Reason) { menuOpen.Set(open) }
-	more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
+	if v.window != nil {
+		more.OnOpenChange = func(open bool, _ base.Reason) { menuOpen.Set(open) }
+		more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
+	}
 	divider := core.View{Class: "bg-text/15", Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Margin: core.Symmetric(0, 2)}}
 	bar := row(3, info, divider, files, full, more)
+	if v.window == nil {
+		// A narrow file sheet reaches the center of the window. Keep its
+		// header clear until the user closes it with the sheet's own button.
+		bar.StyleFunc = func() core.Style {
+			if covered() && cx.Env().Window().Width < 800 {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{}
+		}
+	}
 	// The gaps between buttons belong to the toolbar, too.
 	bar.OnMouseDown = func(core.MouseButtonEvent) { input.blur() }
 	bar.OnWheel = func(core.WheelEvent) {}
-	return withFloatingToolbar(cx, surface, bar, func() bool { return infoOpen.Get() || menuOpen.Get() })
+	return withFloatingToolbar(cx, surface, bar, v.window != nil, func() bool { return infoOpen.Get() || menuOpen.Get() })
 }

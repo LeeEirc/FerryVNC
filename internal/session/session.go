@@ -44,6 +44,9 @@ type Session struct {
 	workers              sync.WaitGroup
 	frames               chan struct{}
 	damage               []image.Rectangle
+	screens              []rfb.Screen
+	layoutChanged        chan struct{}
+	resizing             *resizeRequest
 	mu                   sync.Mutex
 	clipboard            string
 	clipboardRevision    uint64
@@ -81,6 +84,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	s := &Session{
 		temporaryTrust: opt.CertificatePin != nil,
 		viewOnly:       opt.ViewOnly,
+		layoutChanged:  make(chan struct{}, 1),
 		frames:         make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
@@ -175,7 +179,7 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 	if pinned, ok := s.conn.RA2Identity(); ok {
 		cfg.VerifyRA2 = func(_ context.Context, id rfb.RA2Identity) error {
 			if id != pinned {
-				return fmt.Errorf("%w: auxiliary RA2ne key changed", rfb.ErrSecurity)
+				return fmt.Errorf("%w: auxiliary RSA-AES key changed", rfb.ErrSecurity)
 			}
 			return nil
 		}
@@ -333,6 +337,8 @@ func (s *Session) receive() {
 			s.redraw(e.Rects)
 		case rfb.ResizeEvent:
 			s.redraw([]image.Rectangle{image.Rect(0, 0, e.Width, e.Height)})
+		case rfb.LayoutEvent:
+			s.updateLayout(e)
 		case rfb.CursorEvent:
 			s.mu.Lock()
 			s.cursor = e

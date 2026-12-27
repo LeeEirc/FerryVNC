@@ -26,9 +26,10 @@ func TileRects(size image.Point) iter.Seq2[int, image.Rectangle] {
 // A Frame shares read-only tiles with its predecessor. Changed tiles
 // always get new pixel storage, even across skipped frames.
 type Frame struct {
-	Size  image.Point
-	half  bool
-	Tiles []*image.RGBA
+	Size   image.Point     // Full framebuffer size.
+	Region image.Rectangle // Tile positions are relative to Region.Min.
+	half   bool
+	Tiles  []*image.RGBA
 }
 
 // At 100% keep one extra tile around the viewport for smooth scrolling.
@@ -46,17 +47,21 @@ func (v Viewport) visible(size image.Point) image.Rectangle {
 // Update consumes a borrowed BGRX buffer and the accumulated damage since
 // the previous frame. A nil receiver creates the first frame.
 func (prev *Frame) Update(p []byte, size image.Point, v Viewport, dirty []image.Rectangle) *Frame {
-	scale := v.Fit(size).Scale * v.PixelRatio
+	g := v.Fit(size)
+	scale := g.Scale * v.PixelRatio
 	half := scale > 0 && scale <= .5
-	visible := v.visible(size)
+	extent := g.Region.Size()
+	visible := v.visible(extent)
 	next := prev
-	if prev == nil || prev.Size != size || prev.half != half {
-		cols, rows := (size.X+tileEdge-1)/tileEdge, (size.Y+tileEdge-1)/tileEdge
-		next = &Frame{Size: size, half: half, Tiles: make([]*image.RGBA, cols*rows)}
+	if prev == nil || prev.Size != size || prev.Region != g.Region || prev.half != half {
+		cols, rows := (extent.X+tileEdge-1)/tileEdge, (extent.Y+tileEdge-1)/tileEdge
+		next = &Frame{Size: size, Region: g.Region, half: half, Tiles: make([]*image.RGBA, cols*rows)}
 	}
-	for i, r := range TileRects(size) {
+	for i, local := range TileRects(extent) {
 		var tile *image.RGBA
-		if r.Overlaps(visible) {
+		if local.Overlaps(visible) {
+			// Damage and source pixels use global framebuffer coordinates.
+			r := local.Add(g.Region.Min)
 			if next.Tiles[i] != nil && !slices.ContainsFunc(dirty, r.Overlaps) {
 				continue
 			}
@@ -65,7 +70,7 @@ func (prev *Frame) Update(p []byte, size image.Point, v Viewport, dirty []image.
 			continue
 		}
 		if next == prev {
-			next = &Frame{Size: size, half: half, Tiles: slices.Clone(prev.Tiles)}
+			next = &Frame{Size: size, Region: g.Region, half: half, Tiles: slices.Clone(prev.Tiles)}
 		}
 		next.Tiles[i] = tile
 	}

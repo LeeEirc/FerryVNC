@@ -12,6 +12,8 @@ const (
 	AuthAuto     AuthMode = ""
 	AuthVNC      AuthMode = "vnc"
 	AuthApple    AuthMode = "apple"
+	AuthRA2      AuthMode = "ra2"
+	AuthRA2_256  AuthMode = "ra2_256"
 	AuthRA2ne    AuthMode = "ra2ne"
 	AuthRA2ne256 AuthMode = "ra2ne_256"
 	AuthVeNCrypt AuthMode = "vencrypt"
@@ -31,7 +33,7 @@ func (a AuthMode) Validate(requireTLS bool, user string) error {
 		if strings.TrimSpace(user) == "" {
 			return errors.New("Apple 屏幕共享认证需要用户名")
 		}
-	case AuthRA2ne, AuthRA2ne256:
+	case AuthRA2, AuthRA2_256, AuthRA2ne, AuthRA2ne256:
 	default:
 		return errors.New("未知的认证方式，请重新选择")
 	}
@@ -51,6 +53,10 @@ func (a AuthMode) allows(method uint32) bool {
 		return method == secVNC || method == secVeNCrypt || method == subX509VNC
 	case AuthApple:
 		return method == secApple
+	case AuthRA2:
+		return method == secRA2
+	case AuthRA2_256:
+		return method == secRA2_256
 	case AuthRA2ne:
 		return method == secRA2ne
 	case AuthRA2ne256:
@@ -64,7 +70,7 @@ func (a AuthMode) allows(method uint32) bool {
 // UsesPassword reports whether this session authenticated with a password.
 func (n Negotiation) UsesPassword() bool {
 	switch n.SecurityType {
-	case secVNC, secApple, secRA2ne, secRA2ne256, subX509VNC, subX509Plain:
+	case secVNC, secApple, secRA2, secRA2_256, secRA2ne, secRA2ne256, subX509VNC, subX509Plain:
 		return true
 	default:
 		return false

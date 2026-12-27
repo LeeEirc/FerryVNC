@@ -27,6 +27,7 @@ func TestTCPRTT(t *testing.T) {
 	// Reading the same socket through TLS must not require a TLS handshake.
 	plain := &Conn{nc: tcp}
 	secure := &Conn{nc: tls.Client(tcp, &tls.Config{})}
+	ra2 := &Conn{nc: &ra2Conn{Conn: tcp}}
 	rtt, ok := plain.TCPRTT()
 	t.Logf("loopback TCP RTT: %v (available %t)", rtt, ok)
 	if ok != (rtt > 0) {
@@ -34,6 +35,9 @@ func TestTCPRTT(t *testing.T) {
 	}
 	if got, available := secure.TCPRTT(); got != rtt || available != ok {
 		t.Fatalf("TLS sample %v, %v differs from TCP %v, %v", got, available, rtt, ok)
+	}
+	if got, available := ra2.TCPRTT(); got != rtt || available != ok {
+		t.Fatalf("RA2 sample %v, %v differs from TCP %v, %v", got, available, rtt, ok)
 	}
 	tcp.Close()
 	if n, err := peer.Read(make([]byte, 1)); n != 0 || err != io.EOF {

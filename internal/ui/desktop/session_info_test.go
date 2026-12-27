@@ -16,17 +16,19 @@ func TestSessionNegotiation(t *testing.T) {
 		n                         rfb.Negotiation
 		protocol, auth, extension string
 	}{
-		{rfb.Negotiation{AdvertisedMinor: 6, Minor: 3, SecurityType: 1, UltraVNC: true}, "RFB 3.3（服务端 3.6）", "无认证", "UltraVNC"},
-		{rfb.Negotiation{AdvertisedMinor: 7, Minor: 7, SecurityType: 2}, "RFB 3.7", "VNC 密码", ""},
-		{rfb.Negotiation{AdvertisedMinor: 889, Minor: 8, SecurityType: 30}, "RFB 3.8（服务端 3.889）", "Apple 屏幕共享", "Apple"},
-		{rfb.Negotiation{AdvertisedMinor: 889, Minor: 8, SecurityType: 2}, "RFB 3.8（服务端 3.889）", "VNC 密码", "Apple"},
-		{rfb.Negotiation{AdvertisedMinor: 9, Minor: 8, SecurityType: 6}, "RFB 3.8（服务端 3.9）", "RA2ne", ""},
-		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 130, RA2Subtype: 1, UltraVNC: true}, "RFB 3.8", "RA2ne_256 · 用户名和密码", "UltraVNC"},
-		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 6, RA2Subtype: 2}, "RFB 3.8", "RA2ne · 仅密码", ""},
-		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 2, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · VNC 密码", ""},
-		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 260, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509None（免登录）", ""},
-		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 261, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509VNC", ""},
-		{rfb.Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 262, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509Plain", ""},
+		{rfb.Negotiation{AdvertisedMajor: 5, AdvertisedMinor: 0, Minor: 8, SecurityType: 129, RA2Subtype: 1}, "RFB 3.8（服务端 5.0）", "RA2_256 · 用户名和密码", ""},
+		{rfb.Negotiation{AdvertisedMajor: 4, AdvertisedMinor: 1, Minor: 8, SecurityType: 5, RA2Subtype: 2}, "RFB 3.8（服务端 4.1）", "RA2 · 仅密码", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 6, Minor: 3, SecurityType: 1, UltraVNC: true}, "RFB 3.3（服务端 3.6）", "无认证", "UltraVNC"},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 7, Minor: 7, SecurityType: 2}, "RFB 3.7", "VNC 密码", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 889, Minor: 8, SecurityType: 30}, "RFB 3.8（服务端 3.889）", "Apple 屏幕共享", "Apple"},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 889, Minor: 8, SecurityType: 2}, "RFB 3.8（服务端 3.889）", "VNC 密码", "Apple"},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 9, Minor: 8, SecurityType: 6}, "RFB 3.8（服务端 3.9）", "RA2ne", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 130, RA2Subtype: 1, UltraVNC: true}, "RFB 3.8", "RA2ne_256 · 用户名和密码", "UltraVNC"},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 6, RA2Subtype: 2}, "RFB 3.8", "RA2ne · 仅密码", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 2, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · VNC 密码", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 260, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509None（免登录）", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 261, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509VNC", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 262, VeNCrypt: true}, "RFB 3.8", "VeNCrypt · X509Plain", ""},
 	} {
 		protocol, auth, extension := negotiationDetails(tc.n)
 		if protocol != tc.protocol || auth != tc.auth || extension != tc.extension {
@@ -44,39 +46,43 @@ func TestSessionInfo(t *testing.T) {
 	a.Press("id:connect")
 	p := testpeer.Accept(t, ln, 6)
 	a.WaitFor("id:session-info", 3*time.Second)
-	if a.Find("id:session-name").Text != "工作室" || a.Find("id:session-info").Props.Label != "连接信息" ||
+	if a.Exists("id:session-name") || a.Exists("text:工作室") || a.Find("id:session-info").Props.Label != "连接信息" ||
 		a.Exists("id:address") || a.Exists("id:dimensions") || a.Exists("text:未加密") || a.Exists("text:连接信息") {
-		t.Fatal("collapsed toolbar should show just the name and the info icon on the left", a.Dump())
+		t.Fatal("collapsed toolbar should keep connection details behind the info icon", a.Dump())
 	}
 	before := a.Find("id:viewport-y").Frame
-	a.Press("id:session-info")
-	a.WaitFor("id:session-details", time.Second)
-	if a.Find("id:protocol").Text != "RFB 3.3（服务端 3.6）" || a.Find("id:server-extension").Text != "UltraVNC" ||
-		a.Find("id:authentication").Text != "无认证" || a.Find("id:encryption").Text != "未加密" {
-		t.Fatal("missing negotiated connection details", a.Dump())
-	}
-	if a.Find("id:address").Text != ln.Addr().String() || !a.Exists("text:未加密") || !a.Exists("text:可控制") ||
-		!a.Exists("text:开启") || a.Find("id:dimensions").Text != "等待首帧" {
-		t.Fatal("missing session details", a.Dump())
-	}
-	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 7, 128, 4, 56, 255, 255, 255, 33})
-	p.ReadN(10)
-	a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "1920 × 1080") })
-	if a.Find("id:viewport-y").Frame != before {
-		t.Fatal("popover changed the desktop viewport")
-	}
-	if nsgotest.Target() != "" {
-		a.Screenshot("session-info")
-	} else {
-		a.Advance(2100 * time.Millisecond)
-		if a.Find("id:session-duration").Text != "00:00:02" {
-			t.Fatal("connection duration did not advance", a.Dump())
+	withSessionInfo(a, func() {
+		if a.Find("id:session-name").Text != "工作室" {
+			t.Fatal("missing connection name in the popup", a.Dump())
 		}
+		if a.Find("id:protocol").Text != "RFB 3.3（服务端 3.6）" || a.Find("id:server-extension").Text != "UltraVNC" ||
+			a.Find("id:authentication").Text != "无认证" || a.Find("id:encryption").Text != "未加密" {
+			t.Fatal("missing negotiated connection details", a.Dump())
+		}
+		if a.Find("id:address").Text != ln.Addr().String() || !a.Exists("text:未加密") || !a.Exists("text:可控制") ||
+			!a.Exists("text:开启") || a.Find("id:dimensions").Text != "等待首帧" {
+			t.Fatal("missing session details", a.Dump())
+		}
+		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 7, 128, 4, 56, 255, 255, 255, 33})
+		p.ReadN(10)
+		a.WaitUntil(3*time.Second, func() bool { return strings.Contains(a.Find("id:dimensions").Text, "1920 × 1080") })
+		if a.Find("id:viewport-y").Frame != before {
+			t.Fatal("popover changed the desktop viewport")
+		}
+		if nsgotest.Target() != "" {
+			a.Screenshot("session-info")
+		} else {
+			a.Advance(2100 * time.Millisecond)
+			if a.Find("id:session-duration").Text != "00:00:02" {
+				t.Fatal("connection duration did not advance", a.Dump())
+			}
+		}
+	})
+	if a.Exists("id:session-name") {
+		t.Fatal("connection name remained visible after closing the popup")
 	}
-	a.Press("id:session-info")
-	a.WaitForGone("id:session-details", time.Second)
 	if nsgotest.Target() != "" {
-		a.Screenshot("session-name")
+		a.Screenshot("session-centered")
 	}
 }
 
@@ -85,9 +91,6 @@ func TestSessionInfoDismissal(t *testing.T) {
 		t.Skip("simulate held keys and outside presses")
 	}
 	a, p := mockDesktop(t)
-	if a.Find("id:session-name").Text != p.LocalAddr().String() {
-		t.Fatal("missing fallback address")
-	}
 	desktopFrame(p)
 	waitForPeerFrame(a)
 	a.MouseDown("id:canvas", core.MouseButtonLeft)
@@ -97,6 +100,9 @@ func TestSessionInfoDismissal(t *testing.T) {
 	p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'})
 	a.Press("id:session-info")
 	p.Want([]byte{4, 0, 0, 0, 0, 0, 0, 'a'})
+	if a.Find("id:session-name").Text != p.LocalAddr().String() {
+		t.Fatal("missing fallback address")
+	}
 	a.KeyUp("a")
 	a.Key("Escape")
 	a.WaitForGone("id:session-details", time.Second)
@@ -105,7 +111,9 @@ func TestSessionInfoDismissal(t *testing.T) {
 	if a.Find("id:session-duration").Text != "00:00:03" {
 		t.Fatal("popup reset the session clock")
 	}
-	a.Press("id:info-backdrop")
+	// The centered popup covers the middle of the backdrop.
+	b := a.Find("id:info-backdrop").Frame.Size
+	a.PressAt("id:info-backdrop", core.Point{X: b.Width / 2, Y: b.Height - 12})
 	a.WaitForGone("id:session-details", time.Second)
 	pressDesktopAction(a, "refresh-screen")
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
@@ -117,31 +125,47 @@ func TestSessionLongName(t *testing.T) {
 	}
 	a, ln := mockLogin(t)
 	defer ln.Close()
-	a.Type("id:name", strings.Repeat("工作室", 30))
+	longName := strings.Repeat("工作室", 30)
+	a.Type("id:name", longName)
 	a.Press("id:connect")
 	testpeer.Accept(t, ln, 6)
 	a.WaitFor("id:session-info", 3*time.Second)
 	a.Resize(360, 640)
-	name := a.Find("id:session-name").Frame
-	icon := a.Find("id:session-info").Frame
-	group := a.Find("id:session-name").Parent.Frame
-	if name.Size.Width <= 0 || name.Size.Height >= 30 || name.Size.Width > icon.Origin.X ||
-		icon.Size.Width < 30 || icon.Origin.X+icon.Size.Width > group.Size.Width ||
-		group.Origin.X+group.Size.Width > a.Find("id:files").Frame.Origin.X {
-		t.Fatal("long name displaced the toolbar buttons", a.Dump())
+	checkCentered := func(b core.Bounds) {
+		t.Helper()
+		width := a.Find("id:session-desktop").Frame.Size.Width
+		x := b.Origin.X + b.Size.Width/2
+		if x < width/2-1 || x > width/2+1 || b.Origin.X < 0 || b.Origin.X+b.Size.Width > width {
+			t.Fatalf("expected a centered overlay within %v points, got %v", width, b)
+		}
+	}
+	bar := a.Find("id:session-toolbar").Frame
+	checkCentered(bar)
+	if bar.Size.Width > 220 || a.Exists("id:session-name") {
+		t.Fatal("long name displaced the compact toolbar", a.Dump())
+	}
+	for _, id := range []string{"session-info", "files", "fullscreen", "more-menu"} {
+		button := a.Find("id:" + id).Bounds()
+		if button.Size.Width < 30 || button.Origin.X < bar.Origin.X || button.Origin.X+button.Size.Width > bar.Origin.X+bar.Size.Width {
+			t.Fatalf("button %s outside the narrow toolbar: %v", id, button)
+		}
 	}
 	a.Press("id:session-info")
 	details := a.Find("id:session-details")
 	popup := details.Parent
-	if popup.Frame.Origin.X < 0 || popup.Frame.Origin.X+popup.Frame.Size.Width > 360 {
-		t.Fatal("narrow screen clipped connection details", a.Dump())
+	checkCentered(popup.Frame)
+	name := a.Find("id:session-name")
+	if name.Text != longName || name.Frame.Size.Width <= 0 || name.Frame.Size.Width > details.Frame.Size.Width || name.Frame.Size.Height >= 30 {
+		t.Fatal("long name should fit in one row of the popup", a.Dump())
 	}
 	if details.Content.Height > details.Frame.Size.Height+1 || popup.Frame.Size.Height > 460 {
 		t.Fatal("ordinary windows should fit all rows in a compact popup", a.Dump())
 	}
 	a.Resize(280, 260)
 	b := a.Find("id:session-details").Parent.Frame
-	if b.Origin.X+b.Size.Width > 280 || b.Origin.Y+b.Size.Height > 260 {
+	checkCentered(a.Find("id:session-toolbar").Frame)
+	checkCentered(b)
+	if b.Origin.Y+b.Size.Height > 260 {
 		t.Fatal("resizing clipped the open popup", b)
 	}
 	a.Scroll("id:session-details", 400)

@@ -23,7 +23,7 @@ func TestUltraAuthContinue(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	want := Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 2, UltraVNC: true}
+	want := Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 2, UltraVNC: true}
 	if h.negotiated != want {
 		t.Fatalf("negotiated %+v, want %+v", h.negotiated, want)
 	}
@@ -134,7 +134,7 @@ func TestUltraVeNCryptPinned(t *testing.T) {
 }
 
 func TestUltraAuxiliaryMethodMismatch(t *testing.T) {
-	main := Negotiation{AdvertisedMinor: 8, Minor: 8, SecurityType: 130, UltraVNC: true}
+	main := Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8, SecurityType: 130, UltraVNC: true}
 	cfg := &Config{Match: &main, Password: vectorPassword}
 	server, done := runAuth(t, &handshake{version: 8, minor: 8, cfg: cfg})
 	authStep(t, server, []byte{1, 17}, []byte{17})

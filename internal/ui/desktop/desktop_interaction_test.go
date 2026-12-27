@@ -200,4 +200,11 @@ func TestDesktopPanelLayout(t *testing.T) {
 	// The backdrop press must not reach the remote screen.
 	pressDesktopAction(a, "refresh-screen")
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 7, 128, 4, 56})
+	a.Resize(360, 640)
+	a.Press("id:files")
+	if a.Exists("id:session-toolbar") {
+		t.Fatal("the toolbar obscures the narrow file sheet")
+	}
+	a.Press("id:close-files")
+	a.WaitFor("id:session-toolbar", time.Second)
 }

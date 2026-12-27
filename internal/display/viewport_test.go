@@ -23,6 +23,32 @@ func TestGeometry(t *testing.T) {
 	}
 }
 
+func TestScreenGeometry(t *testing.T) {
+	screen := image.Rect(1281, 101, 1921, 421)
+	v := Viewport{Width: 320, Height: 320, Region: screen}
+	g := v.Fit(image.Pt(2560, 1080))
+	if g.Region != screen || g.Scale != .5 || g.CanvasWidth != 320 || g.CanvasHeight != 320 {
+		t.Fatal("fit should use only the selected screen", g)
+	}
+	if x, y, w, h := g.TileBounds(image.Rectangle{Max: screen.Size()}); x != 0 || y != 80 || w != 320 || h != 160 {
+		t.Fatal("screen placement", x, y, w, h)
+	}
+	if x, y, ok := g.Locate(0, 80); !ok || x != 1281 || y != 101 {
+		t.Fatal("wrong screen origin", x, y, ok)
+	}
+	if x, y, ok := g.Locate(320, 240); ok || x != 1920 || y != 420 {
+		t.Fatal("drag should clamp to selected screen", x, y, ok)
+	}
+	v.Original, v.ScrollX = true, 30
+	g = v.Fit(image.Pt(2560, 1080))
+	if x, y, ok := g.Locate(32, 1); !ok || x != 1313 || y != 102 || g.CanvasWidth != 640 {
+		t.Fatal("scroll offset applied twice", x, y, ok)
+	}
+	if shrunk := v.Fit(image.Pt(1600, 900)); shrunk.Region != image.Rect(0, 0, 1600, 900) {
+		t.Fatal("unavailable screen should fall back to entire desktop", shrunk.Region)
+	}
+}
+
 func TestTileBoundsAtFractionalZoom(t *testing.T) {
 	g := (Viewport{Width: 963, Height: 600, PixelRatio: 1.25}).Fit(image.Pt(3840, 2160))
 	x, y, w, h := g.TileBounds(image.Rect(0, 0, tileEdge, tileEdge))

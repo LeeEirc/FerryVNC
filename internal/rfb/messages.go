@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"image"
 	"io"
+	"slices"
 	"time"
 )
 
@@ -60,12 +61,13 @@ func (c *Conn) Receive() (Event, error) {
 	return ev, nil
 }
 
-func (c *Conn) resize(w, h int) error {
+func (c *Conn) resize(w, h int, screens []Screen) error {
 	if !validSize(w, h) {
 		return invalid("desktop %dx%d", w, h)
 	}
 	c.display.Lock()
 	defer c.display.Unlock()
+	c.layout = screens
 	if w == c.width && h == c.height {
 		return nil
 	}
@@ -77,32 +79,36 @@ func (c *Conn) resize(w, h int) error {
 	return nil
 }
 
-type screen struct{ id, flags uint32 }
-
-// ExtendedDesktopSize includes all screens, even on a failed resize request.
-// Consume the entire layout before deciding whether to apply it.
-func (c *Conn) readLayout(reason, status int) (bool, error) {
-	var b [16]byte
-	if _, err := io.ReadFull(c.r, b[:4]); err != nil {
-		return false, err
+// Read every record before validating the layout. Overlapping screens are
+// legal, but a partial layout could turn a multi-screen desktop into a single
+// screen on the next SetDesktopSize. Fall back to the full framebuffer.
+func (c *Conn) readLayout(w, h int) ([]Screen, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(c.r, header[:]); err != nil {
+		return nil, err
 	}
-	n := int(b[0])
-	var first *screen
-	for i := 0; i < n; i++ {
-		if _, err := io.ReadFull(c.r, b[:]); err != nil {
-			return false, err
+	n := int(header[0])
+	if n == 0 {
+		return nil, nil
+	}
+	data := make([]byte, n*16)
+	if _, err := io.ReadFull(c.r, data); err != nil {
+		return nil, err
+	}
+	screens := make([]Screen, n)
+	seen := make(map[uint32]bool, n)
+	for i := range screens {
+		b := data[i*16:]
+		id := binary.BigEndian.Uint32(b)
+		x, y := u16(b[4:]), u16(b[6:])
+		r := image.Rect(x, y, x+u16(b[8:]), y+u16(b[10:]))
+		if seen[id] || r.Empty() || r.Max.X > w || r.Max.Y > h {
+			return nil, nil
 		}
-		if i == 0 {
-			first = &screen{binary.BigEndian.Uint32(b[:]), binary.BigEndian.Uint32(b[12:])}
-		}
+		seen[id] = true
+		screens[i] = Screen{ID: id, Rect: r, Flags: binary.BigEndian.Uint32(b[12:])}
 	}
-	if reason == 1 && status != 0 {
-		return false, nil
-	}
-	c.display.Lock()
-	c.layout = first
-	c.display.Unlock()
-	return true, nil
+	return screens, nil
 }
 
 func (c *Conn) update() error {
@@ -137,23 +143,30 @@ func (c *Conn) update() error {
 			}
 			c.events = append(c.events, cur)
 		case -308, -223: // ExtendedDesktopSize, DesktopSize
+			var layout LayoutEvent
 			if code == -308 {
-				ok, err := c.readLayout(x, y)
+				screens, err := c.readLayout(w, h)
 				if err != nil {
 					return err
 				}
-				if !ok {
+				layout = LayoutEvent{Screens: screens, Reason: x, Status: y}
+				if x == 1 && y != 0 {
+					// A rejected or forwarded request has undefined geometry.
+					layout.Screens = slices.Clone(c.layout)
+					c.events = append(c.events, layout)
 					continue
 				}
 			}
-			if w != c.width || h != c.height {
-				if err := c.resize(w, h); err != nil {
-					return err
-				}
+			changed := w != c.width || h != c.height
+			if err := c.resize(w, h, slices.Clone(layout.Screens)); err != nil {
+				return err
+			}
+			if changed {
 				damage = nil
 				resized = true
 				c.events = append(c.events, ResizeEvent{Width: w, Height: h})
 			}
+			c.events = append(c.events, layout)
 		default:
 			if w == 0 || h == 0 || x+w > c.width || y+h > c.height {
 				return invalid("rectangle (%d,%d) %dx%d outside desktop", x, y, w, h)

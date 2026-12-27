@@ -22,6 +22,7 @@ import (
 // point where RFB switches to TLS.
 func runAuth(t *testing.T, h *handshake) (net.Conn, <-chan error) {
 	t.Helper()
+	h.major = 3
 	client, server := net.Pipe()
 	t.Cleanup(func() {
 		client.Close()

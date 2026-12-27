@@ -43,6 +43,12 @@ func TestAuthenticationPicker(t *testing.T) {
 	if !strings.Contains(a.Find("id:error").Text, "用户名") || a.Exists("id:desktop-only") || !a.Find("id:tls").Props.Disabled {
 		t.Fatal("expected local Apple username validation and no incompatible TLS switch")
 	}
+	for _, method := range []string{"RA2", "RA2_256"} {
+		chooseAuth(t, a, method)
+		if !strings.Contains(a.Find("id:auth-hint").Text, "全程加密") || !a.Find("id:tls").Props.Disabled {
+			t.Fatal("missing encryption hint or incompatible TLS option")
+		}
+	}
 	chooseAuth(t, a, "RA2ne")
 	chooseAuth(t, a, "RA2ne_256")
 	if nsgotest.Target() != "" {
@@ -57,7 +63,7 @@ func TestAuthenticationPicker(t *testing.T) {
 	}
 	a.Press("id:tls")
 	a.Press("id:auth-mode")
-	for _, name := range []string{"Apple 屏幕共享", "RA2ne", "RA2ne_256"} {
+	for _, name := range []string{"Apple 屏幕共享", "RA2", "RA2_256", "RA2ne", "RA2ne_256"} {
 		if !a.Find("role:option " + name + " >> nth=0").Props.Disabled {
 			t.Fatalf("%q should be unavailable in strict TLS mode", name)
 		}

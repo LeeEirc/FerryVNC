@@ -29,10 +29,13 @@ func desktopFrame(p testpeer.Peer) {
 func TestDesktopShortcutsAndRefresh(t *testing.T) {
 	a, p := mockDesktop(t)
 	a.Resize(850, 560)
-	if !a.Exists("id:session-name") || !a.Exists("id:session-info") || a.Exists("id:dimensions") ||
+	if !a.Exists("id:session-toolbar") || a.Exists("id:session-name") || !a.Exists("id:session-info") || a.Exists("id:dimensions") ||
 		!a.Exists("id:files") || !a.Exists("id:fullscreen") || !a.Exists("id:more-menu") ||
 		a.Exists("id:display-menu") || a.Exists("id:input-menu") || a.Exists("id:disconnect") {
-		t.Fatal("expected session name and info, files, full screen and more on the toolbar", a.Dump())
+		t.Fatal("expected only info, files, full screen and more on the toolbar", a.Dump())
+	}
+	if a.Find("id:viewport-y").Bounds() != a.Find("id:session-desktop").Bounds() {
+		t.Fatal("the floating toolbar reserved space above the desktop", a.Dump())
 	}
 	pressDesktopAction(a, "refresh-screen")
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})

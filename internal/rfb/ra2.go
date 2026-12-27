@@ -11,19 +11,22 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
+	"net"
+	"slices"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/ProtonMail/go-crypto/eax"
 )
 
-// RA2ne and RA2ne_256 protect only the login exchange. SecurityResult
-// and all later messages use the original stream (rfbproto §§7.2.6–10).
+// All four RSA-AES methods share the same key exchange (rfbproto §§7.2.6–10).
 func (h *handshake) ra2Auth(method uint32) error {
 	size, newHash := 16, sha1.New
 	switch method {
-	case secRA2ne:
-	case secRA2ne256:
+	case secRA2, secRA2ne:
+	case secRA2_256, secRA2ne256:
 		size, newHash = 32, sha256.New
 	default:
 		return ErrSecurity
@@ -103,14 +106,23 @@ func (h *handshake) ra2Auth(method uint32) error {
 	if err != nil {
 		return err
 	}
-	if err := writeRA2Record(h.conn, out, 0, digest(clientWire, serverWire)); err != nil {
+	stream := &ra2Conn{Conn: h.conn, in: ra2Cipher{aead: in}, out: ra2Cipher{aead: out}}
+	if _, err := stream.Write(digest(clientWire, serverWire)); err != nil {
 		return err
 	}
-	subtype, err := readRA2Proof(h.conn, in, digest(serverWire, clientWire))
+	subtype, err := stream.in.readProof(h.conn, digest(serverWire, clientWire))
 	if err != nil {
 		return err
 	}
-	return h.sendRA2Login(out, subtype)
+	if err := h.sendRA2Login(stream, subtype); err != nil {
+		return err
+	}
+	// Keep both counters for the encrypted SecurityResult and desktop.
+	// The "ne" variants switch back to plaintext immediately after login.
+	if h.ra2.FullEncryption() {
+		h.conn = stream
+	}
+	return nil
 }
 
 // The wire hash includes the bit count and both fixed-width integers,
@@ -138,38 +150,120 @@ func readRA2Key(r io.Reader) (*rsa.PublicKey, []byte, error) {
 	return &rsa.PublicKey{N: modulus, E: int(exponent.Int64())}, wire, nil
 }
 
-func writeRA2Record(w io.Writer, aead cipher.AEAD, index byte, data []byte) error {
-	nonce := [16]byte{index}
-	header := binary.BigEndian.AppendUint16(nil, uint16(len(data)))
-	sealed := aead.Seal(nil, nonce[:], data, header)
-	_, err := w.Write(append(header, sealed...))
-	return err
+// Record boundaries are independent of RFB messages. The embedded net.Conn
+// carries deadlines and cancellation in both directions.
+type ra2Conn struct {
+	net.Conn
+	in, out ra2Cipher
+	pending []byte // remainder of an authenticated record, protected by in.mu
+}
+
+type ra2Cipher struct {
+	mu    sync.Mutex
+	aead  cipher.AEAD
+	nonce [16]byte
+	buf   []byte
+	err   error
+}
+
+// Each direction has its own little-endian 128-bit message index.
+func (s *ra2Cipher) advance() {
+	for i := range s.nonce {
+		s.nonce[i]++
+		if s.nonce[i] != 0 {
+			return
+		}
+	}
+	s.err = invalid("RA2 message counter exhausted")
+}
+
+func (s *ra2Cipher) readRecord(r io.Reader, limit int) ([]byte, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	var header [2]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return nil, err
+	}
+	n := u16(header[:])
+	if n == 0 || n > limit {
+		return nil, invalid("RA2 record length %d", n)
+	}
+	n += s.aead.Overhead()
+	s.buf = slices.Grow(s.buf[:0], n)[:n]
+	if _, err := io.ReadFull(r, s.buf); err != nil {
+		return nil, err
+	}
+	data, err := s.aead.Open(s.buf[:0], s.nonce[:], s.buf, header[:])
+	if err != nil {
+		return nil, ErrAuth
+	}
+	s.advance()
+	return data, nil
+}
+
+func (c *ra2Conn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.in.mu.Lock()
+	defer c.in.mu.Unlock()
+	if len(c.pending) == 0 {
+		record, err := c.in.readRecord(c.Conn, math.MaxUint16)
+		if err != nil {
+			if err == ErrAuth {
+				err = invalid("RA2 record authentication failed")
+			}
+			c.in.err = err
+			c.Close()
+			return 0, err
+		}
+		c.pending = record
+	}
+	n := copy(p, c.pending)
+	c.pending = c.pending[n:]
+	return n, nil
+}
+
+func (c *ra2Conn) Write(p []byte) (int, error) {
+	s := &c.out
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	written := 0
+	for len(p) > 0 {
+		if s.err != nil {
+			return written, s.err
+		}
+		n := min(len(p), math.MaxUint16)
+		header := [2]byte{byte(n >> 8), byte(n)}
+		s.buf = slices.Grow(s.buf[:0], 2+n+s.aead.Overhead())
+		s.buf = s.aead.Seal(append(s.buf, header[:]...), s.nonce[:], p[:n], header[:])
+		s.advance()
+		count, err := c.Conn.Write(s.buf)
+		if count != len(s.buf) && err == nil {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			// Even a partial header makes a retry unsafe on this stream.
+			s.err = err
+			c.Close()
+			return written, err
+		}
+		p = p[n:]
+		written += n
+	}
+	return written, nil
 }
 
 // The server hash and subtype can share a record or span multiple records.
-// At most 33 nonempty records fit, so only the low byte of the little-endian
-// counter changes. Never read ahead into the plaintext SecurityResult.
-func readRA2Proof(r io.Reader, aead cipher.AEAD, expected []byte) (byte, error) {
-	var nonce [16]byte
-	var header [2]byte
+// Never read ahead into the RA2ne plaintext SecurityResult.
+func (s *ra2Cipher) readProof(r io.Reader, expected []byte) (byte, error) {
 	var proof []byte
 	for len(proof) <= len(expected) {
-		if _, err := io.ReadFull(r, header[:]); err != nil {
-			return 0, err
-		}
-		n := u16(header[:])
-		if n == 0 || n > len(expected)+1-len(proof) {
-			return 0, invalid("RA2 server proof length")
-		}
-		record := make([]byte, n+aead.Overhead())
-		if _, err := io.ReadFull(r, record); err != nil {
-			return 0, err
-		}
-		data, err := aead.Open(nil, nonce[:], record, header[:])
+		data, err := s.readRecord(r, len(expected)+1-len(proof))
 		if err != nil {
-			return 0, ErrAuth
+			return 0, err
 		}
-		nonce[0]++
 		proof = append(proof, data...)
 		if len(proof) >= len(expected) && subtle.ConstantTimeCompare(proof[:len(expected)], expected) != 1 {
 			return 0, ErrAuth
@@ -178,7 +272,7 @@ func readRA2Proof(r io.Reader, aead cipher.AEAD, expected []byte) (byte, error) 
 	return proof[len(expected)], nil
 }
 
-func (h *handshake) sendRA2Login(out cipher.AEAD, subtype byte) error {
+func (h *handshake) sendRA2Login(out io.Writer, subtype byte) error {
 	if subtype != 1 && subtype != 2 {
 		return invalid("RA2 login subtype %d", subtype)
 	}
@@ -209,5 +303,6 @@ func (h *handshake) sendRA2Login(out cipher.AEAD, subtype byte) error {
 	copy(login[1:], user)
 	login[1+len(user)] = byte(len(password))
 	copy(login[2+len(user):], password)
-	return writeRA2Record(h.conn, out, 1, login)
+	_, err = out.Write(login)
+	return err
 }

@@ -52,6 +52,11 @@ func receive(c *rfb.Conn, events ...rfb.Event) <-chan error {
 
 func openWire(t *testing.T, minor int, cfg *rfb.Config) (*rfb.Conn, testpeer.Peer) {
 	t.Helper()
+	return openBanner(t, 3, minor, cfg)
+}
+
+func openBanner(t *testing.T, major, minor int, cfg *rfb.Config) (*rfb.Conn, testpeer.Peer) {
+	t.Helper()
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close(); server.Close() })
 	check(t, server.SetDeadline(time.Now().Add(5*time.Second)))
@@ -62,7 +67,10 @@ func openWire(t *testing.T, minor int, cfg *rfb.Config) (*rfb.Conn, testpeer.Pee
 		c, err = rfb.NewConn(t.Context(), client, cfg)
 		return err
 	})
-	p.Send(fmt.Appendf(nil, "RFB 003.%03d\n", minor))
+	p.Send(fmt.Appendf(nil, "RFB %03d.%03d\n", major, minor))
+	if major > 3 {
+		minor = 8
+	}
 	if minor < 7 {
 		p.Want([]byte("RFB 003.003\n"))
 		p.Send([]byte{0, 0, 0, 1})
@@ -100,6 +108,16 @@ func openWire(t *testing.T, minor int, cfg *rfb.Config) (*rfb.Conn, testpeer.Pee
 }
 
 func TestProtocolVersions(t *testing.T) {
+	for _, banner := range [][2]int{{4, 0}, {4, 1}, {5, 0}} {
+		major, minor := banner[0], banner[1]
+		t.Run(fmt.Sprintf("%d.%d", major, minor), func(t *testing.T) {
+			c, _ := openBanner(t, major, minor, nil)
+			want := rfb.Negotiation{AdvertisedMajor: major, AdvertisedMinor: minor, Minor: 8, SecurityType: 1}
+			if got := c.Negotiated(); got != want {
+				t.Fatalf("negotiated %+v, expected %+v", got, want)
+			}
+		})
+	}
 	for _, minor := range []int{3, 6, 7, 8, 889} {
 		t.Run(fmt.Sprint(minor), func(t *testing.T) {
 			c, _ := openWire(t, minor, &rfb.Config{Exclusive: minor == 7})
@@ -186,7 +204,7 @@ func TestDesktopSize(t *testing.T) {
 	if err := c.SetSize(5, 6); !errors.Is(err, rfb.ErrResize) {
 		t.Fatalf("unadvertised resize returned %v", err)
 	}
-	done := receive(c, rfb.ResizeEvent{Width: 4, Height: 2})
+	done := receive(c, rfb.ResizeEvent{Width: 4, Height: 2}, rfb.LayoutEvent{})
 	p.Send(update(rect(-223, 0, 0, 4, 2)))
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 4, 0, 2})
 	check(t, <-done)
@@ -199,7 +217,8 @@ func TestExtendedDesktopSize(t *testing.T) {
 			1, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, w, 0, h, 0, 0, 0, 1)
 	}
 	// The initial layout advertises support without changing the size.
-	done := receive(c, rfb.BellEvent{})
+	screen := rfb.Screen{ID: 9, Rect: image.Rect(0, 0, 3, 3), Flags: 1}
+	done := receive(c, rfb.LayoutEvent{Screens: []rfb.Screen{screen}}, rfb.BellEvent{})
 	p.Send(update(layout(0, 3, 3)))
 	p.Want(incremental(3, 3))
 	p.Send([]byte{2})
@@ -208,7 +227,8 @@ func TestExtendedDesktopSize(t *testing.T) {
 	// Both the screen identifier and its flags must survive SetDesktopSize.
 	p.Want([]byte{251, 0, 0, 5, 0, 6, 1, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 5, 0, 6, 0, 0, 0, 1})
 	check(t, <-done)
-	done = receive(c, rfb.ResizeEvent{Width: 5, Height: 6})
+	screen.Rect = image.Rect(0, 0, 5, 6)
+	done = receive(c, rfb.ResizeEvent{Width: 5, Height: 6}, rfb.LayoutEvent{Screens: []rfb.Screen{screen}, Reason: 1})
 	p.Send(update(layout(1, 5, 6)))
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 5, 0, 6})
 	check(t, <-done)

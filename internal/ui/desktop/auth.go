@@ -16,6 +16,8 @@ var authChoices = [...]struct {
 	{rfb.AuthAuto, "自动协商"},
 	{rfb.AuthVNC, "VNC 密码"},
 	{rfb.AuthApple, "Apple 屏幕共享"},
+	{rfb.AuthRA2, "RA2"},
+	{rfb.AuthRA2_256, "RA2_256"},
 	{rfb.AuthRA2ne, "RA2ne"},
 	{rfb.AuthRA2ne256, "RA2ne_256"},
 	{rfb.AuthVeNCrypt, "VeNCrypt"},
@@ -103,6 +105,8 @@ func (c *deviceCenter) authHint() string {
 	switch mode {
 	case rfb.AuthApple:
 		return "请填写 Mac 用户名和密码。VNC 画面未加密。"
+	case rfb.AuthRA2, rfb.AuthRA2_256:
+		return "登录与会话全程加密。连接前请核对服务器公钥指纹。"
 	case rfb.AuthRA2ne, rfb.AuthRA2ne256:
 		return "仅登录过程加密。连接前请核对服务器公钥指纹。"
 	case rfb.AuthVeNCrypt:

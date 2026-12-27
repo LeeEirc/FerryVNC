@@ -16,7 +16,17 @@ const (
 	toolbarHideDelay   = 380 * time.Millisecond
 )
 
-func withFloatingToolbar(cx *core.Scope, surface, bar core.View, popupOpen func() bool) core.View {
+func withFloatingToolbar(cx *core.Scope, surface, bar core.View, autoHide bool, popupOpen func() bool) core.View {
+	bar.TestID, bar.Class = "session-toolbar", glassSurface
+	bar.Style = bar.Style.Merge(glassPopup(4, 15))
+	bar.Style.Position, bar.Style.Top, bar.Style.AlignSelf = core.Absolute, core.Pt(8), core.AlignCenter
+	bar.Style.BorderCurve = core.BorderCurveContinuous
+	if !autoHide {
+		// Single-surface devices may have no pointer to trigger a hover.
+		surface.Children = append(surface.Children, bar)
+		return surface
+	}
+
 	near := core.NewSignal(cx, false)
 	visible := core.NewSignal(cx, false)
 
@@ -59,10 +69,7 @@ func withFloatingToolbar(cx *core.Scope, surface, bar core.View, popupOpen func(
 		cx.AfterFunc(delay, func() { visible.Set(show) })
 	})
 
-	bar.TestID, bar.Ref, bar.Class = "session-toolbar", &barRef, glassSurface
-	bar.Style = bar.Style.Merge(glassPopup(4, 15))
-	bar.Style.Position, bar.Style.Top, bar.Style.AlignSelf = core.Absolute, core.Pt(8), core.AlignCenter
-	bar.Style.BorderCurve = core.BorderCurveContinuous
+	bar.Ref = &barRef
 	surface.Children = append(surface.Children, core.Presence{When: visible.Get, Wait: true, Then: func(cx *core.Scope) core.Node {
 		enter, exit := core.FadeIn.Spec(), core.FadeOut.Spec()
 		enter.Timing.Duration, exit.Timing.Duration = 120*time.Millisecond, 100*time.Millisecond
@@ -116,7 +123,7 @@ func moreMenu(blur, disconnect func(), display, input core.Group) base.Menu {
 	return menu
 }
 
-func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], mode *core.Signal[display.Mode]) core.Group {
+func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], mode *core.Signal[display.Mode], screens core.Node) core.Group {
 	zoom := core.Dynamic(func(*core.Scope) core.Node {
 		label := "原始比例"
 		if original.Get() {
@@ -140,7 +147,7 @@ func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bo
 		}()
 	})
 	refresh.Disabled = refreshing.Get
-	return core.Group{zoom, frameModeMenu(mode), refresh}
+	return core.Group{zoom, frameModeMenu(mode), screens, refresh}
 }
 
 func menuCheck(checked func() bool) core.Show {

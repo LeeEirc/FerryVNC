@@ -42,7 +42,7 @@ type Config struct {
 	TLS            *tls.Config
 	RequireTLS     bool
 	CertificatePin *[32]byte // Confirmed leaf, valid only for this connection.
-	// VerifyRA2 must approve the server key before any RA2ne credentials
+	// VerifyRA2 must approve the server key before any RSA-AES credentials
 	// can be requested. A nil verifier refuses this authentication method.
 	VerifyRA2 func(context.Context, RA2Identity) error
 	// Match requires an auxiliary stream to negotiate the same protocol
@@ -67,6 +67,23 @@ func (cfg *Config) tlsOnly() bool {
 type Event any
 type UpdateEvent struct{ Rects []image.Rectangle }
 type ResizeEvent struct{ Width, Height int }
+
+// Screen is a server-identified viewport in framebuffer coordinates.
+type Screen struct {
+	ID    uint32
+	Rect  image.Rectangle
+	Flags uint32
+}
+
+// LayoutEvent follows ResizeEvent if the framebuffer dimensions changed.
+// Screens describes the active layout, including on a failed request. A nil
+// slice means only the full framebuffer is available. Status is meaningful
+// for requests from this client (Reason == 1).
+type LayoutEvent struct {
+	Screens        []Screen
+	Reason, Status int
+}
+
 type CursorEvent struct {
 	Width, Height, HotX, HotY int
 	Pix                       []byte // BGRA, with the mask expanded to alpha.
@@ -77,10 +94,11 @@ type BellEvent struct{}
 // Negotiation keeps the original greeting separate from the selected
 // protocol. SecurityType is the final method (or VeNCrypt subtype).
 type Negotiation struct {
+	AdvertisedMajor        int
 	AdvertisedMinor, Minor int
 	SecurityType           uint32
 	RA2Subtype             byte // 1: username and password, 2: password only, 0: not RA2
-	VeNCrypt               bool // true even for subtypes 1 and 2 without TLS
+	VeNCrypt               bool // true even for ordinary RFB subtypes without TLS
 	UltraVNC               bool // legacy 3.6 or completed Type 17 / AuthContinue
 }
 
@@ -94,7 +112,7 @@ type Conn struct {
 	name        string
 	negotiated  Negotiation
 	ra2         RA2Identity
-	encrypted   bool
+	tlsActive   bool
 	filesOnly   bool
 	extension   func(byte, io.Reader) (Event, error)
 	queueUpdate func(bool)
@@ -103,7 +121,7 @@ type Conn struct {
 	width, height int
 	frame         []byte
 	frameTime     atomic.Int64
-	layout        *screen
+	layout        []Screen
 	clip          clipboard
 	compression   atomic.Bool
 	probeUpdates  atomic.Int32
@@ -114,8 +132,10 @@ type Conn struct {
 	events  []Event
 }
 
+// Secure reports X.509 TLS, which auxiliary connections must also require.
+// For RSA-AES sessions use RA2Identity.FullEncryption.
+func (c *Conn) Secure() bool                     { return c.tlsActive }
 func (c *Conn) Name() string                     { return c.name }
-func (c *Conn) Secure() bool                     { return c.encrypted }
 func (c *Conn) AdvertisedMinor() int             { return c.negotiated.AdvertisedMinor }
 func (c *Conn) Negotiated() Negotiation          { return c.negotiated }
 func (c *Conn) RA2Identity() (RA2Identity, bool) { return c.ra2, c.ra2.SecurityType != 0 }
@@ -130,7 +150,7 @@ func (c *Conn) ZlibEncodingSeen() bool { return c.compression.Load() }
 func (c *Conn) LastFrameTime() time.Duration { return time.Duration(c.frameTime.Load()) }
 
 func (c *Conn) SetWriteBuffer(n int) {
-	if socket, ok := c.nc.(interface{ SetWriteBuffer(int) error }); ok {
+	if socket, ok := c.transport().(interface{ SetWriteBuffer(int) error }); ok {
 		_ = socket.SetWriteBuffer(n)
 	}
 }
@@ -162,7 +182,8 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 		open = (&net.Dialer{}).DialContext
 	}
 	host, _, _ := net.SplitHostPort(address)
-	for retry := false; ; retry = true {
+	var retry uint32
+	for {
 		socket, err := open(ctx, "tcp", address)
 		if err != nil {
 			return nil, err
@@ -173,9 +194,10 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 			return c, nil
 		}
 		socket.Close()
-		if retry || cfg.tlsOnly() || !errors.Is(err, errRetryPlain) {
+		if retry != 0 || h.retry == 0 || cfg.tlsOnly() || !errors.Is(err, errRetryPlain) {
 			return nil, err
 		}
+		retry = h.retry
 	}
 }
 
@@ -193,14 +215,15 @@ func NewConn(ctx context.Context, socket net.Conn, cfg *Config) (*Conn, error) {
 
 // Keep credentials and the dial context out of the long-lived Conn.
 type handshake struct {
-	ctx            context.Context
-	conn           net.Conn
-	cfg            *Config
-	host           string
-	version, minor int
-	retry, secure  bool
-	negotiated     Negotiation
-	ra2            RA2Identity
+	ctx                   context.Context
+	conn                  net.Conn
+	cfg                   *Config
+	host                  string
+	version, major, minor int
+	retry                 uint32 // direct method offered alongside VeNCrypt
+	secure                bool
+	negotiated            Negotiation
+	ra2                   RA2Identity
 }
 
 func (h *handshake) deadline() error {
@@ -251,7 +274,7 @@ func (h *handshake) start() (*Conn, error) {
 	if err := h.deadline(); err != nil {
 		return nil, err
 	}
-	raw := h.conn // authentication may replace h.conn with a TLS stream
+	raw := h.conn // authentication may wrap h.conn in TLS or RSA-AES
 	stop := context.AfterFunc(h.ctx, func() { raw.SetDeadline(time.Now()) })
 	c, err := h.negotiate()
 	if !stop() || h.ctx.Err() != nil {
@@ -271,8 +294,16 @@ func (h *handshake) negotiate() (*Conn, error) {
 	if _, err := io.ReadFull(h.conn, greeting[:]); err != nil {
 		return nil, err
 	}
-	if string(greeting[:8]) != "RFB 003." || greeting[11] != '\n' {
-		return nil, invalid("expected RFB 3.x")
+	// Some RealVNC servers allow a standard 3.8 handshake in reply to
+	// a newer greeting. Only offer 3.8, never assume a proprietary dialect.
+	switch string(greeting[:8]) {
+	case "RFB 003.", "RFB 004.", "RFB 005.":
+		h.major = int(greeting[6] - '0')
+	default:
+		return nil, invalid("unexpected RFB greeting")
+	}
+	if greeting[11] != '\n' {
+		return nil, invalid("expected newline after RFB version")
 	}
 	for _, ch := range greeting[8:11] {
 		if ch < '0' || ch > '9' {
@@ -281,6 +312,10 @@ func (h *handshake) negotiate() (*Conn, error) {
 		h.minor = h.minor*10 + int(ch-'0')
 	}
 	switch {
+	case h.major == 4 && h.minor <= 1, h.major == 5 && h.minor == 0:
+		h.version = 8
+	case h.major != 3:
+		return nil, invalid("unsupported version %d.%d", h.major, h.minor)
 	case h.minor >= 8:
 		// Apple's 003.889 banner also uses the 3.8 security list.
 		h.version = 8
@@ -319,12 +354,12 @@ func (h *handshake) negotiate() (*Conn, error) {
 	}
 	c := &Conn{
 		nc: h.conn, r: bufio.NewReaderSize(src, 64<<10), name: name, traffic: h.cfg.Traffic,
-		negotiated: h.negotiated, ra2: h.ra2, encrypted: h.secure, filesOnly: h.cfg.NoFramebuffer,
+		negotiated: h.negotiated, ra2: h.ra2, tlsActive: h.secure, filesOnly: h.cfg.NoFramebuffer,
 		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
 	}
 	// Some servers start with no active screen and announce its size later.
 	if w, h := u16(init[:]), u16(init[2:]); w != 0 || h != 0 {
-		if err := c.resize(w, h); err != nil {
+		if err := c.resize(w, h, nil); err != nil {
 			return nil, err
 		}
 	}

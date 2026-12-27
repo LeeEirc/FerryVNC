@@ -69,18 +69,23 @@ func dialWithSSH(ctx context.Context, address string, opt session.Options, confi
 	}
 }
 
-// Dial verifies an RA2ne server key on the same connection before login.
+// Dial verifies an RSA-AES server key on the same connection before login.
 // A TLS exception applies only to the exact certificate shown on the first dial.
 func Dial(ctx context.Context, address string, opt session.Options, confirm Confirm) (*session.Session, error) {
 	if opt.VerifyRA2 == nil {
 		opt.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {
-			return confirm.ask(ctx, TrustRequest{
+			w := TrustRequest{
 				Kind: "ra2", Title: "核对 VNC 服务器公钥", Address: address,
 				Reason:      "VNC 画面、键鼠、剪贴板和文件不会加密。",
 				Details:     id.Name() + " 仅在登录时加密用户名和密码。",
 				Fingerprint: ra2Fingerprint(id.Fingerprint), Action: "仅本次继续",
 				Notice: "仅本次信任此公钥，下次连接需重新核对。",
-			})
+			}
+			if id.FullEncryption() {
+				w.Reason = "请通过可信渠道核对服务器公钥指纹。"
+				w.Details = id.Name() + " 全程加密登录、画面、键鼠、剪贴板和文件。"
+			}
+			return confirm.ask(ctx, w)
 		}
 	}
 	s, err := dialWithSSH(ctx, address, opt, confirm)

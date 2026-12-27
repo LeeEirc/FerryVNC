@@ -11,13 +11,22 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func tileViews(size image.Point, current func() *display.Frame, geometryOf func() display.Geometry) core.Node {
+func tileViews(cx *core.Scope, size func() image.Point, current func() *display.Frame, geometryOf func() display.Geometry) core.Node {
+	// A window resize only changes tile placement. Rebuild the image nodes
+	// when the selected screen or framebuffer changes.
+	region := core.NewMemo(cx, func() image.Rectangle { return geometryOf().Region })
+	return core.Dynamic(func(*core.Scope) core.Node {
+		return regionViews(size(), region.Get(), current, geometryOf)
+	})
+}
+
+func regionViews(size image.Point, region image.Rectangle, current func() *display.Frame, geometryOf func() display.Geometry) core.Node {
 	var views core.Group
-	for i, r := range display.TileRects(size) {
+	for i, r := range display.TileRects(region.Size()) {
 		views = append(views, core.Image{Sampling: core.ImageSamplingSmooth, ResizeMode: core.Stretch,
 			SourceFunc: func() core.ImageSource {
 				f := current()
-				if f == nil || f.Size != size || f.Tiles[i] == nil {
+				if f == nil || f.Size != size || f.Region != region || f.Tiles[i] == nil {
 					return core.ImageSource{}
 				}
 				return core.ImageSource{Pixels: f.Tiles[i], Frozen: true}

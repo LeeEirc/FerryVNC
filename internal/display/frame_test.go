@@ -8,19 +8,25 @@ import (
 )
 
 func TestTilePixels(t *testing.T) {
-	// Odd edges, a non-zero source offset and a change across both seams.
-	size := image.Pt(tileEdge+3, tileEdge+1)
+	// Odd edges and a non-zero screen offset across both seams.
+	size := image.Pt(tileEdge+19, tileEdge+15)
+	testTilePixels(t, size, image.Rectangle{Max: size})
+	testTilePixels(t, size, image.Rect(0, 0, tileEdge+3, tileEdge+1).Add(image.Pt(5, 7)))
+}
+
+func testTilePixels(t *testing.T, size image.Point, region image.Rectangle) {
+	t.Helper()
 	p := make([]byte, size.X*size.Y*4)
 	for i := range p {
 		p[i] = byte(i*57 + i/31)
 	}
 	for _, ratio := range []float32{1, 2} {
-		v := Viewport{Width: 180, Height: 180, PixelRatio: ratio}
+		v := Viewport{Width: 180, Height: 180, PixelRatio: ratio, Region: region}
 		f := (*Frame)(nil).Update(p, size, v, nil)
 		half := ratio == 1
-		want := rgba(p, size.X, image.Rectangle{Max: size}, half)
+		want := rgba(p, size.X, region, half)
 		got := image.NewRGBA(want.Bounds())
-		for i, r := range TileRects(size) {
+		for i, r := range TileRects(region.Size()) {
 			at := r.Min
 			if half {
 				at = at.Div(2)
@@ -31,6 +37,55 @@ func TestTilePixels(t *testing.T) {
 		if !bytes.Equal(got.Pix, want.Pix) {
 			t.Fatalf("mismatch at ratio %g", ratio)
 		}
+	}
+}
+
+func TestScreenSwitchAndDamage(t *testing.T) {
+	left := image.Rect(0, 0, tileEdge+3, 17)
+	right := left.Add(image.Pt(left.Dx(), 3))
+	size := right.Max
+	p := make([]byte, size.X*size.Y*4)
+	setRed := func(x, y int, value byte) { p[(y*size.X+x)*4+2] = value }
+	setRed(0, 0, 20)
+	setRed(right.Min.X, right.Min.Y, 90)
+	v := Viewport{Width: 640, Height: 480, PixelRatio: 1, Region: left}
+	a := (*Frame)(nil).Update(p, size, v, nil)
+	v.Region = right
+	b := a.Update(p, size, v, nil)
+	if b.Size != size || b.Region != right || len(b.Tiles) != 2 || b.Tiles[0].Pix[0] != 90 || a.Tiles[0].Pix[0] != 20 {
+		t.Fatal("switching same-size screens should rebuild from the existing framebuffer")
+	}
+	if b.Update(p, size, v, []image.Rectangle{left}) != b {
+		t.Fatal("damage on another screen should not cause a redraw")
+	}
+	x, y := right.Min.X+tileEdge, right.Min.Y
+	setRed(x, y, 110)
+	c := b.Update(p, size, v, []image.Rectangle{image.Rect(x, y, x+1, y+1)})
+	if c.Tiles[0] != b.Tiles[0] || c.Tiles[1].Pix[0] != 110 || b.Tiles[1].Pix[0] != 0 {
+		t.Fatal("global damage should replace only the affected tile")
+	}
+	v.Region = image.Rectangle{}
+	full := c.Update(p, size, v, nil)
+	if full.Region != (image.Rectangle{Max: size}) || full.Tiles[0].Pix[0] != 20 || len(full.Tiles) != 3 {
+		t.Fatal("returning to the full desktop should restore all tiles")
+	}
+}
+
+func TestScreenScroll(t *testing.T) {
+	screen := image.Rect(1201, 50, 1201+4*tileEdge, 60)
+	size := screen.Max
+	p := make([]byte, size.X*size.Y*4)
+	v := Viewport{Width: tileEdge, Height: 100, Original: true, Region: screen}
+	a := (*Frame)(nil).Update(p, size, v, nil)
+	if a.Tiles[0] == nil || a.Tiles[3] != nil {
+		t.Fatal("initial tiles should be local to the selected screen")
+	}
+	p[len(p)-2] = 17
+	v.ScrollX = 3 * tileEdge
+	b := a.Update(p, size, v, nil)
+	tail := b.Tiles[3].Pix
+	if b.Tiles[0] != nil || tail[len(tail)-4] != 17 {
+		t.Fatal("scrolling should reveal current pixels of the selected screen")
 	}
 }
 

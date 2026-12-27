@@ -1,6 +1,17 @@
 # FerryVNC 测试与验收
 
-本文记录 2026-12-25 至 26 日的验收结果。近期改动见[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5 和 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+本文记录 2026-12-25 至 27 日的验收结果。近期改动见[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5 和 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+
+## 加密会话与显示器
+
+2026-12-27，在本机隔离的 Ubuntu arm64 容器中启动 TigerVNC 1.15.0，分别只提供 VncAuth、RA2、RA2_256、RA2ne、RA2ne_256。五种模式都完成首帧、手动刷新、键鼠发送和分辨率往返（640 × 480 → 1024 × 768 → 853 × 537 → 640 × 480）。RSA-AES 连接均核对了测试公钥。RA2_256 会话还验证了服务端从单屏变为两块并排的 640 × 480 屏幕，再恢复单屏。多屏期间客户端拒绝发送单屏调整请求。
+
+macOS 原生窗口连接模拟对端，验证认证选择、切屏后的图像和鼠标落点、屏幕重排和移除、连续拖动窗口时的请求合并，以及服务端拒绝后仍能刷新。RFB 4.0、4.1、5.0 的 3.8 协商路径用模拟对端覆盖。本轮未连接真实的 RealVNC 和 Apple 屏幕共享服务。
+
+```sh
+go test -race -count=1 -run 'Test(ProtocolVersions|RA2|Layout|InvalidateLayout|Resize|MonitorSwitch|FollowWindow|AuthenticationPicker|SessionNegotiation)' ./internal/rfb ./internal/session ./internal/app ./internal/ui/desktop
+go tool nsgo test -target macos -run 'Test(MonitorSwitch|FollowWindow|AuthenticationPicker|SessionInfo|SessionWindows)$' ./internal/ui/desktop
+```
 
 ## 待验收清单
 

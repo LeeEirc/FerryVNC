@@ -70,8 +70,9 @@ func TestRA2DialConfirmation(t *testing.T) {
 		method byte
 	}{
 		{"cancel", 6}, {"accept", 130}, {"custom", 6}, {"strict", 130}, {"no prompt", 6},
+		{"cancel", 5}, {"accept", 129},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%d", tc.name, tc.method), func(t *testing.T) {
 			client, server := net.Pipe()
 			defer client.Close()
 			defer server.Close()
@@ -145,10 +146,11 @@ func TestRA2DialConfirmation(t *testing.T) {
 			}
 			flat := strings.NewReplacer(":", "", "\n", "").Replace(prompt.Fingerprint)
 			id := rfb.RA2Identity{SecurityType: uint32(tc.method)}
+			full := tc.method == 5 || tc.method == 129
 			if prompt.Kind != "ra2" || prompt.Address != address || flat != fmt.Sprintf("%X", sum) ||
-				!strings.Contains(prompt.Details, id.Name()) || !strings.Contains(prompt.Details, "密码") ||
-				!strings.Contains(prompt.Reason, "文件不会加密") || !strings.Contains(prompt.Notice, "仅本次") {
-				t.Fatalf("incomplete RA2ne prompt: %+v", prompt)
+				!strings.Contains(prompt.Details, id.Name()) || !strings.Contains(prompt.Notice, "仅本次") ||
+				strings.Contains(prompt.Details, "全程加密") != full || strings.Contains(prompt.Reason, "文件不会加密") == full {
+				t.Fatalf("incorrect RSA-AES prompt: %+v", prompt)
 			}
 		})
 	}
