@@ -42,32 +42,37 @@ func (p *presentationStats) percentiles() (time.Duration, time.Duration) {
 	return samples[(95*p.used-1)/100], samples[(99*p.used-1)/100]
 }
 
-// Each popover owns its baseline. Time spent with the popover closed
-// never dilutes a rate, and sampling needs no extra framebuffer requests.
+// Keep one baseline for the title bar and popover. Sampling uses existing
+// counters and never requests a framebuffer update.
 type sessionSample struct {
+	titleMetrics
 	at                        time.Time
 	received, sent, presented uint64
-	started, decoded          uint64
+	rx, tx                    float64 // bytes per second
+	measured                  bool
+}
+
+type titleMetrics struct {
+	network, mbps, fps string
+	signal             int // 0 means there is no end-to-end latency sample.
 }
 
 type sessionMetrics struct {
-	duration, network, down, up, fps string
-	video                            session.VideoStatus
-	rates                            string
+	titleMetrics
+	duration, down, up string
+	video              session.VideoStatus
+	rates              string
 }
 
-func (info sessionInfo) sample(now time.Time, previous sessionSample) (sessionSample, sessionMetrics) {
+func (info sessionInfo) sample(now time.Time, previous sessionSample) sessionSample {
 	s := info.files.s
 	received, sent := s.Traffic()
-	video := s.VideoStatus()
-	video.Combined += info.presentation.merged
-	current := sessionSample{now, received, sent, info.presentation.count, video.Started, video.Updates}
-	seconds := int(now.Sub(info.started) / time.Second)
-	m := sessionMetrics{
-		video:    video,
-		duration: fmt.Sprintf("%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60),
-		network:  proxyName(info.profile.Proxy.Kind),
-		down:     "—", up: "—", fps: "— FPS",
+	m := sessionSample{
+		titleMetrics: titleMetrics{network: proxyName(info.profile.Proxy.Kind), mbps: "—", fps: "— FPS"},
+		at:           now,
+		received:     received,
+		sent:         sent,
+		presented:    info.presentation.count,
 	}
 	if dt := now.Sub(previous.at).Seconds(); !previous.at.IsZero() && dt > 0 {
 		rx, tx := received-previous.received, sent-previous.sent
@@ -76,26 +81,53 @@ func (info sessionInfo) sample(now time.Time, previous sessionSample) (sessionSa
 		} else {
 			m.network += " · 传输中"
 		}
-		m.down = formatRate(float64(rx) / dt)
-		m.up = formatRate(float64(tx) / dt)
-		m.fps = fmt.Sprintf("%.0f FPS", float64(current.presented-previous.presented)/dt)
-		m.rates = fmt.Sprintf("接收 %.0f · 解码 %.0f · 提交 %s",
-			float64(current.started-previous.started)/dt, float64(current.decoded-previous.decoded)/dt, m.fps)
+		m.rx, m.tx = float64(rx)/dt, float64(tx)/dt
+		m.measured = true
+		m.mbps = formatMbps(m.rx)
+		m.fps = fmt.Sprintf("%.0f FPS", float64(m.presented-previous.presented)/dt)
 	}
 	// A protocol echo traverses the complete route. A TCP sample to a
 	// proxy would describe only the first hop, so omit it there.
-	rtt, ok := video.FenceRTT, video.HasFenceRTT
+	rtt, ok := s.FenceRTT()
 	if !ok && info.profile.Proxy.Kind == "" {
 		rtt, ok = s.TCPRTT()
 	}
 	if ok {
+		m.signal = signalBars(rtt)
 		if rtt < time.Millisecond {
 			m.network += " · <1 ms"
 		} else {
 			m.network += fmt.Sprintf(" · %d ms", rtt.Round(time.Millisecond).Milliseconds())
 		}
 	}
-	return current, m
+	return m
+}
+
+func signalBars(rtt time.Duration) int {
+	switch {
+	case rtt < 50*time.Millisecond:
+		return 4
+	case rtt < 120*time.Millisecond:
+		return 3
+	case rtt < 250*time.Millisecond:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func formatMbps(bytesPerSecond float64) string {
+	mbps := bytesPerSecond * 8 / 1e6
+	switch {
+	case mbps == 0:
+		return "0 Mbps"
+	case mbps < .1:
+		return "<0.1 Mbps"
+	case mbps < 100:
+		return fmt.Sprintf("%.1f Mbps", mbps)
+	default:
+		return fmt.Sprintf("%.0f Mbps", mbps)
+	}
 }
 
 func formatRate(n float64) string {
@@ -111,18 +143,69 @@ func formatRate(n float64) string {
 	return fmt.Sprintf("%.0f %s", n, units[i])
 }
 
+func (info *sessionInfo) watchTitle(cx *core.Scope, open *core.Signal[bool]) {
+	info.shared = core.NewSignal(cx, sessionSample{})
+	// Do not invalidate the title every second just because the duration changed.
+	info.title = core.NewMemo(cx, func() titleMetrics { return info.shared.Get().titleMetrics })
+	visible := core.NewMemo(cx, func() bool {
+		// Keep readings live across independent windows. A desktop host
+		// can report a background lifecycle even for a non-minimized window.
+		env := cx.Env()
+		return !env.Minimized() && (!env.FullScreen() || open.Get())
+	})
+	cx.Effect(func() {
+		// Rerunning this effect cancels its previous timer and resets the
+		// baseline so time spent hidden never dilutes the displayed rates.
+		if visible.Get() {
+			info.sampleLoop(cx, info.shared)
+		}
+	})
+}
+
 func (info sessionInfo) metrics(cx *core.Scope) *core.Signal[sessionMetrics] {
-	previous, first := info.sample(cx.Now(), sessionSample{})
-	values := core.NewSignal(cx, first)
+	samples := info.shared
+	if samples == nil {
+		// Without a title bar, the popover owns the timer.
+		samples = core.NewSignal(cx, sessionSample{})
+		info.sampleLoop(cx, samples)
+	}
+	// Only read decoder diagnostics while the popover is mounted. An open
+	// popover gets a fresh snapshot and reuses the current title bar rates.
+	var previous time.Time
+	var started, decoded uint64
+	values := core.NewSignal(cx, sessionMetrics{})
+	cx.Effect(func() {
+		sample := samples.Get()
+		now := cx.Now()
+		seconds := int(now.Sub(info.started) / time.Second)
+		m := sessionMetrics{
+			titleMetrics: sample.titleMetrics,
+			video:        info.files.s.VideoStatus(),
+			duration:     fmt.Sprintf("%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60),
+			down:         "—", up: "—",
+		}
+		m.video.Combined += info.presentation.merged
+		if sample.measured {
+			m.down, m.up = formatRate(sample.rx), formatRate(sample.tx)
+		}
+		if dt := now.Sub(previous).Seconds(); !previous.IsZero() && dt > 0 {
+			m.rates = fmt.Sprintf("接收 %.0f · 解码 %.0f · 提交 %s",
+				float64(m.video.Started-started)/dt, float64(m.video.Updates-decoded)/dt, m.fps)
+		}
+		previous, started, decoded = now, m.video.Started, m.video.Updates
+		values.Set(m)
+	})
+	return values
+}
+
+func (info sessionInfo) sampleLoop(cx *core.Scope, values *core.Signal[sessionSample]) {
+	values.Set(info.sample(cx.Now(), sessionSample{}))
 	var tick func()
 	tick = func() {
-		current, m := info.sample(cx.Now(), previous)
-		previous = current
-		values.Set(m)
+		values.Set(info.sample(cx.Now(), values.GetUntracked()))
 		cx.AfterFunc(time.Second, tick)
 	}
 	cx.AfterFunc(time.Second, tick)
-	return values
 }
 
 func (info sessionInfo) liveStatus(values *core.Signal[sessionMetrics]) core.Group {

@@ -15,9 +15,16 @@ import (
 )
 
 func windowTestCenter(t *testing.T) (*nsgotest.App, net.Listener) {
+	return namedWindowTestCenter(t, "工作室")
+}
+
+func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listener) {
 	t.Helper()
+	opts := []nsgotest.Option{nsgotest.Size(1120, 740)}
 	switch nsgotest.Target() {
-	case "", "macos", "windows", "linux":
+	case "":
+		opts = append(opts, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	case "macos", "windows", "linux":
 	default:
 		t.Skip("requires desktop windows")
 	}
@@ -31,7 +38,7 @@ func windowTestCenter(t *testing.T) (*nsgotest.App, net.Listener) {
 	// Two saved devices can use the same endpoint. Their windows belong
 	// to the device IDs, independently of how either desktop identifies itself.
 	profiles := []app.Profile{
-		{ID: "a", Name: "工作室", Host: host, Port: port},
+		{ID: "a", Name: name, Host: host, Port: port, Files: true},
 		{ID: "b", Name: "测试机", Host: host, Port: port},
 	}
 	a := nsgotest.StartApp(t, func(cx *core.Scope) {
@@ -40,15 +47,104 @@ func windowTestCenter(t *testing.T) (*nsgotest.App, net.Listener) {
 			c.save = func([]app.Profile) error { return nil }
 			return c.view()
 		})
-	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}), nsgotest.Size(1120, 740))
+	}, opts...)
 	return a, ln
 }
 
-func revealToolbar(a *nsgotest.App, w *nsgotest.Surface) {
-	surface := w.WaitFor("id:session-desktop", 4*time.Second)
-	w.HoverAt("id:session-desktop", core.Point{X: surface.Frame.Size.Width / 2, Y: 4})
-	a.Advance(toolbarRevealDelay + 150*time.Millisecond)
-	w.WaitFor("id:more-menu", time.Second)
+func TestSessionTitleBar(t *testing.T) {
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	p.SetDeadline(time.Now().Add(30 * time.Second))
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:more-menu", 4*time.Second)
+	title := w.Find("id:session-titlebar").Bounds()
+	view := w.Find("id:viewport-y").Bounds()
+	size := w.Find("id:session-desktop").Frame.Size
+	if title.Origin.Y != 0 || title.Size.Width != size.Width || title.Size.Height < sessionTitleHeight ||
+		view.Origin.Y != title.Size.Height || view.Size.Height+title.Size.Height != size.Height || w.Exists("id:session-toolbar") {
+		t.Fatalf("expected one title above the desktop, got title %v, viewport %v, window %v", title, view, size)
+	}
+	if !w.Exists("id:title-signal") || !w.Exists("id:title-rate") || !w.Exists("id:title-fps") ||
+		!w.Exists("id:files") || !w.Exists("id:fullscreen") || w.Find("id:session-name").Text != "工作室" {
+		t.Fatal("missing title controls or status")
+	}
+	sendLayout(p, 0, 0, 1920, 1080, 42)
+	w.WaitFor("text:1920 × 1080", 3*time.Second)
+	a.Advance(1050 * time.Millisecond)
+	if !strings.Contains(w.Find("id:title-rate").Text, "Mbps") {
+		t.Fatal("the title should show a measured download rate after the first second")
+	}
+	if nsgotest.Target() != "" {
+		w.Screenshot("session-titlebar")
+	}
+	w.Press("id:session-info")
+	details := w.WaitFor("id:session-details", time.Second).Bounds()
+	if details.Origin.X > size.Width/3 || details.Origin.Y < view.Origin.Y || w.Find("id:address").Text != ln.Addr().String() ||
+		w.Find("id:viewport-y").Bounds() != view {
+		t.Fatalf("expected details under the left side of the title, got %v", details)
+	}
+	w.Press("id:session-info")
+	w.Press("id:more-menu")
+	w.Press("id:refresh-screen")
+	// Clicking controls in the title must not send remote pointer events.
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 7, 128, 4, 56})
+	w.Press("id:files")
+	p.Request(7)
+	if !w.Exists("id:files-backdrop") || w.Find("id:viewport-y").Bounds() != view {
+		t.Fatal("opening files from the title should overlay the same viewport")
+	}
+	p.FT(14, 0, 0, "")
+	w.Press("id:files")
+}
+
+func TestSessionTitleBarCompact(t *testing.T) {
+	name := strings.Repeat("工作室-Desktop-", 6)
+	a, ln := namedWindowTestCenter(t, name)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 3)
+	w := a.Surface("title:" + name)
+	w.WaitFor("id:more-menu", 4*time.Second)
+	desktopFrame(p)
+	w.WaitFor("text:2 × 2", 3*time.Second)
+	w.Resize(500, 360)
+	check := func(insets core.Edges) {
+		t.Helper()
+		info, more := w.Find("id:session-info").Bounds(), w.Find("id:more-menu").Bounds()
+		width := w.Find("id:session-titlebar").Frame.Size.Width
+		label := w.Find("id:session-name").Bounds()
+		if info.Origin.X < insets.Left || more.Origin.X+more.Size.Width > width-insets.Right ||
+			w.Find("id:files").Bounds().Origin.X-info.Origin.X-info.Size.Width < 44 ||
+			label.Size.Width <= 0 || label.Size.Height > sessionTitleHeight || label.Origin.X+label.Size.Width > w.Find("id:title-signal").Bounds().Origin.X ||
+			w.Find("id:viewport-y").Bounds().Origin.Y < insets.Top ||
+			w.Exists("id:title-resolution") || w.Exists("id:title-fps") || !w.Exists("id:title-signal") {
+			t.Fatalf("compact title with insets %v: name %v, info %v, more %v", insets, label, info, more)
+		}
+	}
+	if nsgotest.Target() != "" {
+		w.WaitUntil(3*time.Second, func() bool { return w.Find("id:session-titlebar").Frame.Size.Width < 550 })
+		check(core.Edges{})
+		w.Screenshot("session-titlebar-compact")
+		return
+	}
+	opts := a.Opened[len(a.Opened)-1]
+	if opts.TitleBar != core.TitleBarHidden || opts.TitleBarHeight != sessionTitleHeight ||
+		w.Find("id:session-titlebar").Props.WindowDrag != core.WindowDragOn || w.Find("id:session-info").Props.WindowDrag != core.WindowDragOff {
+		t.Fatal("expected a draggable custom title with interactive controls")
+	}
+	for _, insets := range []core.Edges{{Left: 78, Top: 38}, {Right: 138, Top: 38}, {Left: 40, Right: 72, Top: 42}} {
+		a.SetWindowEnvironment(name, func(e *core.Environment) { e.TitleBar = insets })
+		check(insets)
+		if w.Exists("id:title-rate") {
+			t.Fatal("expected the rate to collapse after the other readings")
+		}
+	}
+	w.Resize(1120, 740)
+	if w.Find("id:title-resolution").Text != "2 × 2" {
+		t.Fatal("title did not restore selected dimensions")
+	}
 }
 
 func TestFloatingToolbar(t *testing.T) {
@@ -58,7 +154,14 @@ func TestFloatingToolbar(t *testing.T) {
 	p := testpeer.Accept(t, ln, 3)
 	p.SetDeadline(time.Now().Add(30 * time.Second)) // Native screenshots and popups take several seconds.
 	w := a.Surface("title:工作室")
-	size := w.WaitFor("id:session-desktop", 4*time.Second).Frame.Size
+	w.WaitFor("id:fullscreen", 4*time.Second)
+	canvasID := w.Find("id:canvas").ID
+	w.Press("id:fullscreen")
+	if nsgotest.Target() == "" {
+		a.SetWindowEnvironment("工作室", func(e *core.Environment) { e.FullScreen = true })
+	}
+	w.WaitUntil(5*time.Second, func() bool { return !w.Exists("id:session-titlebar") })
+	size := w.Find("id:session-desktop").Frame.Size
 	viewport := w.Find("id:viewport-y").Frame
 	if w.Exists("id:session-toolbar") || viewport.Origin.Y != 0 || viewport.Size != size {
 		t.Fatalf("the hidden toolbar reserved space: desktop %v, viewport %v", size, viewport)
@@ -73,7 +176,9 @@ func TestFloatingToolbar(t *testing.T) {
 	if nsgotest.Target() != "" {
 		w.Screenshot("toolbar-hidden")
 	}
-	revealToolbar(a, w)
+	w.HoverAt("id:session-desktop", top)
+	a.Advance(toolbarRevealDelay + 150*time.Millisecond)
+	w.WaitFor("id:more-menu", time.Second)
 	bar := w.Find("id:session-toolbar").Frame
 	center := bar.Origin.X + bar.Size.Width/2
 	if center < top.X-1 || center > top.X+1 || bar.Size.Width > 220 || w.Find("id:viewport-y").Frame != viewport {
@@ -132,6 +237,14 @@ func TestFloatingToolbar(t *testing.T) {
 			t.Fatalf("remote drag mask %d: %x", mask, event)
 		}
 	}
+	w.HoverAt("id:session-desktop", top)
+	a.Advance(toolbarRevealDelay + 150*time.Millisecond)
+	w.Press("id:session-info")
+	a.SetWindowEnvironment("工作室", func(e *core.Environment) { e.FullScreen = false })
+	if !w.Exists("id:session-titlebar") || w.Exists("id:session-toolbar") || w.Exists("id:session-details") ||
+		w.Find("id:canvas").ID != canvasID || !w.Exists("role:button 全屏") {
+		t.Fatal("leaving fullscreen should restore the title and preserve the canvas without stale popups")
+	}
 }
 
 func TestSessionWindows(t *testing.T) {
@@ -146,9 +259,9 @@ func TestSessionWindows(t *testing.T) {
 		peer := testpeer.Accept(t, ln, 3)
 		peer.SetDeadline(time.Now().Add(30 * time.Second)) // Allow time for native menu and window transitions.
 		w := a.Surface("title:" + name)
-		revealToolbar(a, w)
-		if w.Exists("id:session-name") || w.Exists("text:"+name) || !w.Exists("id:session-info") || a.Exists("id:password") {
-			t.Fatal("a separate session window should show the name only in its native title")
+		w.WaitFor("id:more-menu", 4*time.Second)
+		if w.Find("id:session-name").Text != name || !w.Exists("id:session-info") || a.Exists("id:password") {
+			t.Fatal("a separate session window should identify its device in the title bar")
 		}
 		return w, peer
 	}
@@ -163,7 +276,7 @@ func TestSessionWindows(t *testing.T) {
 	}
 	refresh := func(w *nsgotest.Surface, peer testpeer.Peer) {
 		t.Helper()
-		revealToolbar(a, w)
+		w.WaitFor("id:more-menu", 4*time.Second)
 		w.Press("id:more-menu")
 		w.Press("id:refresh-screen")
 		peer.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
@@ -201,7 +314,6 @@ func TestSessionWindows(t *testing.T) {
 		t.Fatal("closing the center ended the app during a session")
 	}
 	windowAction(center, nsgotest.WindowHide)
-	revealToolbar(a, first)
 	first.Press("id:more-menu")
 	first.Press("id:show-center")
 	windowAction(center, nsgotest.WindowOrderFront)
@@ -217,7 +329,6 @@ func TestSessionWindows(t *testing.T) {
 	}
 	windowAction(center, nsgotest.WindowHide)
 	refresh(second, q)
-	revealToolbar(a, second)
 	second.Press("id:more-menu")
 	second.Press("id:disconnect")
 	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
@@ -308,7 +419,7 @@ func TestSessionWindowRememberedDevice(t *testing.T) {
 	closeSession := func(p testpeer.Peer) {
 		t.Helper()
 		w := a.Surface("title:工作室")
-		revealToolbar(a, w)
+		w.WaitFor("id:more-menu", 4*time.Second)
 		w.Press("id:more-menu")
 		w.Press("id:disconnect")
 		a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })

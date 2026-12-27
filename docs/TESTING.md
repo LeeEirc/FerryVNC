@@ -2,6 +2,21 @@
 
 本文记录 2026-12-25 至 27 日的验收结果。近期改动见[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5 和 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
 
+## 独立会话标题栏
+
+2026-12-27，使用本地模拟 VNC 服务端，在 macOS arm64、Windows Server 2019 x64 和 Ubuntu 24.04 amd64 上验证了独立会话标题栏、窄窗口、全屏浮栏、多会话和重试取消。Linux 分别在 X11/Openbox 和 Wayland/Weston 上通过。Windows 使用隔离会话，系统截图返回黑屏，测试时仅将截图改为 Direct2D 离屏读取。该系统使用不透明背景，未验证 Windows 11 的玻璃效果。
+
+- 从 2 × 2 切换到 1920 × 1080 后，标题栏同步显示远端分辨率。点击左侧状态、刷新画面和打开文件浮层均未挤压画面或向远端发送鼠标事件。
+- 500 × 360 窗口的长名称保持单行，系统按钮与三个操作图标互不遮挡。模拟环境另覆盖系统按钮左置、右置、两侧分布、最小化恢复及退出全屏后保留原画布。
+- 采样测试使用模拟时钟，检查标题栏与连接详情共用网络和帧率读数。原生测试中的静态桌面只用于检查布局与交互。
+
+在对应桌面系统运行以下命令，将 `macos` 替换为 `windows` 或 `linux` 可复测其他平台。窄窗口测试需要窗口管理器允许程序调整窗口大小。
+
+```sh
+go test -race -count=1 -run 'Test(SessionTitleBar.*|TitleMetrics|TitleRateAndLatency|FloatingToolbar|SessionWindows)$' ./internal/ui/desktop
+go tool nsgo test -target macos -run 'Test(SessionTitleBar.*|FloatingToolbar|SessionWindows|SessionWindowRetryAndCancel)$' ./internal/ui/desktop
+```
+
 ## 画面编码与更新调度
 
 ### 自适应编码、区域更新和真实服务端

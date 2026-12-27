@@ -203,13 +203,31 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	}
 	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
 		Children: []core.Node{fileReminder(cx, reminder, input.blur), content}}
-	info := identity.control(infoOpen, v.window == nil)
-	files := filesButton(p, key.ViewOnly)
+	files := filesButton(p, key.ViewOnly, false)
 	menuOpen := core.NewSignal(cx, false)
+	var title core.Node
 	if v.window != nil {
 		more.OnOpenChange = func(open bool, _ base.Reason) { menuOpen.Set(open) }
 		more.Children = append([]core.Node{desktopMenuItem("show-center", "设备中心", v.center.main.Focus)}, more.Children...)
+		identity.watchTitle(cx, infoOpen)
+		status := identity.titleControl(cx, infoOpen, func() string {
+			sz := input.geometry().Region.Size()
+			if sz.X == 0 {
+				return "—"
+			}
+			return fmt.Sprintf("%d × %d", sz.X, sz.Y)
+		})
+		tools := row(2, filesButton(p, key.ViewOnly, true), full, more)
+		tools.Desktop.WindowDrag, tools.Style.FlexShrink = core.WindowDragOff, core.NoShrink
+		title = sessionTitleBar(cx, status, core.View{Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(44)}}, tools)
+		// A system shortcut can also change modes with a popup open. Its
+		// old anchor is about to leave the tree.
+		core.Watch(cx, func() bool { return desktop.FullScreen(cx) }, func(bool) {
+			infoOpen.Set(false)
+			menuOpen.Set(false)
+		})
 	}
+	info := identity.control(infoOpen, v.window == nil)
 	divider := core.View{Class: "bg-text/15", Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Margin: core.Symmetric(0, 2)}}
 	bar := row(3, info, divider, files, full, more)
 	if v.window == nil {
@@ -225,5 +243,5 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	// The gaps between buttons belong to the toolbar, too.
 	bar.OnMouseDown = func(core.MouseButtonEvent) { input.blur() }
 	bar.OnWheel = func(core.WheelEvent) {}
-	return withFloatingToolbar(cx, surface, bar, v.window != nil, func() bool { return infoOpen.Get() || menuOpen.Get() })
+	return withSessionToolbar(cx, surface, bar, title, func() bool { return infoOpen.Get() || menuOpen.Get() })
 }

@@ -27,7 +27,7 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 		return w, p
 	}
 	press := func(w *nsgotest.Surface, action string) {
-		revealToolbar(a, w)
+		w.WaitFor("id:more-menu", 4*time.Second)
 		w.Press("id:more-menu")
 		w.Press("id:" + action)
 	}

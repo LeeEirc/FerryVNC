@@ -231,3 +231,69 @@ func TestFormatRate(t *testing.T) {
 		}
 	}
 }
+
+func TestTitleMetrics(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("advance the simulated UI clock")
+	}
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 3)
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:title-rate", 4*time.Second)
+	check := func(rate, fps string) {
+		t.Helper()
+		if got := w.Find("id:title-rate").Text; got != rate {
+			t.Fatalf("title download rate = %q, want %q", got, rate)
+		}
+		if got := w.Find("id:title-fps").Text; got != fps {
+			t.Fatalf("title frame rate = %q, want %q", got, fps)
+		}
+	}
+	check("—", "— FPS")
+	desktopFrame(p)
+	w.WaitUntil(time.Second, func() bool {
+		tiles := w.Find("id:canvas").Children
+		return len(tiles) == 1 && tiles[0].Image.Source.Pixels != nil
+	})
+	pixels := w.Find("id:canvas").Children[0].Image.Source.Pixels
+	a.Advance(1050 * time.Millisecond)
+	check("<0.1 Mbps", "1 FPS")
+	w.Press("id:session-info")
+	if w.Find("id:download-rate").Text != "20 B/s" || w.Find("id:frame-rate").Text != "1 FPS" {
+		t.Fatal("opening connection details should reuse the title sample")
+	}
+	a.Advance(1050 * time.Millisecond)
+	check("0 Mbps", "0 FPS")
+	if w.Find("id:download-rate").Text != "0 B/s" || w.Find("id:frame-rate").Text != "0 FPS" {
+		t.Fatal("details did not advance with the title")
+	}
+	w.Press("id:session-info")
+	check("0 Mbps", "0 FPS")
+	if w.Find("id:canvas").Children[0].Image.Source.Pixels != pixels {
+		t.Fatal("sampling replaced the remote frame")
+	}
+	a.SetWindowEnvironment("工作室", func(env *core.Environment) { env.Minimized = true })
+	a.Advance(3 * time.Second)
+	a.SetWindowEnvironment("工作室", func(env *core.Environment) { env.Minimized = false })
+	check("—", "— FPS")
+	a.Advance(1050 * time.Millisecond)
+	check("0 Mbps", "0 FPS")
+}
+
+func TestTitleRateAndLatency(t *testing.T) {
+	for n, want := range map[float64]string{
+		0: "0 Mbps", 120: "<0.1 Mbps", 12500: "0.1 Mbps",
+		125000: "1.0 Mbps", 1 << 20: "8.4 Mbps", 12500000: "100 Mbps",
+	} {
+		if got := formatMbps(n); got != want {
+			t.Errorf("formatMbps(%v) = %q, want %q", n, got, want)
+		}
+	}
+	for ms, want := range map[time.Duration]int{0: 4, 49: 4, 50: 3, 119: 3, 120: 2, 249: 2, 250: 1} {
+		if got := signalBars(ms * time.Millisecond); got != want {
+			t.Errorf("signalBars(%d ms) = %d, want %d", ms, got, want)
+		}
+	}
+}

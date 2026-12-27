@@ -27,6 +27,7 @@ func (c *deviceCenter) launch(p app.Profile, address string, opt session.Options
 	// Own windows on the long-lived root scope, never on a menu or drawer.
 	w := desktop.OpenWindow(c.cx, desktop.WindowOptions{
 		Title: p.DisplayName(), Width: 1120, Height: 740, Material: core.WindowMaterialPopover,
+		TitleBar: desktop.TitleBarHidden, TitleBarHeight: sessionTitleHeight,
 		Constraints: core.WindowConstraints{MinWidth: 500, MinHeight: 360},
 	}, func(cx *core.Scope) core.Node {
 		v := newViewer(cx)
@@ -66,10 +67,15 @@ func (v *viewer) sessionView(p app.Profile) core.Node {
 			if active := v.active.Get(); active.session != nil {
 				return v.desktop(cx, active.session, active.profile)
 			}
+			// Even during the handshake, keep the system controls and a drag
+			// handle clear of the connection and identity prompts.
+			handle := core.Show{When: func() bool { return !desktop.FullScreen(cx) }, Then: func(cx *core.Scope) core.Node {
+				return sessionTitleBar(cx)
+			}}
 			if warning := v.warning.Get(); warning != nil {
-				return v.identityPage(warning)
+				return core.Group{handle, v.identityPage(warning)}
 			}
-			return core.View{TestID: "connecting", Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+			return core.Group{handle, core.View{TestID: "connecting", Style: core.Style{FlexGrow: 1, Padding: core.All(24), Gap: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 				Children: []core.Node{
 					icon(lucide.Monitor(), 36, teal), core.Text{Content: p.DisplayName(), Class: ink, Style: deviceNameType(20)},
 					core.Text{Class: muted, Style: core.Style{FontSize: 13}, ContentFunc: func() string {
@@ -79,7 +85,7 @@ func (v *viewer) sessionView(p app.Profile) core.Node {
 						return "正在连接…"
 					}},
 					button("cancel", "取消连接", nil, v.cancelDial),
-				}}
+				}}}
 		}),
 	}}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
@@ -16,12 +17,12 @@ const (
 	toolbarHideDelay   = 380 * time.Millisecond
 )
 
-func withFloatingToolbar(cx *core.Scope, surface, bar core.View, autoHide bool, popupOpen func() bool) core.View {
+func withSessionToolbar(cx *core.Scope, surface, bar core.View, title core.Node, popupOpen func() bool) core.View {
 	bar.TestID, bar.Class = "session-toolbar", glassSurface
 	bar.Style = bar.Style.Merge(glassPopup(4, 15))
 	bar.Style.Position, bar.Style.Top, bar.Style.AlignSelf = core.Absolute, core.Pt(8), core.AlignCenter
 	bar.Style.BorderCurve = core.BorderCurveContinuous
-	if !autoHide {
+	if title == nil {
 		// Single-surface devices may have no pointer to trigger a hover.
 		surface.Children = append(surface.Children, bar)
 		return surface
@@ -38,13 +39,19 @@ func withFloatingToolbar(cx *core.Scope, surface, bar core.View, autoHide bool, 
 		edge = core.Bounds{Origin: core.Point{X: b.Size.Width/2 - 96}, Size: core.Size{Width: 192, Height: 14}}
 	}
 	surface.OnMouseMove = func(e core.MouseEvent) {
+		if !desktop.FullScreen(cx) {
+			return
+		}
 		bounds, mounted := barRef.Bounds()
 		overBar := mounted && bounds.Contains(e.PagePosition)
 		near.Set(overBar || e.PressedButton == core.MouseButtonNone && edge.Contains(e.Position))
 	}
 	surface.OnMouseLeave = func(core.MouseEvent) { near.Set(false) }
 	cx.Effect(func() {
-		if cx.Env().Lifecycle() != core.LifecycleActive {
+		if !desktop.FullScreen(cx) {
+			near.Set(false)
+			visible.Set(false)
+		} else if cx.Env().Lifecycle() != core.LifecycleActive {
 			near.Set(false)
 		}
 	})
@@ -69,8 +76,8 @@ func withFloatingToolbar(cx *core.Scope, surface, bar core.View, autoHide bool, 
 		cx.AfterFunc(delay, func() { visible.Set(show) })
 	})
 
-	bar.Ref = &barRef
-	surface.Children = append(surface.Children, core.Presence{When: visible.Get, Wait: true, Then: func(cx *core.Scope) core.Node {
+	bar.Ref, bar.Style.ZIndex = &barRef, 1
+	floating := core.Presence{When: visible.Get, Wait: true, Then: func(cx *core.Scope) core.Node {
 		enter, exit := core.FadeIn.Spec(), core.FadeOut.Spec()
 		enter.Timing.Duration, exit.Timing.Duration = 120*time.Millisecond, 100*time.Millisecond
 		motion := core.NewMotion(cx, &enter)
@@ -83,7 +90,16 @@ func withFloatingToolbar(cx *core.Scope, surface, bar core.View, autoHide bool, 
 			return core.Style{}
 		}
 		return bar
-	}})
+	}}
+	// Swap just the toolbar. The viewport, renderer, and file panel keep
+	// their identity, even when the fullscreen toolbar is mid-animation.
+	chrome := core.Dynamic(func(cx *core.Scope) core.Node {
+		if desktop.FullScreen(cx) {
+			return floating
+		}
+		return title
+	})
+	surface.Children = append([]core.Node{chrome}, surface.Children...)
 	return surface
 }
 
@@ -223,7 +239,7 @@ func inputActions(input *controls, clip desktopClipboard, readOnly bool) core.Gr
 	return append(items, sync, shortcuts)
 }
 
-func filesButton(p *filePanel, readOnly bool) base.Button {
+func filesButton(p *filePanel, readOnly, compact bool) base.Button {
 	files := toolbarButton("files", "文件", lucide.Folder(), func() { p.blur(); p.toggle() })
 	files.Selected = p.open.Get
 	files.Class += " selected:bg-secondary selected:text-accent"
@@ -234,9 +250,21 @@ func filesButton(p *filePanel, readOnly bool) base.Button {
 			files.Tooltip = text("只读模式下无法使用文件传输", 13, ink)
 		}
 	} else {
+		if compact {
+			files.Tooltip = core.Text{Class: ink, Style: metricType, ContentFunc: func() string {
+				if activity := p.activity(); activity != "" {
+					return "文件 · " + activity
+				}
+				return "文件"
+			}}
+		}
 		files.Children = append(files.Children, core.Show{When: func() bool {
 			return !p.open.Get() && p.activity() != ""
 		}, Then: func(*core.Scope) core.Node {
+			if compact {
+				return core.View{TestID: "file-activity", Class: "bg-accent", Style: core.Style{
+					Position: core.Absolute, Top: core.Pt(4), Right: core.Pt(4), Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3}}
+			}
 			return core.Text{TestID: "file-activity", ContentFunc: p.activity, Class: "text-accent", Style: core.Style{FontSize: 12}}
 		}})
 	}
