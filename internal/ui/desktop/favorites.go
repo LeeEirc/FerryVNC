@@ -64,8 +64,7 @@ func (c *deviceCenter) navigation(compact bool) core.View {
 	return nav
 }
 
-func (c *deviceCenter) header(compact bool) core.View {
-	title := core.Text{Class: ink, Style: pageType.Merge(core.Style{FlexGrow: 1}), ContentFunc: func() string { return sections[c.section.Get()].label }}
+func (c *deviceCenter) searchBox(focused *core.Signal[bool]) core.View {
 	search := field("device-search", "搜索名称或地址", c.query)
 	search.Label = "搜索设备"
 	search.Style.FlexGrow = 1
@@ -74,6 +73,12 @@ func (c *deviceCenter) header(compact bool) core.View {
 	search.Style.Padding = core.Symmetric(4, 0)
 	search.Style.FontSize = 13
 	search.Class = ink
+	if focused != nil {
+		search.AutoFocus = focused.GetUntracked()
+		search.OnFocus = func() { focused.Set(true) }
+		search.OnBlur = func() { focused.Set(false) }
+		search.Style.Height = core.Pt(28)
+	}
 	box := row(7, icon(lucide.Search(), 16, muted), search, core.Show{When: func() bool { return c.query.Get() != "" }, Then: func(*core.Scope) core.Node {
 		return iconButton("clear-search", "清空搜索", lucide.X(), func() { c.query.Set("") })
 	}})
@@ -82,6 +87,10 @@ func (c *deviceCenter) header(compact bool) core.View {
 	box.Style.CornerRadius = 9
 	box.Style.BorderWidth = 1
 	box.Class = "bg-surface/70 border-border/70 contrast-more:bg-surface focus-within:border-accent"
+	return box
+}
+
+func (c *deviceCenter) viewSwitcher() core.View {
 	choose := func(list bool) func() {
 		return func() {
 			if list == c.list.Get() {
@@ -100,12 +109,24 @@ func (c *deviceCenter) header(compact bool) core.View {
 	grid.Class = "text-text-muted hover:bg-surface-hover selected:bg-surface selected:text-accent"
 	list.Class = grid.Class
 	grid.Style.Padding = core.Symmetric(6, 10)
+	padding := core.Points(3)
+	if c.main != nil {
+		grid.Style.Padding = core.Symmetric(4, 8)
+		padding = 2
+	}
 	list.Style.Padding = grid.Style.Padding
 	switcher := row(2, grid, list)
 	switcher.Class = "bg-inset border-border/60"
-	switcher.Style.Padding = core.All(3)
+	switcher.Style.Padding = core.All(padding)
 	switcher.Style.CornerRadius = 9
 	switcher.Style.BorderWidth = 1
+	return switcher
+}
+
+// Single-surface layouts have no desktop title bar to host these actions.
+func (c *deviceCenter) header(compact bool) core.View {
+	title := core.Text{Class: ink, Style: pageType.Merge(core.Style{FlexGrow: 1}), ContentFunc: func() string { return sections[c.section.Get()].label }}
+	box, switcher := c.searchBox(nil), c.viewSwitcher()
 	add := primary(button("add-device", "添加设备", lucide.Plus(), c.addDevice))
 	add.Style.Padding = core.Symmetric(9, 14)
 	add.Style.CornerRadius = 8
@@ -131,8 +152,15 @@ func (c *deviceCenter) library(cx *core.Scope, compact bool) core.Node {
 	if compact {
 		padding = 14
 	}
-	body := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 18, Padding: core.All(padding)}, Children: []core.Node{
-		c.header(compact),
+	insets := core.All(padding)
+	var header core.Node
+	if c.main == nil {
+		header = c.header(compact)
+	} else {
+		insets.Top = 18
+	}
+	body := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 18, Padding: insets}, Children: []core.Node{
+		header,
 		core.Show{When: func() bool { return c.notice.Get() != "" }, Then: func(*core.Scope) core.Node {
 			return row(6, core.Text{TestID: "center-notice", Class: danger, Style: core.Style{FontSize: 13, FlexGrow: 1, FlexBasis: core.Pt(0)}, ContentFunc: c.notice.Get}, iconButton("dismiss-notice", "关闭提示", lucide.X(), func() { c.notice.Set("") }))
 		}},

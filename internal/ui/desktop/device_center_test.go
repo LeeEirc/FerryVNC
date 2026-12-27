@@ -10,17 +10,21 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func exampleDevices() []app.Profile {
+	return []app.Profile{
+		{ID: "g", Name: "工作室 Mac", Host: "studio.local", Port: "5900", User: "eric", Auth: rfb.AuthApple, Starred: true},
+		{ID: "b", Name: "开发环境", Host: "dev.example.net", Port: "5901", User: "alex", Files: true, LastConnected: 1777622400},
+		{ID: "c", Name: "设计工作站", Host: "design.local", Port: "5900", Auth: rfb.AuthVNC, Starred: true},
+		{ID: "n", Name: "测试机", Host: "192.0.2.35", Port: "5900", ViewOnly: true},
+		{ID: "a", Name: "构建服务器", Host: "build.local", Port: "5902", Auth: rfb.AuthRA2ne256},
+		{ID: "f", Name: "家庭电脑", Host: "home.local", Port: "5900", LastConnected: 1777708800},
+	}
+}
+
 func TestDeviceCenterViews(t *testing.T) {
 	var list bool
 	a := startUI(t, func(cx *core.Scope) core.Node {
-		c := newDeviceCenter(cx, []app.Profile{
-			{ID: "g", Name: "工作室 Mac", Host: "studio.local", Port: "5900", User: "eric", Auth: rfb.AuthApple, Starred: true},
-			{ID: "b", Name: "开发环境", Host: "dev.example.net", Port: "5901", User: "alex", Files: true, LastConnected: 1777622400},
-			{ID: "c", Name: "设计工作站", Host: "design.local", Port: "5900", Auth: rfb.AuthVNC, Starred: true},
-			{ID: "n", Name: "测试机", Host: "192.0.2.35", Port: "5900", ViewOnly: true},
-			{ID: "a", Name: "构建服务器", Host: "build.local", Port: "5902", Auth: rfb.AuthRA2ne256},
-			{ID: "f", Name: "家庭电脑", Host: "home.local", Port: "5900", LastConnected: 1777708800},
-		}, nil)
+		c := newDeviceCenter(cx, exampleDevices(), nil)
 		c.save = func([]app.Profile) error { return nil }
 		c.saveView = func(v bool) error { list = v; return nil }
 		return c.view()

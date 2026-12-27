@@ -17,6 +17,7 @@ type deviceCenter struct {
 	devices       *core.Signal[[]app.Profile]
 	page          *core.Signal[connectionPage]
 	main          *core.Window
+	toolsLeft     *core.Signal[core.Points]
 	section       *core.Signal[app.DeviceSection]
 	query, notice *core.Signal[string]
 	list          *core.Signal[bool]
@@ -55,6 +56,7 @@ func newDeviceCenter(cx *core.Scope, profiles []app.Profile, err error) *deviceC
 		c.save = func([]app.Profile) error { return err }
 	}
 	if c.main != nil {
+		c.toolsLeft = core.NewSignal(cx, core.Points(0))
 		c.main.OnClosing(cx, func(e *core.WindowClosing) {
 			if len(c.windows.Get()) > 0 {
 				e.Cancel()
@@ -78,8 +80,12 @@ func (c *deviceCenter) view() core.Node {
 		}
 		// Reflow only when a breakpoint changes. Keep the form mounted
 		// independently so a resize cannot reset its input focus.
-		compact := core.NewMemo(cx, func() bool { return cx.Env().Window().Width < 650 })
-		return core.Group{core.Dynamic(func(cx *core.Scope) core.Node { return c.library(cx, compact.Get()) }), core.Dynamic(c.drawer)}
+		compact := core.NewMemo(cx, func() bool { return c.main == nil && cx.Env().Window().Width < 650 })
+		var title core.Node
+		if c.main != nil {
+			title = c.titleBar(cx)
+		}
+		return core.Group{title, core.Dynamic(func(cx *core.Scope) core.Node { return c.library(cx, compact.Get()) }), core.Dynamic(c.drawer)}
 	})
 	return core.View{ClassFunc: func() string { return windowBackground(c.cx) }, Style: windowStyle, Children: []core.Node{content}}
 }
@@ -102,11 +108,18 @@ func (c *deviceCenter) drawer(cx *core.Scope) core.Node {
 	}
 	panel := glassPopup(0, 0)
 	panel.Width, panel.MaxWidth = core.Pt(438), core.Pct(100)
-	return core.Modal{Role: core.RoleDialog, Label: "设备", Style: core.Style{Direction: core.Row, Background: core.RGBA(0x0b1928, .16)},
-		OnRequestClose: func(string) { closeDrawer() }, Children: []core.Node{
-			core.View{Style: grow, OnPress: func(core.PressEvent) { closeDrawer() }},
-			core.View{Class: glassSurface, Style: panel, Children: []core.Node{body}},
-		}}
+	var handle core.Node
+	if c.main != nil {
+		handle = c.drawerTitleBar(cx, closeDrawer)
+	}
+	return core.Modal{Role: core.RoleDialog, Label: "设备", OnRequestClose: func(string) { closeDrawer() },
+		Children: []core.Node{handle, core.View{
+			Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0), Background: core.RGBA(0x0b1928, .16)},
+			Children: []core.Node{
+				core.View{Style: grow, OnPress: func(core.PressEvent) { closeDrawer() }},
+				core.View{TestID: "device-drawer", Class: glassSurface, Style: panel, Children: []core.Node{body}},
+			},
+		}}}
 }
 
 func (c *deviceCenter) addDevice() {

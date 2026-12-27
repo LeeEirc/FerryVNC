@@ -2,32 +2,13 @@ package desktop
 
 import (
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
 const sessionTitleHeight core.Points = 38
 
-// The window manager may put controls on either side, or split them. Use
-// the same insets for layout and for deciding which metrics will fit.
-func titlePadding(cx *core.Scope) core.Edges {
-	controls, safe := desktop.TitleBar(cx), core.Insets(cx)
-	return core.Edges{Top: safe.Top, Left: controls.Left + safe.Left + 8, Right: controls.Right + safe.Right + 8}
-}
-
 func sessionTitleBar(cx *core.Scope, children ...core.Node) core.View {
-	return core.View{
-		TestID: "session-titlebar", Class: "bg-surface/40 contrast-more:bg-surface text-text",
-		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
-		StyleFunc: func() core.Style {
-			padding := titlePadding(cx)
-			return core.Style{
-				Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink,
-				Height: core.Pt(max(sessionTitleHeight, desktop.TitleBar(cx).Top) + padding.Top), Padding: padding,
-			}
-		},
-		Children: children,
-	}
+	return windowTitleBar(cx, "session-titlebar", sessionTitleHeight, children...)
 }
 
 func (info sessionInfo) titleControl(cx *core.Scope, open *core.Signal[bool], resolution func() string) core.Node {
@@ -50,10 +31,7 @@ func (info sessionInfo) titleControl(cx *core.Scope, open *core.Signal[bool], re
 			Style: metricType.Merge(core.Style{MinWidth: core.Pt(width), FlexShrink: core.NoShrink})}
 	}
 	ifFits := func(minimum core.Points, item core.Node) core.Node {
-		return core.Show{When: func() bool {
-			p := titlePadding(cx)
-			return cx.Env().Window().Width-p.Left-p.Right >= minimum
-		}, Then: func(*core.Scope) core.Node { return item }}
+		return core.Show{When: func() bool { return titleWidth(cx) >= minimum }, Then: func(*core.Scope) core.Node { return item }}
 	}
 	down := row(2, icon(lucide.ArrowDown(), 13, muted), metric("title-rate", func() string { return info.title.Get().mbps }, 66))
 	down.Style.FlexShrink = core.NoShrink

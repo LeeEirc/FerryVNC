@@ -11,6 +11,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -18,7 +19,7 @@ func windowTestCenter(t *testing.T) (*nsgotest.App, net.Listener) {
 	return namedWindowTestCenter(t, "工作室")
 }
 
-func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listener) {
+func desktopTestCenter(t *testing.T, profiles []app.Profile) *nsgotest.App {
 	t.Helper()
 	opts := []nsgotest.Option{nsgotest.Size(1120, 740)}
 	switch nsgotest.Target() {
@@ -28,6 +29,20 @@ func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listen
 	default:
 		t.Skip("requires desktop windows")
 	}
+	return nsgotest.StartApp(t, func(cx *core.Scope) {
+		cx.SetMainView(func(cx *core.Scope) core.Node {
+			// StartApp has no nsgo.WindowTitleBar option.
+			desktop.SetTitleBar(cx, desktop.TitleBarHidden, CenterTitleHeight)
+			c := newDeviceCenter(cx, profiles, nil)
+			c.save = func([]app.Profile) error { return nil }
+			c.saveView = func(bool) error { return nil }
+			return c.view()
+		})
+	}, opts...)
+}
+
+func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listener) {
+	t.Helper()
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -41,14 +56,7 @@ func namedWindowTestCenter(t *testing.T, name string) (*nsgotest.App, net.Listen
 		{ID: "a", Name: name, Host: host, Port: port, Files: true},
 		{ID: "b", Name: "测试机", Host: host, Port: port},
 	}
-	a := nsgotest.StartApp(t, func(cx *core.Scope) {
-		cx.SetMainView(func(cx *core.Scope) core.Node {
-			c := newDeviceCenter(cx, profiles, nil)
-			c.save = func([]app.Profile) error { return nil }
-			return c.view()
-		})
-	}, opts...)
-	return a, ln
+	return desktopTestCenter(t, profiles), ln
 }
 
 func TestSessionTitleBar(t *testing.T) {

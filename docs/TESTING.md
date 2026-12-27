@@ -2,6 +2,17 @@
 
 本文记录 2026-12-25 至 27 日的验收结果。近期改动见[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5 和 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
 
+## 设备中心标题栏
+
+2026-12-27，在 macOS arm64、Windows Server 2019 x64、Linux amd64 的 X11/Openbox 和 Wayland/Weston 环境验证设备中心。普通窗口和窄窗口均保留左侧导航，搜索、视图切换和添加按钮保持单行。打开详情、编辑、添加与快速连接抽屉后，面板从标题栏下沿展开。点击变暗的工具区只关闭抽屉。Linux 另测深色外观和左置系统按钮。Windows 隔离会话通过 Direct2D 离屏读取截图，未验证 Windows 11 的玻璃效果。
+
+模拟测试另覆盖系统按钮双侧分布、搜索收起与展开、窗口缩放和进入全屏时保留查询及未保存的表单。原生测试需允许调整窗口大小，可将 `macos` 替换为 `windows` 或 `linux`。
+
+```sh
+go test -race -count=1 -run 'TestDeviceCenter(TitleBar.*|Views)$' ./internal/ui/desktop
+go tool nsgo test -target macos -run 'Test(DeviceCenterTitleBar.*|SessionTitleBar|SessionWindows)$' ./internal/ui/desktop
+```
+
 ## 独立会话标题栏
 
 2026-12-27，使用本地模拟 VNC 服务端，在 macOS arm64、Windows Server 2019 x64 和 Ubuntu 24.04 amd64 上验证了独立会话标题栏、窄窗口、全屏浮栏、多会话和重试取消。Linux 分别在 X11/Openbox 和 Wayland/Weston 上通过。Windows 使用隔离会话，系统截图返回黑屏，测试时仅将截图改为 Direct2D 离屏读取。该系统使用不透明背景，未验证 Windows 11 的玻璃效果。
