@@ -139,15 +139,20 @@ func (b videoBatch) send(c *rfb.Conn) error {
 
 type VideoStatus struct {
 	rfb.FrameStats
+	Started, Pending, Combined                    uint64
+	PendingJPEG                                   int
 	Continuous, SupportsContinuous, SupportsFence bool
 	FenceRTT, Interval                            time.Duration
 }
 
 func (s *Session) VideoStatus() VideoStatus {
 	status := VideoStatus{FrameStats: s.conn.FrameStats()}
+	status.Started = s.conn.UpdatesStarted()
+	status.PendingJPEG = s.conn.PendingJPEG()
 	status.SupportsContinuous, status.SupportsFence = s.conn.UpdateSupport()
 	status.FenceRTT, _ = s.conn.FenceRTT()
 	s.mu.Lock()
+	status.Pending, status.Combined = s.pendingUpdates, s.combinedUpdates
 	status.Continuous, status.Interval = s.video.active, s.frameInterval
 	s.mu.Unlock()
 	return status

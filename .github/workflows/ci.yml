@@ -108,7 +108,24 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
-        run: go tool nsgo build -target "${{ matrix.target }}" -version "$VERSION" -build-number "$GITHUB_RUN_NUMBER"
+        run: |
+          scripts/build.sh "${{ matrix.target }}" -version "$VERSION" -build-number "$GITHUB_RUN_NUMBER"
+          app="dist/FerryVNC-$VERSION-${{ matrix.target }}"
+          # Exercise the shipped binary with cgo disabled. Keep the probe
+          # outside the app so the installer's signed files stay intact.
+          probe=build/check
+          mkdir -p "$probe"
+          case "${{ runner.os }}" in
+            macOS)
+              mkdir -p "$probe/Contents/Frameworks" "$probe/Contents/MacOS"
+              cp "$app/FerryVNC.app/Contents/Frameworks/libturbojpeg.dylib" "$probe/Contents/Frameworks/"
+              probe="$probe/Contents/MacOS" ;;
+            Windows) cp "$app/turbojpeg.dll" "$probe/" ;;
+            Linux)   cp "$app/libturbojpeg.so" "$probe/" ;;
+          esac
+          CGO_ENABLED=0 go test -c -o "$probe/decoder.exe" ./internal/turbojpeg
+          "$probe/decoder.exe" -test.v -test.run '^TestDecoder$' | tee build/decoder.log
+          grep -q '^--- PASS: TestDecoder ' build/decoder.log
       - uses: actions/upload-artifact@v7
         with:
           name: FerryVNC-${{ needs.prepare.outputs.version }}-${{ matrix.target }}

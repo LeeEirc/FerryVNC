@@ -12,14 +12,13 @@ import (
 )
 
 type sessionInfo struct {
-	profile    app.Profile
-	diagnostic *core.Signal[string]
-	files      *filePanel
-	clip       desktopClipboard
-	dimensions func() string
-	started    time.Time
-	presented  *uint64
-	submitTime *time.Duration
+	profile      app.Profile
+	diagnostic   *core.Signal[string]
+	files        *filePanel
+	clip         desktopClipboard
+	dimensions   func() string
+	started      time.Time
+	presentation *presentationStats
 }
 
 func (info sessionInfo) control(open *core.Signal[bool], showName bool) core.Node {

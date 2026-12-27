@@ -65,7 +65,7 @@ type renderSettings struct {
 	mode display.Mode
 }
 
-func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(*display.Frame, *core.CustomCursor, bool, time.Time)) {
+func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(*display.Frame, *core.CustomCursor, bool, time.Time, time.Time)) {
 	var prev *display.Frame
 	var cursor *core.CustomCursor
 	var shape *byte
@@ -135,7 +135,7 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		}
 		// Drain before taking the frame lock. Any newer changes will be
 		// included in the next snapshot even if decoding races this one.
-		dirty := s.TakeDamage()
+		dirty, updates := s.TakeUpdates()
 		if prev == nil && len(dirty) == 0 {
 			continue // An initial pointer shape alone is not the first frame.
 		}
@@ -158,10 +158,11 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		}
 		// Only count remote pixel updates presented to the UI. A local zoom,
 		// scroll or cursor-only update can also require a presentation.
-		updated := frame != prev && len(dirty) > 0
+		updated := frame != prev && updates > 0
 		prev = frame
 		shown := make(chan struct{})
-		cx.Post(func() { present(frame, cursor, updated, start); close(shown) })
+		posted := time.Now()
+		cx.Post(func() { present(frame, cursor, updated, start, posted); close(shown) })
 		select {
 		case <-s.Done():
 			return

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -97,7 +98,10 @@ func (a *pixelCounts) add(code int32, jpeg bool, pixels int) {
 type FrameStats struct {
 	Requested       EncodingQuality
 	Bytes           uint64        // cumulative, pixel updates only
+	Updates         uint64        // fully decoded pixel updates
 	Receive, Decode time.Duration // last pixel update, excluding idle time
+	JPEGDecoder     string        // actual backend for the last update containing JPEG
+	JPEGWorkers     int           // widest batch during that update
 	latest, total   pixelCounts
 }
 
@@ -119,9 +123,14 @@ func (s FrameStats) Encodings() (primary string, others []string) {
 }
 
 type videoStats struct {
-	mu    sync.Mutex
-	stats FrameStats
+	started atomic.Uint64
+	mu      sync.Mutex
+	stats   FrameStats
 }
+
+// UpdatesStarted counts the first pixel header, before reading its data.
+// Cursor-only and layout-only messages do not affect the rate.
+func (c *Conn) UpdatesStarted() uint64 { return c.video.started.Load() }
 
 func (c *Conn) FrameStats() FrameStats {
 	c.video.mu.Lock()
@@ -133,6 +142,10 @@ func (c *Conn) recordFrame(elapsed time.Duration, pixels pixelCounts) {
 	c.video.mu.Lock()
 	defer c.video.mu.Unlock()
 	stats := &c.video.stats
+	stats.Updates++
+	if c.batch.backend != "" {
+		stats.JPEGDecoder, stats.JPEGWorkers = c.batch.backend, max(1, c.batch.peak)
+	}
 	stats.Bytes += c.input.bytes - uint64(c.r.Buffered())
 	stats.Receive, stats.Decode = c.input.wait, elapsed-c.input.wait
 	stats.latest = pixels

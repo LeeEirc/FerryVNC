@@ -140,6 +140,7 @@ type Conn struct {
 	// Only the reader touches these.
 	decoder pixelDecoder
 	jpeg    JPEGDecoder
+	batch   jpegBatch
 	events  []Event
 }
 

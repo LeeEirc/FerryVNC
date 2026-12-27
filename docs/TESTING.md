@@ -4,6 +4,42 @@
 
 ## 画面编码与更新调度
 
+### Tight JPEG 解码与分块刷新
+
+2026-12-27，在 Apple M2 上对比 `185af40` 与新版。旧版本只补入同一份基准测试。每个分辨率使用相同的渐变与线条图案，以 480 × 270 分块，JPEG 质量 85。表中为三轮中位数，计入 RFB 解析、解码和写入帧缓冲区，不含网络、界面转换和屏幕绘制。
+
+| 整屏更新 | 旧版串行 Go | 并行 Go | 随包 TurboJPEG 3.2.2 |
+| --- | ---: | ---: | ---: |
+| 1920 × 1080 | 20.95 ms | 6.42 ms | 1.55 ms |
+| 3840 × 2160 | 86.10 ms | 26.08 ms | 7.64 ms |
+
+单独测试将 3840 × 2160 画面适配到 1120 × 640、像素比 1 的视口。整屏转换中位数从 10.58 ms 降至 1.89 ms，局部滚动从 1.09 ms 降至 0.18 ms。为保持交给原生界面的像素不可变，整屏快照仍分配约 8.36 MB。以上数据无法直接换算成远程桌面的实际显示帧率。
+
+macOS arm64、Linux arm64 和 Linux x64 均使用随包库运行解码测试。Linux arm64 容器还验证了缺库和无效动态库两种回退路径。Windows x64 已检查安装包内的 DLL 和许可文件，原生解码测试交由 Windows 发布任务运行。
+
+在 Debian 13 x64、4 个逻辑处理器的 Xeon Platinum 上，用同一份 Linux 测试程序对比无库自动回退和加载 DEB 内的库。每轮至少 500 ms，三轮中位数如下。另用 `no_turbojpeg` 构建独立复测，99 项 RFB 测试全部通过。
+
+| 整屏更新 | 并行 Go 回退 | 随包 TurboJPEG 3.2.2 |
+| --- | ---: | ---: |
+| 1920 × 1080 | 20.50 ms | 7.79 ms |
+| 3840 × 2160 | 86.84 ms | 28.65 ms |
+
+macOS arm64 和 Debian 13 x64 均通过 328 项常规测试，另有 6 项 macOS 原生窗口测试通过。两项需要独立 x11vnc 服务的测试在 1920 × 1080 虚拟桌面单独运行，覆盖首帧、键鼠、缩放和文件面板。
+
+- Ubuntu 24.04 x64 容器中，从 DEB 解出的应用能打开主窗口。GTK 4.14.5 下 5 项原生窗口测试通过，性能详情显示 TurboJPEG。x11vnc 0.9.16 下 0 字节至 100 MiB 的 7 种大小文件均通过往返校验。
+- Ubuntu 26.04 arm64 容器中验证了 0 字节至 1 MiB 文件往返。
+
+```sh
+go test -run '^TestJPEG' -cpu 1,4,8 ./internal/rfb
+go test -run '^$' -bench '^BenchmarkTightJPEG$' -benchmem -benchtime=700ms -count=3 ./internal/rfb
+go test -tags no_turbojpeg -run '^$' -bench '^BenchmarkTightJPEG$' -benchmem -benchtime=700ms -count=3 ./internal/rfb
+go test -run '^$' -bench '^BenchmarkFrame4K$' -benchmem -benchtime=500ms -count=3 ./internal/display
+```
+
+默认基准会查找本机的 TurboJPEG。要对照随包版本，可按[发布工作流](../.github/workflows/ci.yml)的目录结构放置动态库，通过 `go test -c` 将 RFB 测试程序编译到应用可执行文件对应的位置，使用 `-test.run '^$' -test.bench '^BenchmarkTightJPEG$'` 运行。先用同目录下的解码测试程序确认 `TestDecoder` 通过且未跳过。
+
+### 服务端互通
+
 2026-12-27，在 Ubuntu 26.04 arm64 隔离容器中，以 800 × 600、24 位色深显示渐变图案，依次请求自动初始画质、流畅、省流、高清、流畅和自动初始画质。每次切换后手动全刷并在左上角绘制色块，检查完整画面和后续增量更新。
 
 | 服务端 | 实际编码 | 更新方式 |

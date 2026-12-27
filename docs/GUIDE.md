@@ -97,7 +97,9 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 点击工具栏左侧的 ⓘ 打开「连接信息」，可查看实际使用的 RFB 版本、服务端扩展、认证方式和加密状态。选择「连接诊断」还可查看主编码和更新方式。一次更新混用多种编码时，以最近一次更新中累计像素面积最大的编码为主。
 
 - **协商详情** 对照服务端声明的版本和认证选项、客户端设置与实际选择。若发生 UltraVNC `AuthContinue`、VeNCrypt 或 Tight 协商，还会列出后续选项。这里也会显示已识别的显示器、切屏、分辨率调整、文件传输和 UTF-8 剪贴板能力。
-- **性能详情** 查看其他已用编码、请求画质、连续推送与 Fence 支持情况、帧率和各阶段耗时。JPEG 等级从 0 到 9，越高表示期望画质越好，仅供服务端参考。读取等待只统计处理更新期间从连接读取数据的时间，渲染提交不含显示器扫描输出。
+- **性能详情** 查看其他已用编码、请求画质、连续推送与 Fence 支持情况、帧率和各阶段耗时。收到 Tight JPEG 后显示最近实际使用的解码器和并行路数。JPEG 请求等级从 0 到 9，越高表示期望画质越好，仅供服务端参考。
+
+接收、解码和提交速率分别统计每秒开始读取的画面更新、完整解码的更新和提交给界面的画面。多次更新可以合并提交。已合并是本次连接的累计数，待提交是还未取出绘制的更新数。帧间隔 P95 和 P99 取自最近 120 个提交间隔，积累 100 个样本后显示，空闲一秒后重新采样。读取等待只统计处理更新期间从连接读取数据的时间。渲染提交包括转换、界面排队和更新界面的时间，不含显示器扫描输出。
 
 握手失败时，错误提示下的「协商详情」可查看失败阶段和已收到的认证选项。诊断文本可选中复制，不包含地址、用户名、密码或服务端返回的原始错误文本。
 
@@ -217,13 +219,17 @@ go tool nsgo doctor
 go tool nsgo dev
 ```
 
-按目标平台选择构建命令。macOS 在本机原生构建。
+运行 `scripts/build.sh` 默认打包本机版本，发布工作流也使用这个脚本。安装包自带 [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.2)，无需用户另行安装。首次构建时脚本下载官方组件并核验 SHA-256，后续会复用 `build/turbojpeg-3.2.2/` 中通过校验的缓存。
 
 | 平台 | 构建命令 | 安装包 |
 | --- | --- | --- |
-| macOS arm64 | `go tool nsgo build -target macos_arm64` | DMG |
-| Linux x64、arm64 | `go tool nsgo build -target linux_x64,linux_arm64` | DEB、Arch 包、AppImage |
-| Windows x64 | `go tool nsgo build -target windows_x64` | EXE |
+| macOS arm64 | `scripts/build.sh macos_arm64` | DMG |
+| Linux x64、arm64 | `scripts/build.sh linux_x64,linux_arm64` | DEB、Arch 包、AppImage |
+| Windows x64 | `scripts/build.sh windows_x64` | EXE |
+
+使用 Bash 运行脚本。macOS 目标在 Mac 上构建，Linux 目标需要 `ar` 和支持 xz 的 `tar`，Windows 目标需要 `7z` 或 `7zz`（Windows 上可用 Git Bash）。直接运行 `go tool nsgo build` 可构建不附带解码库的开发版。
+
+客户端通过 purego 优先加载随包的 TurboJPEG，macOS 和 Linux 也会查找系统安装路径。库不可用或原生解码失败时回退到 Go 标准库。仅测试 Go 解码路径可运行 `CGO_ENABLED=0 go test -tags no_turbojpeg ./...`。单独关闭 cgo 仍可使用 TurboJPEG。
 
 应用位于 `dist/FerryVNC-<版本>-<目标>/`。macOS 可打开 `FerryVNC.app`，Linux 可直接运行 `FerryVNC`。安装包和 SHA-256 校验文件位于 `dist/releases/`。当前安装包未做发行签名或公证。
 
@@ -242,3 +248,4 @@ go tool nsgo dev
 - [internal/app](../internal/app) 负责设备保存、搜索、收藏、最近连接、身份确认和重连策略。[internal/display](../internal/display) 负责帧率调节、画面分块、缩放和坐标换算。以上各包均不依赖 NSGo。
 - [internal/ui/desktop](../internal/ui/desktop) 实现 NSGo 桌面界面，负责窗口、控件、键鼠事件、系统剪贴板、文件选择器和画面绘制。替换框架时，可在 [main.go](../main.go) 中接入新的界面包，复用上述逻辑。
 - 界面和构建工具使用 [NSGo v0.7.0](https://github.com/nsgo-dev/nsgo/tree/v0.7.0)（Apache-2.0），图标使用内置 Lucide（ISC，部分图标 MIT）。构建目录的 `THIRD_PARTY_NOTICES.txt` 收录依赖声明。
+- [libjpeg-turbo 许可说明](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.2/LICENSE.md)。This software is based in part on the work of the Independent JPEG Group.

@@ -362,7 +362,10 @@ func TestCoalescedFrames(t *testing.T) {
 		t.Fatal("notifications must coalesce")
 	}
 	<-s.Frames()
-	dirty := s.TakeDamage()
+	dirty, updates := s.TakeUpdates()
+	if updates != 2 || s.pendingUpdates != 0 || s.combinedUpdates != 1 {
+		t.Fatal("incorrect update coalescing counters")
+	}
 	if len(dirty) != 2 || dirty[0] != a || dirty[1] != b || len(s.TakeDamage()) != 0 {
 		t.Fatal("lost or stale damage", dirty)
 	}
@@ -372,9 +375,35 @@ func TestCoalescedFrames(t *testing.T) {
 	if dirty[0] != a || dirty[1] != b {
 		t.Fatal("renderer-owned data was overwritten")
 	}
-	next := s.TakeDamage()
-	if len(next) > 256 || !a.In(next[0]) || !b.In(next[0]) {
-		t.Fatal("failed to compact pending changes")
+	next, updates := s.TakeUpdates()
+	if updates != 400 || s.combinedUpdates != 400 {
+		t.Fatal("compaction changed update count")
+	}
+	if len(next) > 256 || !slices.Contains(next, a) || !slices.Contains(next, b) {
+		t.Fatal("compaction lost or merged distant changes", next)
+	}
+}
+
+func TestSparseDamage(t *testing.T) {
+	// Include pending changes from before a resize and a rectangle that
+	// spans multiple buckets. Leave the middle monitor unchanged.
+	left := image.Rect(3, 2, 1910, 10)
+	rects := []image.Rectangle{left}
+	for i := range 700 {
+		x := 4000 + i%16
+		rects = append(rects, image.Rect(x, i, x+1, i+1))
+	}
+	got := appendDamage([]image.Rectangle{left}, rects[1:])
+	if len(got) > 256 {
+		t.Fatalf("unbounded pending damage: %d", len(got))
+	}
+	if slices.ContainsFunc(got, image.Rect(1920, 0, 3840, 1080).Overlaps) {
+		t.Fatal("damage leaked onto unchanged monitor")
+	}
+	for _, r := range rects {
+		if !slices.ContainsFunc(got, r.In) {
+			t.Fatal("lost damage", r)
+		}
 	}
 }
 

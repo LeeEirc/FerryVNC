@@ -46,6 +46,8 @@ type Session struct {
 	workers              sync.WaitGroup
 	frames               chan struct{}
 	damage               []image.Rectangle
+	pendingUpdates       uint64
+	combinedUpdates      uint64
 	screens              []rfb.Screen
 	layoutChanged        chan struct{}
 	resizing             *resizeRequest
@@ -266,15 +268,31 @@ func (s *Session) Frame(f func([]byte, int, int)) { s.conn.Frame(f) }
 // Frames coalesces notifications, so retaining just the last update would
 // lose rectangles whenever the decoder runs ahead of the display.
 func (s *Session) TakeDamage() []image.Rectangle {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	dirty := s.damage
-	s.damage = nil
+	dirty, _ := s.TakeUpdates()
 	return dirty
 }
 
-func (s *Session) redraw(rects []image.Rectangle) {
+// TakeUpdates counts pixel messages separately from cursor/resize events.
+func (s *Session) TakeUpdates() ([]image.Rectangle, uint64) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	dirty, updates := s.damage, s.pendingUpdates
+	if updates > 1 {
+		s.combinedUpdates += updates - 1
+	}
+	s.damage, s.pendingUpdates = nil, 0
+	return dirty, updates
+}
+
+func (s *Session) redraw(rects []image.Rectangle) {
+	s.invalidate(rects, len(rects) > 0)
+}
+
+func (s *Session) invalidate(rects []image.Rectangle, pixels bool) {
+	s.mu.Lock()
+	if pixels {
+		s.pendingUpdates++
+	}
 	// Keep a fired timer in place so we probe at most once per connection.
 	if len(rects) > 0 && s.probeTimer != nil && s.probeTimer.Stop() {
 		s.probeTimer = nil
@@ -282,24 +300,49 @@ func (s *Session) redraw(rects []image.Rectangle) {
 	if len(rects) > 0 && !s.downloading {
 		s.answerProbe = nil
 	}
-	// Bound the backlog even if no renderer is attached.
-	if len(s.damage)+len(rects) > 256 {
-		var bounds image.Rectangle
-		for _, r := range s.damage {
-			bounds = bounds.Union(r)
-		}
-		for _, r := range rects {
-			bounds = bounds.Union(r)
-		}
-		s.damage = []image.Rectangle{bounds}
-	} else {
-		s.damage = append(s.damage, rects...)
-	}
+	s.damage = appendDamage(s.damage, rects)
 	s.mu.Unlock()
 	select {
 	case s.frames <- struct{}{}:
 	default:
 	}
+}
+
+// Bound the backlog without joining sparse changes on distant screens into
+// a single full-desktop repaint. Bucket by origin and retain the entire
+// rectangle in its bucket, including any part that spans other cells.
+func appendDamage(pending, incoming []image.Rectangle) []image.Rectangle {
+	if len(pending)+len(incoming) <= 256 {
+		return append(pending, incoming...)
+	}
+	// After compaction leave room for another burst before bucketing again.
+	const side = 12
+	var cells [side * side]image.Rectangle
+	var bounds image.Rectangle
+	batches := [2][]image.Rectangle{pending, incoming}
+	for _, batch := range batches {
+		for _, r := range batch {
+			bounds = bounds.Union(r)
+		}
+	}
+	w, h := (bounds.Dx()+side-1)/side, (bounds.Dy()+side-1)/side
+	for _, batch := range batches {
+		for _, r := range batch {
+			if r.Empty() {
+				continue
+			}
+			p := r.Min.Sub(bounds.Min)
+			i := p.Y/h*side + p.X/w
+			cells[i] = cells[i].Union(r)
+		}
+	}
+	pending = pending[:0]
+	for _, r := range cells {
+		if !r.Empty() {
+			pending = append(pending, r)
+		}
+	}
+	return pending
 }
 
 func (s *Session) Cursor() rfb.CursorEvent {
@@ -362,7 +405,7 @@ func (s *Session) receive() {
 		case rfb.UpdateEvent:
 			s.redraw(e.Rects)
 		case rfb.ResizeEvent:
-			s.redraw([]image.Rectangle{image.Rect(0, 0, e.Width, e.Height)})
+			s.invalidate([]image.Rectangle{image.Rect(0, 0, e.Width, e.Height)}, false)
 		case rfb.LayoutEvent:
 			s.updateLayout(e)
 		case rfb.MonitorInfoEvent:

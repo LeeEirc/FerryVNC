@@ -1,12 +1,16 @@
 package desktop
 
 import (
+	"bytes"
 	"encoding/binary"
+	"image"
+	"image/jpeg"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/turbojpeg"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -26,10 +30,79 @@ func TestVideoReportWaitingForPixels(t *testing.T) {
 			t.Fatal("compact rows should update while performance details stay closed")
 		}
 		a.Press("id:video-details")
-		if !strings.Contains(a.Find("id:frame-report").Text, "连续推送  未确认") {
-			t.Fatal("performance details should distinguish unconfirmed push support")
+		report := a.Find("id:frame-report").Text
+		if !strings.Contains(report, "连续推送  未确认") || strings.Contains(report, "JPEG 解码") {
+			t.Fatal("unexpected capabilities or JPEG decoder before JPEG", report)
+		}
+		if nsgotest.Target() == "" && !strings.Contains(report, "接收 1 · 解码 1 · 提交 1 FPS") {
+			t.Fatal("missing frame delivery rates", report)
 		}
 	})
+}
+
+func TestVideoReportJPEG(t *testing.T) {
+	a, p := mockDesktop(t)
+	p.SetDeadline(time.Now().Add(15 * time.Second))
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatal(err)
+	}
+	wire := binary.AppendUvarint([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 7, 0x90}, uint64(buf.Len()))
+	p.Send(append(wire, buf.Bytes()...))
+	p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+	waitForPeerFrame(a)
+	withSessionInfo(a, func() {
+		a.Press("id:protocol-diagnostics")
+		if a.Find("id:frame-encoding").Text != "Tight JPEG" || a.Exists("id:frame-report") {
+			t.Fatal("JPEG summary should stay compact")
+		}
+		a.Press("id:video-details")
+		want := "Go"
+		if dec, err := turbojpeg.New(); err == nil {
+			want = "TurboJPEG"
+			dec.Close()
+		}
+		report := a.Find("id:frame-report").Text
+		if !strings.Contains(report, "JPEG 解码  "+want) || !strings.Contains(report, "请求  24 位 · 压缩 6/9 · 无损") {
+			t.Fatal("actual JPEG backend must be independent of requested quality", report)
+		}
+		if nsgotest.Target() != "" {
+			a.ScrollIntoView("id:frame-report")
+			a.Screenshot("jpeg-decoder")
+		}
+	})
+}
+
+func TestPresentationIntervals(t *testing.T) {
+	var p presentationStats
+	now := time.Unix(100, 0)
+	record := func(gap time.Duration) {
+		now = now.Add(gap)
+		p.record(now, now.Add(-22*time.Millisecond), 19*time.Millisecond)
+	}
+	record(0)
+	for i := 1; i <= 100; i++ {
+		record(time.Duration(i) * time.Millisecond)
+	}
+	if p95, p99 := p.percentiles(); p95 != 95*time.Millisecond || p99 != 99*time.Millisecond {
+		t.Fatal(p95, p99)
+	}
+	for range 120 {
+		record(17 * time.Millisecond)
+	}
+	var m sessionMetrics
+	m.video.Interval, m.video.Bytes = time.Second/60, 1024
+	m.video.JPEGDecoder, m.video.JPEGWorkers = "TurboJPEG", 4
+	got := frameReport(m, &p)
+	for _, want := range []string{"P95 17.0 ms", "P99 17.0 ms", "界面排队", "TurboJPEG · 4 路"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %s in %s", want, got)
+		}
+	}
+	record(2 * time.Second)
+	if p95, p99 := p.percentiles(); p95 != 0 || p99 != 0 {
+		t.Fatal("idle period counted as a missed frame")
+	}
 }
 
 func TestVideoReport(t *testing.T) {

@@ -5,53 +5,57 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Sample once per summary tick while diagnostics are visible. Keep the
 // actual encoding separate from the compression and JPEG preferences.
 func (info sessionInfo) videoReport(metrics *core.Signal[sessionMetrics]) core.Node {
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		status := core.NewMemo(cx, func() session.VideoStatus {
-			metrics.Get()
-			return info.files.s.VideoStatus()
-		})
-		encoding := infoRow("编码", core.Text{TestID: "frame-encoding", ContentFunc: func() string {
-			primary, _ := status.Get().Encodings()
-			if primary == "" {
-				return "等待首帧"
-			}
-			return primary
-		}})
-		update := infoRow("更新", core.Text{TestID: "frame-update", ContentFunc: func() string {
-			if status.Get().Continuous {
-				return "连续推送"
-			}
-			return "增量请求"
-		}})
-		details := core.Text{TestID: "frame-report", Class: ink, Selectable: core.SelectableOn,
-			Style: core.Style{FontSize: 12, LineHeight: 18, FontVariant: core.FontTabularNums},
-			ContentFunc: func() string {
-				return frameReport(status.Get(), metrics.Get().fps, *info.submitTime)
-			}}
-		return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-			encoding, update, detailDisclosure("video-details", "性能详情", details),
+	encoding := infoRow("编码", core.Text{TestID: "frame-encoding", ContentFunc: func() string {
+		primary, _ := metrics.Get().video.Encodings()
+		if primary == "" {
+			return "等待首帧"
+		}
+		return primary
+	}})
+	update := infoRow("更新", core.Text{TestID: "frame-update", ContentFunc: func() string {
+		if metrics.Get().video.Continuous {
+			return "连续推送"
+		}
+		return "增量请求"
+	}})
+	details := core.Text{TestID: "frame-report", Class: ink, Selectable: core.SelectableOn,
+		Style: core.Style{FontSize: 12, LineHeight: 18, FontVariant: core.FontTabularNums},
+		ContentFunc: func() string {
+			return frameReport(metrics.Get(), info.presentation)
 		}}
-	})
+	return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+		encoding, update, detailDisclosure("video-details", "性能详情", details),
+	}}
 }
 
-func frameReport(status session.VideoStatus, fps string, submit time.Duration) string {
+func frameReport(m sessionMetrics, p *presentationStats) string {
+	status := m.video
 	_, others := status.Encodings()
 	var lines []string
 	if len(others) != 0 {
 		lines = append(lines, "其他编码  "+strings.Join(others, "、"))
 	}
-	jpeg := "关闭"
-	if status.Requested.JPEG >= 0 {
-		jpeg = fmt.Sprintf("%d/9", status.Requested.JPEG)
+	if status.JPEGDecoder != "" {
+		decoder := "JPEG 解码  " + status.JPEGDecoder
+		if status.JPEGWorkers > 1 {
+			decoder += fmt.Sprintf(" · %d 路", status.JPEGWorkers)
+		}
+		lines = append(lines, decoder)
 	}
-	lines = append(lines, fmt.Sprintf("请求  24 位 · 压缩 %d/9 · JPEG %s", status.Requested.Compression, jpeg))
+	if status.PendingJPEG != 0 {
+		lines = append(lines, fmt.Sprintf("JPEG 处理中  %d 块", status.PendingJPEG))
+	}
+	quality := "无损"
+	if status.Requested.JPEG >= 0 {
+		quality = fmt.Sprintf("JPEG %d/9", status.Requested.JPEG)
+	}
+	lines = append(lines, fmt.Sprintf("请求  24 位 · 压缩 %d/9 · %s", status.Requested.Compression, quality))
 	if !status.Continuous {
 		push := "未确认"
 		if status.SupportsContinuous {
@@ -67,15 +71,36 @@ func frameReport(status session.VideoStatus, fps string, submit time.Duration) s
 		}
 	}
 	lines = append(lines, "Fence  "+fence)
-	rate := "帧率  " + fps
+	if m.rates != "" {
+		lines = append(lines, m.rates)
+	}
+	rate := fmt.Sprintf("已合并 %d · 待提交 %d", status.Combined, status.Pending)
 	if status.Interval > 0 {
 		rate += fmt.Sprintf(" · 上限 %.0f FPS", float64(time.Second)/float64(status.Interval))
 	}
 	lines = append(lines, rate)
+	if p95, p99 := p.percentiles(); p95 > 0 {
+		lines = append(lines, "帧间隔  P95 "+milliseconds(p95)+" · P99 "+milliseconds(p99))
+	}
 	if status.Bytes > 0 {
 		lines = append(lines, "读取等待  "+milliseconds(status.Receive)+" · 解码合成  "+milliseconds(status.Decode))
-		if submit > 0 {
-			lines = append(lines, "渲染提交  "+milliseconds(submit))
+		if p.submit > 0 {
+			lines = append(lines, "渲染提交  "+milliseconds(p.submit)+" · 排队 "+milliseconds(p.wait))
+		}
+		// A slow sample indicates a stage to inspect, not the cause of a stall.
+		if peak := max(status.Receive, status.Decode, p.submit); status.Interval > 0 && peak > status.Interval {
+			stage := "画面转换与提交"
+			switch peak {
+			case status.Receive:
+				stage = "数据读取"
+			case status.Decode:
+				stage = "解码与合成"
+			default:
+				if p.wait > p.submit/2 {
+					stage = "界面排队"
+				}
+			}
+			lines = append(lines, "最近耗时较高  "+stage)
 		}
 	}
 	return strings.Join(lines, "\n")

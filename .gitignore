@@ -2,5 +2,6 @@
 /FerryVNC-Codex.zip
 .DS_Store
 /build/
+/nsgo-natives.yaml
 .nsgo/
 dist/

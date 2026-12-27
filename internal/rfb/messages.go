@@ -127,6 +127,8 @@ func (c *Conn) update() error {
 	started := time.Now()
 	var pixels pixelCounts
 	var pipelined bool
+	var startedPixels bool
+	defer c.batch.finish()
 	c.input.measuring = !c.filesOnly
 	c.input.bytes = 1 + uint64(c.r.Buffered()) // include the message type
 	c.input.wait = 0
@@ -153,6 +155,12 @@ func (c *Conn) update() error {
 		if code == -224 {
 			break
 		} // LastRect
+		// CopyRect and resize in particular must see all earlier writes.
+		if code != 7 && c.batch.count != 0 {
+			if err := c.flushJPEG(); err != nil {
+				return err
+			}
+		}
 		switch code {
 		case -239: // RichCursor
 			cur, err := c.cursor(x, y, w, h)
@@ -189,6 +197,10 @@ func (c *Conn) update() error {
 			if w == 0 || h == 0 || x+w > c.width || y+h > c.height {
 				return invalid("rectangle (%d,%d) %dx%d outside desktop", x, y, w, h)
 			}
+			if !startedPixels {
+				c.video.started.Add(1)
+				startedPixels = true
+			}
 			// A valid pixel header consumes the previous request. Let the
 			// asynchronous writer request its successor while this payload
 			// is still arriving. Never advance a second time for this update.
@@ -204,14 +216,26 @@ func (c *Conn) update() error {
 				}
 				jpeg = control[0]>>4 == 9
 			}
-			if code == 1 {
+			rect := image.Rect(x, y, x+w, y+h)
+			switch {
+			case jpeg && c.jpeg == nil:
+				if err := c.queueJPEG(rect); err != nil {
+					return err
+				}
+			case code == 1:
 				if err := c.copyRect(x, y, w, h); err != nil {
 					return err
 				}
-			} else {
+			default:
+				if err := c.flushJPEG(); err != nil {
+					return err
+				}
 				pix, err := c.decoder.decode(c.r, code, w, h, c.jpeg)
 				if err != nil {
 					return err
+				}
+				if jpeg {
+					c.batch.backend = "Custom"
 				}
 				c.paint(pix, x, y, w, h)
 				if code == 6 || code == 7 || code == 16 {
@@ -219,11 +243,14 @@ func (c *Conn) update() error {
 				}
 			}
 			pixels.add(code, jpeg, w*h)
-			damage = append(damage, image.Rect(x, y, x+w, y+h))
+			damage = append(damage, rect)
 		}
 	}
 	if c.filesOnly && c.probeUpdates.Add(-1) == 0 {
 		return nil
+	}
+	if err := c.flushJPEG(); err != nil {
+		return err
 	}
 	if len(damage) > 0 {
 		c.recordFrame(time.Since(started), pixels)

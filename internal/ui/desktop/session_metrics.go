@@ -2,29 +2,68 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
+
+// Measure UI submissions, not physical scan-out. Ignore idle gaps and sort
+// a copy of the rolling window only when performance details are visible.
+type presentationStats struct {
+	count        uint64
+	last         time.Time
+	submit, wait time.Duration
+	intervals    [120]time.Duration
+	used, next   int
+}
+
+func (p *presentationStats) record(now, start time.Time, wait time.Duration) {
+	gap := now.Sub(p.last)
+	if gap >= time.Second {
+		p.used, p.next = 0, 0
+	} else if gap > 0 {
+		p.intervals[p.next] = gap
+		p.next = (p.next + 1) % len(p.intervals)
+		p.used = min(p.used+1, len(p.intervals))
+	}
+	p.count++
+	p.submit, p.wait, p.last = now.Sub(start), wait, now
+}
+
+func (p *presentationStats) percentiles() (time.Duration, time.Duration) {
+	if p.used < 100 {
+		return 0, 0
+	}
+	samples := p.intervals
+	slices.Sort(samples[:p.used])
+	return samples[(95*p.used-1)/100], samples[(99*p.used-1)/100]
+}
 
 // Each popover owns its baseline. Time spent with the popover closed
 // never dilutes a rate, and sampling needs no extra framebuffer requests.
 type sessionSample struct {
 	at                        time.Time
 	received, sent, presented uint64
+	started, decoded          uint64
 }
 
 type sessionMetrics struct {
 	duration, network, down, up, fps string
+	video                            session.VideoStatus
+	rates                            string
 }
 
 func (info sessionInfo) sample(now time.Time, previous sessionSample) (sessionSample, sessionMetrics) {
 	s := info.files.s
 	received, sent := s.Traffic()
-	current := sessionSample{now, received, sent, *info.presented}
+	video := s.VideoStatus()
+	current := sessionSample{now, received, sent, info.presentation.count, video.Started, video.Updates}
 	seconds := int(now.Sub(info.started) / time.Second)
 	m := sessionMetrics{
+		video:    video,
 		duration: fmt.Sprintf("%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60),
 		network:  proxyName(info.profile.Proxy.Kind),
 		down:     "—", up: "—", fps: "— FPS",
@@ -39,6 +78,8 @@ func (info sessionInfo) sample(now time.Time, previous sessionSample) (sessionSa
 		m.down = formatRate(float64(rx) / dt)
 		m.up = formatRate(float64(tx) / dt)
 		m.fps = fmt.Sprintf("%.0f FPS", float64(current.presented-previous.presented)/dt)
+		m.rates = fmt.Sprintf("接收 %.0f · 解码 %.0f · 提交 %s",
+			float64(current.started-previous.started)/dt, float64(current.decoded-previous.decoded)/dt, m.fps)
 	}
 	// A protocol echo traverses the complete route. A TCP sample to a
 	// proxy would describe only the first hop, so omit it there.

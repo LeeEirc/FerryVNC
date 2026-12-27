@@ -24,7 +24,7 @@ func testTilePixels(t *testing.T, size image.Point, region image.Rectangle) {
 		v := Viewport{Width: 180, Height: 180, PixelRatio: ratio, Region: region}
 		f := (*Frame)(nil).Update(p, size, v, nil)
 		half := ratio == 1
-		want := rgba(p, size.X, region, half)
+		want := referenceRGBA(p, size.X, region, half)
 		got := image.NewRGBA(want.Bounds())
 		for i, r := range TileRects(region.Size()) {
 			at := r.Min
@@ -36,6 +36,73 @@ func testTilePixels(t *testing.T, size image.Point, region image.Rectangle) {
 		}
 		if !bytes.Equal(got.Pix, want.Pix) {
 			t.Fatalf("mismatch at ratio %g", ratio)
+		}
+	}
+}
+
+// Independent scalar conversion for checking packed color arithmetic.
+func referenceRGBA(p []byte, width int, r image.Rectangle, half bool) *image.RGBA {
+	step := 1
+	if half {
+		step = 2
+	}
+	out := image.NewRGBA(image.Rect(0, 0, (r.Dx()+step-1)/step, (r.Dy()+step-1)/step))
+	dst := out.Pix
+	for y := r.Min.Y; y < r.Max.Y; y += step {
+		for x := r.Min.X; x < r.Max.X; x += step {
+			for c := range 3 {
+				total := 0
+				for j := range step {
+					for i := range step {
+						at := min(y+j, r.Max.Y-1)*width + min(x+i, r.Max.X-1)
+						total += int(p[4*at+2-c])
+					}
+				}
+				dst[c] = byte((total + step*step/2) / (step * step))
+			}
+			dst[3] = 255
+			dst = dst[4:]
+		}
+	}
+	return out
+}
+
+func TestTilePatches(t *testing.T) {
+	// Both monitor origin and dimensions are odd. Exercise single pixels,
+	// seams, the last row/column and multiple writes inside one tile.
+	region := image.Rect(5, 9, tileEdge+24, tileEdge+30)
+	size := region.Max.Add(image.Pt(3, 7))
+	for _, ratio := range []float32{1, 2} {
+		p := make([]byte, size.X*size.Y*4)
+		for i := range p {
+			p[i] = byte(i*89 + i/17)
+		}
+		v := Viewport{Width: 180, Height: 180, PixelRatio: ratio, Region: region}
+		before := (*Frame)(nil).Update(p, size, v, nil)
+		original := bytes.Clone(p)
+		seam := region.Min.Add(image.Pt(tileEdge, 7))
+		changes := []image.Rectangle{
+			image.Rect(-1, -1, 2, 3).Add(seam),
+			image.Rect(0, 0, 1, 1).Add(region.Min.Add(image.Pt(5, tileEdge+7))),
+			image.Rect(-1, -1, 0, 0).Add(region.Max),
+			image.Rect(-3, -9, 0, -8).Add(region.Max),
+		}
+		for _, r := range changes {
+			for y := r.Min.Y; y < r.Max.Y; y++ {
+				for x := r.Min.X; x < r.Max.X; x++ {
+					p[4*(y*size.X+x)] ^= 255
+				}
+			}
+		}
+		after := before.Update(p, size, v, changes)
+		for i, r := range TileRects(region.Size()) {
+			tile := r.Add(region.Min)
+			if !bytes.Equal(after.Tiles[i].Pix, referenceRGBA(p, size.X, tile, ratio == 1).Pix) {
+				t.Fatalf("bad patch in tile %d at ratio %g", i, ratio)
+			}
+			if !bytes.Equal(before.Tiles[i].Pix, referenceRGBA(original, size.X, tile, ratio == 1).Pix) {
+				t.Fatalf("mutated previous tile %d at ratio %g", i, ratio)
+			}
 		}
 	}
 }
@@ -140,16 +207,18 @@ func TestTileUpdates(t *testing.T) {
 func BenchmarkFrame4K(b *testing.B) {
 	size := image.Pt(3840, 2160)
 	p := make([]byte, size.X*size.Y*4)
-	view := Viewport{Width: 1120, Height: 640, PixelRatio: 1}
 	for _, tc := range []struct {
-		name string
-		rect image.Rectangle
+		name  string
+		ratio float32
+		rect  image.Rectangle
 	}{
-		{"full", image.Rectangle{Max: size}},
-		{"scroll", image.Rect(580, 412, 1450, 1010)},
-		{"caret", image.Rect(32, 32, 34, 48)},
+		{"full", 1, image.Rectangle{Max: size}},
+		{"scroll", 1, image.Rect(580, 412, 1450, 1010)},
+		{"caret", 1, image.Rect(32, 32, 34, 48)},
+		{"full2x", 2, image.Rectangle{Max: size}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
+			view := Viewport{Width: 1120, Height: 640, PixelRatio: tc.ratio}
 			frame := (*Frame)(nil).Update(p, size, view, nil)
 			b.ReportAllocs()
 			for b.Loop() {
@@ -166,7 +235,7 @@ func TestSmallText(t *testing.T) {
 		p := bytes.Repeat([]byte{255, 255, 255, 0}, 6)
 		clear(p[column*4 : column*4+4])
 		clear(p[(column+3)*4 : (column+3)*4+4])
-		got := rgba(p, 3, image.Rect(0, 0, 3, 2), true)
+		got := (tileChange{tile: image.Rect(0, 0, 3, 2)}).convert(p, 3, true, nil)
 		if !bytes.Equal(got.Pix, []byte{128, 128, 128, 255, 255, 255, 255, 255}) {
 			t.Fatal(got.Pix)
 		}
@@ -175,7 +244,7 @@ func TestSmallText(t *testing.T) {
 
 func TestFrozenPixels(t *testing.T) {
 	b := []byte{11, 22, 33, 0}
-	img := rgba(b, 1, image.Rect(0, 0, 1, 1), false)
+	img := (tileChange{tile: image.Rect(0, 0, 1, 1)}).convert(b, 1, false, nil)
 	b[0] = 99
 	if !bytes.Equal(img.Pix, []byte{33, 22, 11, 255}) {
 		t.Fatal(img.Pix)

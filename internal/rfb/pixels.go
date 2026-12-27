@@ -300,11 +300,7 @@ func (d *pixelDecoder) decodeTight(r *bufio.Reader, p pixelRect, decodeJPEG JPEG
 	if err != nil {
 		return err
 	}
-	for i := range d.tight {
-		if control&(1<<i) != 0 {
-			d.tight[i] = zStream{}
-		}
-	}
+	d.resetTight(control)
 	mode := control >> 4
 	switch mode {
 	case 8:
@@ -315,7 +311,11 @@ func (d *pixelDecoder) decodeTight(r *bufio.Reader, p pixelRect, decodeJPEG JPEG
 		p.fill(color[0])
 		return nil
 	case 9:
-		return p.jpeg(r, decodeJPEG)
+		data, err := readJPEG(r, nil, p.w, p.h)
+		if err != nil {
+			return err
+		}
+		return p.jpeg(data, decodeJPEG)
 	}
 	if mode > 7 {
 		return invalid("unsupported Tight mode %d", mode)
@@ -367,20 +367,33 @@ func (d *pixelDecoder) decodeTight(r *bufio.Reader, p pixelRect, decodeJPEG JPEG
 	return d.inflate.block(r, n, &d.tight[mode&3], read)
 }
 
-func (p pixelRect) jpeg(r *bufio.Reader, decode JPEGDecoder) error {
+func (d *pixelDecoder) resetTight(control byte) {
+	for i := range d.tight {
+		if control&(1<<i) != 0 {
+			d.tight[i] = zStream{}
+		}
+	}
+}
+
+func readJPEG(r *bufio.Reader, buf []byte, w, h int) ([]byte, error) {
 	n, err := tightLength(r)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	data := make([]byte, n)
+	data := resizeBytes(buf, n)
 	if _, err = io.ReadFull(r, data); err != nil {
-		return err
+		return nil, err
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width != p.w || cfg.Height != p.h {
-		return invalid("invalid Tight JPEG header or dimensions")
+	if err != nil || cfg.Width != w || cfg.Height != h {
+		return nil, invalid("invalid Tight JPEG header or dimensions")
 	}
+	return data, nil
+}
+
+func (p pixelRect) jpeg(data []byte, decode JPEGDecoder) error {
 	var img image.Image
+	var err error
 	if decode == nil {
 		img, err = jpeg.Decode(bytes.NewReader(data))
 	} else {
