@@ -47,18 +47,40 @@ func pair(b []byte, x, y int) []byte {
 	return binary.BigEndian.AppendUint16(b, uint16(y))
 }
 
-func regionRequest(r image.Rectangle, incremental bool) []byte {
+// ScreenRegion resolves an ExtendedDesktopSize screen against the latest
+// decoded layout, even if its event is still queued behind an earlier frame.
+// An empty rectangle always means the entire desktop.
+func (c *Conn) ScreenRegion(id uint32) image.Rectangle {
+	c.display.RLock()
+	defer c.display.RUnlock()
+	if len(c.layout) > 1 {
+		for _, screen := range c.layout {
+			if screen.ID == id {
+				return screen.Rect
+			}
+		}
+	}
+	return image.Rectangle{}
+}
+
+// FramebufferUpdateRequest and EnableContinuousUpdates share a wire layout.
+// Recheck the bounds in case a resize invalidated the queued rectangle.
+func (c *Conn) regionMessage(kind byte, flag bool, r image.Rectangle) []byte {
+	w, h := c.Size()
+	screen := image.Rect(0, 0, w, h)
+	if r.Empty() || !r.In(screen) {
+		r = screen
+	}
 	b := make([]byte, 2, 10)
-	b[0] = 3
-	if incremental {
+	b[0] = kind
+	if flag {
 		b[1] = 1
 	}
 	return pair(pair(b, r.Min.X, r.Min.Y), r.Dx(), r.Dy())
 }
 
 func (c *Conn) updateRequest(incremental bool) []byte {
-	w, h := c.Size()
-	return regionRequest(image.Rect(0, 0, w, h), incremental)
+	return c.regionMessage(3, incremental, image.Rectangle{})
 }
 
 func (c *Conn) RequestChanges() error { return c.send(c.updateRequest(true)) }
@@ -67,12 +89,14 @@ func (c *Conn) Refresh() error        { return c.send(c.updateRequest(false)) }
 // RefreshRegion requests fresh pixels without changing the continuous
 // subscription. A concurrent resize can invalidate the queued rectangle.
 func (c *Conn) RefreshRegion(r image.Rectangle) error {
-	w, h := c.Size()
-	screen := image.Rect(0, 0, w, h)
-	if r.Empty() || !r.In(screen) {
-		r = screen
-	}
-	return c.send(regionRequest(r, false))
+	return c.RequestRegion(r, false)
+}
+
+// RequestRegion sends one pull request. An empty rectangle selects all screens.
+func (c *Conn) RequestRegion(r image.Rectangle, incremental bool) error {
+	c.tx.Lock()
+	defer c.tx.Unlock()
+	return c.sendLocked(c.regionMessage(3, incremental, r))
 }
 
 func (c *Conn) Key(keysym uint32, down bool) error {

@@ -14,6 +14,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 var ErrSeparateDownloads = errors.New("建立独立下载连接时桌面已断开，请检查服务端是否允许多个连接")
@@ -97,7 +98,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
 	cfg := rfb.Config{
-		QueueUpdate: s.queueFrame, Report: opt.Report,
+		QueueUpdate: s.queueFrame, AllowCopyRect: s.allowCopyRect, Report: opt.Report,
 		Traffic: &s.traffic,
 		Auth:    opt.Auth,
 		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
@@ -138,7 +139,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		return nil, err
 	}
 	s.conn = conn
-	initial := display.Quality(conn.FrameStats().Requested)
+	initial := conn.FrameStats().Requested
 	s.video = videoControl{allowPush: true, desired: initial, sent: initial}
 	unverified := conn.Negotiated().AnonymousTLS() || conn.Negotiated().MSLogon()
 	if _, ok := conn.RA2Identity(); ok || unverified {
@@ -286,6 +287,7 @@ func (s *Session) TakeUpdates() ([]image.Rectangle, uint64) {
 // The reader may already be decoding a later update by the time the UI runs.
 type UpdateCost struct {
 	Updates, Bytes  uint64
+	Areas           video.Areas
 	Receive, Decode time.Duration
 	FirstReady      time.Time
 }
@@ -312,11 +314,12 @@ func (s *Session) invalidate(rects []image.Rectangle, pixels bool, lossy image.R
 	}
 	s.mu.Lock()
 	if pixels {
-		s.noteLossy(lossy)
+		s.notePixels(lossy, rects)
 		if s.pendingCost.Updates == 0 {
 			s.pendingCost.FirstReady = time.Now()
 		}
 		s.pendingCost.Updates++
+		stats.AddAreas(&s.pendingCost.Areas)
 		s.pendingCost.Bytes += stats.Bytes - s.lastPixelBytes
 		s.lastPixelBytes = stats.Bytes
 		s.pendingCost.Receive += stats.Receive

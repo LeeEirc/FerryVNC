@@ -119,6 +119,7 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 	// Count network and decoding time toward the interval. Leave the request
 	// queued while waiting, so input, a resize or a refresh can go first.
 	interval := s.frameInterval
+	wakeAt := s.video.regionDeadline
 	var due time.Time
 	if request && !full && !probe && video.repair.Empty() && interval > 0 {
 		now := time.Now()
@@ -143,9 +144,12 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 			}
 		}
 		request = wait <= 0
-		if !request && timer != nil {
-			timer.Reset(wait)
+		if !request && (wakeAt.IsZero() || now.Add(wait).Before(wakeAt)) {
+			wakeAt = now.Add(wait)
 		}
+	}
+	if timer != nil && !wakeAt.IsZero() {
+		timer.Reset(time.Until(wakeAt))
 	}
 	if request {
 		s.wantUpdate, s.wantFull = false, false
@@ -173,13 +177,11 @@ func (s *Session) writeBatch(timer *time.Timer) error {
 	// During a separate download the last frame may still be in flight.
 	// Ask for changes after input without waiting for that round trip.
 	if request || probe || !video.repair.Empty() {
-		send := s.conn.RequestChanges
-		if full {
-			send = s.conn.Refresh
-		} else if !video.repair.Empty() {
-			send = func() error { return s.conn.RefreshRegion(video.repair) }
+		region := video.region
+		if !full && !video.repair.Empty() {
+			region, full = video.repair, true
 		}
-		if err := send(); err != nil {
+		if err := s.conn.RequestRegion(region, !full); err != nil {
 			s.cancel(err)
 			return err
 		}

@@ -9,8 +9,8 @@ import (
 func TestFixedQuality(t *testing.T) {
 	for mode, want := range map[Mode]Quality{
 		HighDefinition: {Compression: 6, JPEG: -1},
-		Smooth:         {Compression: 2, JPEG: 8},
-		DataSaver:      {Compression: 8, JPEG: 4},
+		Smooth:         {Compression: 2, JPEG: 8, Fine: 90, Chroma: "4:4:4"},
+		DataSaver:      {Compression: 8, JPEG: 4, Fine: 55, Chroma: "4:2:0"},
 	} {
 		q := NewQualityController(mode)
 		if got := mode.Quality(); got != want {

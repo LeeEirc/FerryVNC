@@ -14,6 +14,10 @@ import (
 // never trigger an endless stream of non-incremental requests.
 const maxLosslessRepairs = 3
 
+// A non-incremental request must return pixels even on an idle desktop.
+// Do not leave the viewer frozen if a peer ignores subrectangle requests.
+const regionRefreshTimeout = 5 * time.Second
+
 // Protected by Session.mu. Only the serialized desktop writer changes the
 // subscription and sends update requests. It never blocks the frame reader.
 type videoControl struct {
@@ -24,13 +28,56 @@ type videoControl struct {
 	nextProbe                           time.Time
 	lossy, covered                      image.Rectangle
 	repairsLeft                         int
+	selected                            *rfb.Screen
+	region                              image.Rectangle
+	regionDeadline                      time.Time
+	regionFailed                        bool
 }
 
 type videoBatch struct {
 	replies                      []rfb.FenceRequestEvent
 	probe, subscribe, on, change bool
 	quality                      display.Quality
-	repair                       image.Rectangle
+	region, repair               image.Rectangle
+}
+
+// SetVideoRegion selects an advertised ExtendedDesktopSize screen. Empty or
+// stale geometry restores the desktop. Keep the ID so a move or resize can be
+// handled before the UI has consumed the new layout.
+func (s *Session) SetVideoRegion(r image.Rectangle) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := &s.video
+	var selected *rfb.Screen
+	if !v.regionFailed && len(s.screens) > 1 {
+		for i := range s.screens {
+			if s.screens[i].Rect == r {
+				selected = &s.screens[i]
+				break
+			}
+		}
+	}
+	if v.selected != nil && selected != nil && v.selected.ID == selected.ID {
+		return
+	}
+	if v.selected != selected {
+		v.selected = selected
+		s.wakeWriter()
+	}
+}
+
+func (s *Session) allowCopyRect(dst, src image.Rectangle) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.video.region
+	// Only the source of the visible part must be current. In particular,
+	// a late update for the old monitor need not cancel a new subscription.
+	if !r.Empty() && !dst.Intersect(r).Add(src.Min.Sub(dst.Min)).In(r) {
+		s.video.regionFailed, s.video.selected = true, nil
+		s.wakeWriter()
+		return false
+	}
+	return true
 }
 
 // SetVideoPolicy coalesces rapid menu and controller changes. No login,
@@ -54,8 +101,6 @@ func (s *Session) queueFrame(resized bool) {
 	v.ready = w > 0 && h > 0
 	if resized {
 		v.resized = true
-		v.lossy, v.covered = image.Rectangle{}, image.Rectangle{}
-		s.wantFull = true
 	}
 	if !v.active || resized {
 		s.wantUpdate = true
@@ -68,8 +113,19 @@ func (s *Session) queueFrame(resized bool) {
 // Called under Session.mu after each complete pixel update. A JPEG or
 // CopyRect already in flight can land after SetEncodings. Wake the writer
 // even in push mode if the outstanding repair doesn't cover those pixels.
-func (s *Session) noteLossy(r image.Rectangle) {
+func (s *Session) notePixels(r image.Rectangle, rects []image.Rectangle) {
 	v := &s.video
+	if !v.region.Empty() {
+		r = r.Intersect(v.region)
+		if !v.regionDeadline.IsZero() {
+			for _, rect := range rects {
+				if rect.Overlaps(v.region) {
+					v.regionDeadline = time.Time{}
+					break
+				}
+			}
+		}
+	}
 	v.lossy = r
 	if v.repairsLeft > 0 {
 		v.covered = v.covered.Intersect(r)
@@ -112,6 +168,29 @@ func (s *Session) planVideo() videoBatch {
 	v := &s.video
 	b := videoBatch{replies: v.replies, quality: v.desired}
 	v.replies = nil
+	if v.selected != nil {
+		b.region = s.conn.ScreenRegion(v.selected.ID)
+		if !v.regionDeadline.IsZero() && !time.Now().Before(v.regionDeadline) && v.region == b.region && !v.resized {
+			// Keep the local crop but stop asking this peer for subregions.
+			v.regionFailed = true
+			b.region = image.Rectangle{}
+		}
+		if b.region.Empty() {
+			v.selected = nil
+		}
+	}
+	if v.region != b.region || v.resized {
+		// The old incremental base may be stale anywhere outside the
+		// previous screen. Replace the subscription and seed it once.
+		v.region = b.region
+		v.resized = true
+		s.wantUpdate, s.wantFull = true, true
+		v.lossy, v.covered = image.Rectangle{}, image.Rectangle{}
+		v.regionDeadline = time.Time{}
+		if !v.region.Empty() {
+			v.regionDeadline = time.Now().Add(regionRefreshTimeout)
+		}
+	}
 	cu, fence := s.conn.UpdateSupport()
 	if fence && !time.Now().Before(v.nextProbe) {
 		b.probe = true
@@ -158,12 +237,12 @@ func (b videoBatch) send(c *rfb.Conn) error {
 		}
 	}
 	if b.change {
-		if err := c.SetEncodingQuality(rfb.EncodingQuality(b.quality)); err != nil {
+		if err := c.SetEncodingQuality(b.quality); err != nil {
 			return err
 		}
 	}
 	if b.subscribe {
-		if err := c.SetContinuousUpdates(b.on); err != nil {
+		if err := c.SetContinuousRegion(b.on, b.region); err != nil {
 			return err
 		}
 	}
@@ -175,6 +254,9 @@ func (b videoBatch) send(c *rfb.Conn) error {
 
 type VideoStatus struct {
 	rfb.FrameStats
+	Region                                        image.Rectangle
+	RegionFallback                                bool
+	Preferred                                     string
 	Started, Pending, Combined                    uint64
 	PendingJPEG                                   int
 	Continuous, SupportsContinuous, SupportsFence bool
@@ -185,12 +267,14 @@ type VideoStatus struct {
 
 func (s *Session) VideoStatus() VideoStatus {
 	status := VideoStatus{FrameStats: s.conn.FrameStats()}
+	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()
 	status.Started = s.conn.UpdatesStarted()
 	status.PendingJPEG = s.conn.PendingJPEG()
 	status.SupportsContinuous, status.SupportsFence = s.conn.UpdateSupport()
 	status.FenceRTT, status.HasFenceRTT = s.conn.FenceRTT()
 	s.mu.Lock()
 	status.Pending, status.Combined = s.pendingCost.Updates, s.combinedUpdates
+	status.Region, status.RegionFallback = s.video.region, s.video.regionFailed
 	status.Continuous, status.Interval = s.video.active, s.frameInterval
 	status.CanPush = status.SupportsContinuous && !s.video.stopped && !s.video.waitEnd
 	s.mu.Unlock()

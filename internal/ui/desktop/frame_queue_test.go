@@ -55,7 +55,7 @@ func TestVideoInputEcho(t *testing.T) {
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 7, 128, 4, 56})
 	fill := []byte{0, 0, 0, 1, 0, 0, 0, 0, 7, 128, 4, 56, 0, 0, 0, 7, 128, 1, 21, 37}
 	p.Send(append([]byte{150}, fill...))
-	p.Want([]byte{150, 1, 0, 0, 0, 0, 7, 128, 4, 56})
+	pull := expectVideoUpdates(t, p, 1920, 1080)
 	wait := func(red byte) {
 		a.WaitUntil(3*time.Second, func() bool {
 			tiles := a.Find("id:canvas").Children
@@ -90,6 +90,9 @@ func TestVideoInputEcho(t *testing.T) {
 			p.Send(fill)
 			wait(fill[17])
 			times[i] = time.Since(start)
+			if pull != nil {
+				p.Want(pull)
+			}
 		}
 		if rounds >= 100 {
 			slices.Sort(times)

@@ -1,0 +1,71 @@
+# 真实 VNC 服务端测试矩阵
+
+在仓库根目录运行 `scripts/test-vnc-matrix.sh`。需要 Bash、项目使用的 Go 版本和支持 BuildKit 的本机 Linux 容器环境（amd64 或 arm64）。普通 `go test ./...` 在没有配置测试地址时会跳过此测试。
+
+```sh
+# 全部六个容器服务，另加已配置的外部测试实例
+scripts/test-vnc-matrix.sh
+
+# 只测试指定服务，缩短开发时的反馈时间
+FERRY_MATRIX_SAMPLES=5 scripts/test-vnc-matrix.sh tigervnc tightvnc x11vnc
+```
+
+构建时需要访问 Ubuntu 软件源。包含 TurboVNC 时还会从其 GitHub 发布页获取固定版本的安装包，验证 SHA256 后解包。测试阶段为每个服务单独启动非 root 容器，禁用外部网络，不映射端口，也不挂载宿主桌面或源码目录。测试二进制和图案脚本通过只读临时目录传入。容器退出后自动清理，镜像可复用。
+
+| 参数 | 测试环境 | 负载 |
+| --- | --- | --- |
+| `tigervnc` | Xtigervnc，临时 VNC 密码 | 动态图案 |
+| `tightvnc` | Linux Xtightvnc，临时 VNC 密码 | 动态图案 |
+| `x11vnc` | Xvfb + x11vnc，临时密码，开启 UltraVNC 兼容模式 | 动态图案 |
+| `wayvnc` | Sway 无头输出 + Xwayland，容器内无认证 | 动态图案 |
+| `turbovnc` | TurboVNC Xvnc，两个 640×720 虚拟显示器，临时 VNC 密码 | 动态图案 |
+| `qemu` | 暂停的具名 QEMU 虚拟机，无磁盘，容器内无认证 | 静态全屏刷新 |
+
+## 外部专用测试实例
+
+只接入隔离、空闲、允许共享连接的测试桌面。通过本机服务或已建立的端口转发连接，地址只接受数字回环 IP 和端口。用权限受限的文件提供一次性测试密码，不要把实际密码写在命令行中。客户端使用只读模式，不发键鼠、不写剪贴板、不启动文件传输、不保存屏幕内容。需要交互式信任确认的认证方式会失败，测试不会自动信任未验证的身份。
+
+```sh
+FERRY_MATRIX_ULTRAVNC_ADDR=127.0.0.1:15901 \
+FERRY_MATRIX_ULTRAVNC_PASSWORD_FILE=/path/to/test-password \
+scripts/test-vnc-matrix.sh ultravnc
+
+FERRY_MATRIX_APPLE_ADDR=127.0.0.1:15902 \
+FERRY_MATRIX_APPLE_USER=test-user \
+FERRY_MATRIX_APPLE_PASSWORD_FILE=/path/to/test-password \
+scripts/test-vnc-matrix.sh apple
+```
+
+`ultravnc`、`tightvnc-windows`、`apple` 的变量前缀分别为 `FERRY_MATRIX_ULTRAVNC_`、`FERRY_MATRIX_TIGHTVNC_WINDOWS_`、`FERRY_MATRIX_APPLE_`，后接 `ADDR`、`USER`、`PASSWORD_FILE` 或 `AUTH`。默认自动协商，也可指定项目支持的认证方式，如 `vnc`。未配置地址时输出 `SKIP`，不计入通过的服务。只选择外部实例时不需要 Docker。
+
+任意其他专用测试实例也可以直接调用 Go 测试。Windows 可运行在仓库根目录交叉编译出的测试程序，使用相同的环境变量。PowerShell 里可运行 `.\matrix.test.exe '-test.run' '^TestVNCServerMatrix$' '-test.v'`。
+
+```sh
+FERRY_MATRIX_SERVER=lab FERRY_MATRIX_ADDR=127.0.0.1:15903 \
+FERRY_MATRIX_PASSWORD_FILE=/path/to/test-password \
+go test -count=1 -v -run '^TestVNCServerMatrix$' ./internal/session
+
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o matrix.test.exe ./internal/session
+```
+
+## 数据口径与 CI
+
+[GitHub Actions 工作流](../.github/workflows/vnc-matrix.yml) 在相关代码的拉取请求或手动触发时运行六个容器服务、单元测试和无损解码基准，并保存日志、JSONL 和基准结果。
+
+每个成功完成采样的服务输出一行带 `VNC_MATRIX` 标记的 JSON。默认 30 轮，`FERRY_MATRIX_SAMPLES` 可设为 1 到 1000。单次更新等待最多 8 秒，每个服务总计最多 2 分钟，静态服务可能主动降低刷新频率。可在固定机器上为同一服务设置 `FERRY_MATRIX_MAX_P95`，例如 `100ms`，超出阈值会返回失败。默认只校验连接、解码和刷新正确性。任一服务失败，脚本跑完剩余服务后返回非零。
+
+```bash
+set -o pipefail
+scripts/test-vnc-matrix.sh | tee matrix.log
+sed -n 's/^.*VNC_MATRIX //p' matrix.log > matrix.jsonl
+```
+
+- `banner`、`rfb` 和 `auth` 记录服务端宣告版本、最终使用的协议版本和认证结果。`initial_preference` 与 `initial_encoding` 记录首选和实际首帧主编码。
+- `handshake_ms` 从拨号开始计到会话建立，`first_pixel_ms` 从拨号计到首次有效像素更新。随后切换到流畅画质并执行一次完整刷新。`first_change_ms` 单独记录下一次预热更新，后续计时排除握手、预热和编码切换。
+- `pattern` 在 1280×720 的虚拟桌面上交替显示两张全彩图案。每轮从发出本地图案切换指令计到客户端解码并验证四角颜色和图案内一块 8×8 纹理的平均颜色，允许少量 JPEG 误差。更新依靠正常增量请求或连续推送。
+- `refresh` 用于 QEMU 和外部实例。每轮主动请求完整刷新，过滤已开始的旧消息，检查收到的像素更新是否覆盖分布在全屏的九个采样点。RFB 没有对应的请求编号，其他同时发生的全屏变化仍可能干扰结果。此模式不校验画面颜色。
+- `cycles_per_second` 是串行完成的更新轮数除以采样秒数。`p50_ms`、`p95_ms`、`p99_ms` 按百分比乘样本数向上取整后选取有序样本。这个测试不启动界面，不测上屏帧率或键鼠到显示器的延迟。对比趋势时保持服务版本、运行机器、负载模式、分辨率和采样数一致。
+- `pixel_updates`、`pixel_bytes`、`receive_ms`、`decode_ms` 累计采样期间消费的像素消息及耗时，一轮可能包含多条消息。`rx_bytes`、`tx_bytes` 是采样窗口内连接的实际流量，包含其他协议消息，读缓冲可能跨越采样边界。
+- `encoding` 是测速结束时最后一次像素更新中面积最大的编码。`other_encodings` 包含截至该时刻会话中观察到的其他编码。`jpeg_decoder` 为空表示没有观察到 JPEG。测速结束后关闭连续推送，再做单独的编码切换。动态图案服务会追加 Q75、4:2:2 和 Q55、4:2:0 测试。`jpeg_probes` 以请求的色度采样为键，值为实际主编码。收到 JPEG 不能证明对方采纳了指定质量或采样方式。
+- 无损测试依次请求 Tight、ZRLE、Zlib 和 Hextile。仅动态图案服务额外测试 Raw。`lossless_probes` 记录各首选项对应的实际主编码。为减少切换前在途更新的干扰，动态服务在完整刷新后再变更一次图案，静态服务再请求一次完整刷新。服务端可以忽略首选项，断流、超时、解码错误或图案不符会使测试失败。
+- TurboVNC 还会选中右屏，在增量拉取和可用的连续推送模式下分别校验选区像素，随后切回全桌面并校验两侧。`region_probe` 记录采样期间只观察到右屏更新（`right`），或还观察到选区外更新（`full`）。

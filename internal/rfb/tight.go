@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 // Tight security (type 16) is independent of Tight pixel encoding (7).
@@ -84,17 +86,35 @@ func (h *handshake) tightAuth() (uint32, error) {
 	return method, nil
 }
 
-// Tight adds interaction capabilities after the ServerInit desktop name.
-// Consume only this extension. None of these optional messages is enabled.
-func readTightCapabilities(r io.Reader) error {
+// Tight lists optional server messages, client messages, then encodings.
+// Only use recognized encoding signatures to order our existing decoders.
+// Missing entries do not rule out an encoding on older implementations.
+func readTightCapabilities(r io.Reader) (video.Codec, error) {
 	var header [4]uint16
 	if err := binary.Read(r, binary.BigEndian, &header); err != nil {
-		return err
+		return 0, err
 	}
-	n := int(header[0]) + int(header[1]) + int(header[2])
+	messages := int(header[0]) + int(header[1])
+	n := messages + int(header[2])
 	if n > maxTightCaps {
-		return invalid("Tight ServerInit capability count %d", n)
+		return 0, invalid("Tight ServerInit capability count %d", n)
 	}
-	_, err := io.CopyN(io.Discard, r, int64(n)*16)
-	return err
+	if _, err := io.CopyN(io.Discard, r, int64(messages)*16); err != nil {
+		return 0, err
+	}
+	enc := make(tightCaps, header[2])
+	if err := binary.Read(r, binary.BigEndian, enc); err != nil {
+		return 0, err
+	}
+	switch {
+	case enc.has(7, "TGHTTIGHT___"):
+		return video.Tight, nil
+	case enc.has(16, "TRDVZRLE____") || enc.has(16, "STDVZRLE____"):
+		return video.ZRLE, nil
+	case enc.has(6, "TRDVZLIB____"):
+		return video.Zlib, nil
+	case enc.has(5, "STDVHEXTILE_"):
+		return video.Hextile, nil
+	}
+	return video.Default, nil
 }

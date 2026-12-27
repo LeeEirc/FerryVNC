@@ -145,15 +145,20 @@ func TestVideoReport(t *testing.T) {
 	}
 
 	// Even with JPEG requested, this particular update is a Tight solid fill.
-	p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 7, 128, 25, 50, 80})
+	fill := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 7, 128, 25, 50, 80}
+	p.Send(fill)
 	p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
 	p.Send([]byte{248, 0, 0, 0, 128, 0, 0, 0, 1, 8})
 	p.Want([]byte{248, 0, 0, 0, 0, 0, 0, 0, 1, 8})
 	probe := p.ReadN(25)
 	probe[4] = 0
 	p.Send(probe)
-	p.Send([]byte{150})
-	p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+	p.Send(append([]byte{150}, fill...))
+	push := expectVideoUpdates(t, p, 2, 2) == nil
+	update, limit := "连续推送", "上限 60 FPS"
+	if !push {
+		update, limit = "增量请求", "上限 10 FPS"
+	}
 	withSessionInfo(a, func() {
 		if a.Exists("id:frame-report") || a.Exists("id:frame-encoding") {
 			t.Fatal("diagnostic should be collapsed")
@@ -165,7 +170,7 @@ func TestVideoReport(t *testing.T) {
 				t.Fatalf("expected %s and %s in the compact video report", encoding, update)
 			}
 		}
-		checkSummary("Tight", "连续推送")
+		checkSummary("Tight", update)
 		if a.Exists("id:frame-report") || a.Find("id:video-details").Props.Expanded {
 			t.Fatal("performance details should start collapsed")
 		}
@@ -186,8 +191,11 @@ func TestVideoReport(t *testing.T) {
 				}
 			}
 		}
-		check("其他编码  Raw", "24 位", "压缩 2/9", "JPEG 8/9", "Fence  已确认", "往返", "读取等待", "解码", "渲染提交", "上限 60 FPS")
-		if report := a.Find("id:frame-report").Text; strings.Contains(report, "Tight") || strings.Contains(report, "连续推送") {
+		check("其他编码  Raw", "24 位", "压缩 2/9", "JPEG 8/9", "Q90 4:4:4", "Fence  已确认", "往返", "读取等待", "解码", "渲染提交", limit)
+		if !push {
+			check("连续推送  已支持")
+		}
+		if report := a.Find("id:frame-report").Text; strings.Contains(report, "Tight") || push && strings.Contains(report, "连续推送") {
 			t.Fatal("performance details repeated the summary", report)
 		}
 		if nsgotest.Target() != "" {

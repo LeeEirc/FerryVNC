@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"image"
 	"io"
 	"sync/atomic"
 	"time"
@@ -46,17 +47,21 @@ func (c *Conn) UpdateSupport() (continuous, fence bool) {
 // SetContinuousUpdates can be called again after a resize to replace the
 // whole subscribed region in one message, without interrupting the stream.
 func (c *Conn) SetContinuousUpdates(on bool) error {
+	return c.SetContinuousRegion(on, image.Rectangle{})
+}
+
+// SetContinuousRegion replaces the subscribed rectangle in framebuffer
+// coordinates. Disabling the extension always covers the entire desktop.
+func (c *Conn) SetContinuousRegion(on bool, r image.Rectangle) error {
 	if !c.cuSupported.Load() {
 		return ErrUpdateUnsupported
 	}
 	c.tx.Lock()
 	defer c.tx.Unlock()
-	w, h := c.Size()
-	b := []byte{msgContinuousUpdates, 0, 0, 0, 0, 0}
-	if on {
-		b[1] = 1
+	if !on {
+		r = image.Rectangle{}
 	}
-	return c.sendLocked(pair(b, w, h))
+	return c.sendLocked(c.regionMessage(msgContinuousUpdates, on, r))
 }
 
 func newFence(flags uint32, size int) []byte {

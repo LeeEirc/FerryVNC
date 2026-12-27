@@ -128,6 +128,7 @@ func (c *Conn) update() error {
 	started := time.Now()
 	var pixels pixelCounts
 	var pipelined bool
+	var skipCopies bool
 	var startedPixels bool
 	defer c.batch.finish()
 	c.input.measuring = !c.filesOnly
@@ -198,6 +199,27 @@ func (c *Conn) update() error {
 			if w == 0 || h == 0 || x+w > c.width || y+h > c.height {
 				return invalid("rectangle (%d,%d) %dx%d outside desktop", x, y, w, h)
 			}
+			rect := image.Rect(x, y, x+w, y+h)
+			// A rejected CopyRect already schedules a replacement request.
+			// Check its four-byte source before pipelining an increment.
+			var from image.Point
+			if code == 1 {
+				var b [4]byte
+				if _, err := io.ReadFull(c.r, b[:]); err != nil {
+					return err
+				}
+				from = image.Pt(u16(b[:]), u16(b[2:]))
+				src := image.Rectangle{Min: from, Max: from.Add(rect.Size())}
+				if src.Max.X > c.width || src.Max.Y > c.height {
+					return invalid("CopyRect source out of bounds")
+				}
+				if skipCopies || c.allowCopy != nil && !c.allowCopy(rect, src) {
+					// Later copies in this update could depend on the rejected one.
+					skipCopies = true
+					pipelined = true
+					continue
+				}
+			}
 			if !startedPixels {
 				c.video.started.Add(1)
 				startedPixels = true
@@ -217,16 +239,13 @@ func (c *Conn) update() error {
 				}
 				jpeg = control[0]>>4 == 9
 			}
-			rect := image.Rect(x, y, x+w, y+h)
 			switch {
 			case jpeg && c.jpeg == nil:
 				if err := c.queueJPEG(rect); err != nil {
 					return err
 				}
 			case code == 1:
-				if err := c.copyRect(x, y, w, h); err != nil {
-					return err
-				}
+				c.copyRect(rect, from)
 			default:
 				if err := c.flushJPEG(); err != nil {
 					return err
@@ -293,16 +312,10 @@ func (c *Conn) paint(pixels []byte, x, y, w, h int) {
 	}
 }
 
-func (c *Conn) copyRect(x, y, w, h int) error {
-	var b [4]byte
-	if _, err := io.ReadFull(c.r, b[:]); err != nil {
-		return err
-	}
-	sx, sy := u16(b[:]), u16(b[2:])
-	if sx+w > c.width || sy+h > c.height {
-		return invalid("CopyRect source out of bounds")
-	}
-	c.lossy.copyRect(image.Rect(x, y, x+w, y+h), image.Pt(sx, sy))
+func (c *Conn) copyRect(rect image.Rectangle, from image.Point) {
+	x, y, w, h := rect.Min.X, rect.Min.Y, rect.Dx(), rect.Dy()
+	sx, sy := from.X, from.Y
+	c.lossy.copyRect(rect, from)
 	c.display.Lock()
 	defer c.display.Unlock()
 	for i := range h {
@@ -313,7 +326,6 @@ func (c *Conn) copyRect(x, y, w, h int) error {
 		dst, src := 4*((y+row)*c.width+x), 4*((sy+row)*c.width+sx)
 		copy(c.frame[dst:dst+4*w], c.frame[src:src+4*w])
 	}
-	return nil
 }
 
 func (c *Conn) cursor(x, y, w, h int) (CursorEvent, error) {

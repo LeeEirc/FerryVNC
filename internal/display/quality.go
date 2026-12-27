@@ -4,22 +4,20 @@ import (
 	"image"
 	"math/bits"
 	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
-// Quality controls Tight encoding preferences without changing pixel depth.
-// Both levels range from 0 to 9. JPEG -1 requests lossless encoding only.
-type Quality struct {
-	Compression, JPEG int
-}
+type Quality = video.Quality
 
 // Quality is the fixed preference for a manual mode, or the starting
 // preference for Auto.
 func (m Mode) Quality() Quality {
 	switch m {
 	case Smooth:
-		return Quality{Compression: 2, JPEG: 8}
+		return Quality{Compression: 2, JPEG: 8, Fine: 90, Chroma: video.Full}
 	case DataSaver:
-		return Quality{Compression: 8, JPEG: 4}
+		return Quality{Compression: 8, JPEG: 4, Fine: 55, Chroma: video.Quarter}
 	default:
 		return Quality{Compression: 6, JPEG: -1}
 	}
@@ -31,7 +29,9 @@ func (m Mode) Quality() Quality {
 // presentation without reducing the quality of the remote image.
 type QualitySample struct {
 	RTT, Work             time.Duration
-	Bytes                 uint64
+	Bytes, Updates        uint64
+	Areas                 video.Areas
+	Receive, Decode       time.Duration
 	Pixels, DesktopPixels int
 	Behind                bool
 }
@@ -84,13 +84,16 @@ type QualityController struct {
 	level, trend int
 	last         time.Time
 	window       qualityWindow
+	codec        codecTrial
 }
 
 type qualityWindow struct {
 	start                 time.Time
 	frames, large, behind int
 	work, rtt             time.Duration
-	bytes                 uint64
+	bytes, updates        uint64
+	areas                 video.Areas
+	receive, decode       time.Duration
 }
 
 func NewQualityController(mode Mode) QualityController {
@@ -103,9 +106,11 @@ func (q *QualityController) current() Quality {
 		return Smooth.Quality()
 	case 2:
 		// Keep automatic JPEG quality above the explicit data saver setting.
-		return Quality{Compression: 6, JPEG: 6}
+		return Quality{Compression: 6, JPEG: 6, Fine: 75, Chroma: video.Half}
 	default:
-		return q.mode.Quality()
+		quality := q.mode.Quality()
+		quality.Preferred = q.codec.active
+		return quality
 	}
 }
 
@@ -143,6 +148,12 @@ func (q *QualityController) Observe(now time.Time, s QualitySample) Quality {
 	w.work += s.Work
 	w.rtt = max(w.rtt, s.RTT)
 	w.bytes += s.Bytes
+	w.updates += s.Updates
+	w.receive += s.Receive
+	w.decode += s.Decode
+	for codec, n := range s.Areas {
+		w.areas[codec] += n
+	}
 	if elapsed := now.Sub(w.start); elapsed >= time.Second {
 		q.adjust(elapsed)
 		q.window = qualityWindow{start: now}
@@ -159,7 +170,12 @@ func (q *QualityController) adjust(elapsed time.Duration) {
 	moving := w.large*2 >= w.frames && (float64(w.large) >= 3*elapsed.Seconds() ||
 		w.large >= 2 && w.work >= elapsed/2)
 	behind := w.behind*3 >= w.frames && (work >= 8*time.Millisecond || rate >= 2<<20)
-	busy := behind || work >= 20*time.Millisecond || w.rtt >= 50*time.Millisecond || rate >= 8<<20
+	busy := behind || work >= 20*time.Millisecond || w.rtt >= 50*time.Millisecond
+	if q.level == 0 && q.codec.observe(q.last, w, moving, busy, rate) {
+		q.trend = 0
+		return
+	}
+	busy = busy || rate >= 8<<20
 	slow := behind && rate >= 8<<20 || work >= 50*time.Millisecond || w.rtt >= 120*time.Millisecond
 	// Hysteresis applies independently at both transitions. Step down after
 	// two consecutive busy windows, and restore detail after three calm ones.

@@ -36,7 +36,7 @@ func (info sessionInfo) videoReport(metrics *core.Signal[sessionMetrics]) core.N
 
 func frameReport(m sessionMetrics, p *presentationStats) string {
 	status := m.video
-	_, others := status.Encodings()
+	primary, others := status.Encodings()
 	var lines []string
 	if len(others) != 0 {
 		lines = append(lines, "其他编码  "+strings.Join(others, "、"))
@@ -54,8 +54,19 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	quality := "无损"
 	if status.Requested.JPEG >= 0 {
 		quality = fmt.Sprintf("JPEG %d/9", status.Requested.JPEG)
+		if status.Requested.Fine > 0 {
+			quality += fmt.Sprintf(" · Q%d %s", status.Requested.Fine, status.Requested.Chroma)
+		}
 	}
 	lines = append(lines, fmt.Sprintf("请求  24 位 · 压缩 %d/9 · %s", status.Requested.Compression, quality))
+	if status.Preferred != "" && status.Preferred != strings.TrimSuffix(primary, " JPEG") {
+		lines = append(lines, "首选编码  "+status.Preferred)
+	}
+	if status.RegionFallback {
+		lines = append(lines, "更新范围  已回退全桌面")
+	} else if !status.Region.Empty() {
+		lines = append(lines, fmt.Sprintf("请求区域  %d × %d", status.Region.Dx(), status.Region.Dy()))
+	}
 	if !status.Continuous {
 		push := "未确认"
 		if status.SupportsContinuous {

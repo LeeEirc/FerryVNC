@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 // Use the regular RFB handshake over a synchronous pipe so synctest can
@@ -207,10 +208,10 @@ func TestFrameCostsFollowDamage(t *testing.T) {
 		send(4 * time.Millisecond)
 		dirty, cost := s.TakeFrameUpdates()
 		send(time.Millisecond)
-		if len(dirty) != 2 || cost.FirstReady != first || cost.Updates != 2 || cost.Receive != 24*time.Millisecond || cost.Bytes != 40 {
+		if len(dirty) != 2 || cost.FirstReady != first || cost.Updates != 2 || cost.Receive != 24*time.Millisecond || cost.Bytes != 40 || cost.Areas[video.Raw] != 2 {
 			t.Fatalf("mismatched aggregate: %v %+v", dirty, cost)
 		}
-		if _, c := s.TakeFrameUpdates(); c.Bytes != 20 || c.Updates != 1 || c.Receive != time.Millisecond {
+		if _, c := s.TakeFrameUpdates(); c.Bytes != 20 || c.Updates != 1 || c.Receive != time.Millisecond || c.Areas[video.Raw] != 1 {
 			t.Fatal("next frame included earlier work", c)
 		}
 		if _, c := s.TakeFrameUpdates(); c != (UpdateCost{}) {

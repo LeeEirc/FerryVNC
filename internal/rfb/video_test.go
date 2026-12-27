@@ -82,7 +82,7 @@ func TestSetEncodingQuality(t *testing.T) {
 func TestSetEncodingQualityInvalid(t *testing.T) {
 	c, _ := openWire(t, 8, nil)
 	initial := c.FrameStats()
-	for _, q := range []rfb.EncodingQuality{{Compression: -1}, {Compression: 10}, {JPEG: -2}, {JPEG: 10}} {
+	for _, q := range []rfb.EncodingQuality{{Compression: -1}, {Compression: 10}, {JPEG: -2}, {JPEG: 10}, {Fine: -1}, {Fine: 101}, {Chroma: "invalid"}, {JPEG: -1, Fine: 1}, {JPEG: -1, Chroma: "4:4:4"}, {Preferred: 255}} {
 		if err := c.SetEncodingQuality(q); err == nil || c.FrameStats() != initial {
 			t.Fatalf("accepted invalid quality %+v", q)
 		}

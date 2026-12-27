@@ -63,6 +63,7 @@ func TestMonitorSwitch(t *testing.T) {
 		t.Fatal("multi-screen desktop should show all monitors and preserve the layout")
 	}
 	a.Press("id:monitor-2")
+	p.Want([]byte{3, 0, 0, 2, 0, 0, 0, 2, 0, 2})
 	waitFor(2, 90)
 	size := a.Find("id:canvas").Frame.Size
 	point := core.Point{X: size.Width/2 - 20, Y: size.Height/2 - 20}
@@ -77,9 +78,11 @@ func TestMonitorSwitch(t *testing.T) {
 		t.Fatal("selection did not follow screen ID 0")
 	}
 	a.Press("id:monitor-all")
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 4, 0, 2})
 	waitFor(4, 10)
 	pressDesktopAction(a, "monitors")
 	a.Press("id:monitor-2")
+	p.Want([]byte{3, 0, 0, 2, 0, 0, 0, 2, 0, 2})
 	waitFor(2, 90)
 	sendLayout(p, 0, 0, 4, 2, 0)
 	waitFor(4, 10)

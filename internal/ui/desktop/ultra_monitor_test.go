@@ -56,6 +56,8 @@ func TestUltraMonitorMenu(t *testing.T) {
 	pressDesktopAction(a, "monitors")
 	a.WaitFor("id:monitor-all", time.Second)
 	a.Press("id:monitor-2")
+	selected := []byte{3, 0, 0, 1, 0, 0, 0, 1, 0, 2}
+	p.Want(selected)
 	pressDesktopAction(a, "refresh-screen")
-	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	p.Want(selected)
 }

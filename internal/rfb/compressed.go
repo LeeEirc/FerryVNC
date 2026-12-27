@@ -2,12 +2,12 @@ package rfb
 
 import (
 	"bufio"
-	"compress/flate"
 	"encoding/binary"
 	"hash"
 	"hash/adler32"
 	"io"
-	"strings"
+
+	"github.com/klauspost/compress/flate"
 )
 
 const deflateWindow = 1 << 15
@@ -20,8 +20,8 @@ type zStream struct {
 	ended   bool
 }
 
-func (s *zStream) Write(p []byte) (int, error) {
-	n, err := s.sum.Write(p)
+func (s *zStream) record(p []byte) {
+	s.sum.Write(p)
 	if len(p) >= deflateWindow {
 		p = p[len(p)-deflateWindow:]
 		s.history = s.history[:0]
@@ -30,25 +30,49 @@ func (s *zStream) Write(p []byte) (int, error) {
 		s.history = s.history[:deflateWindow]
 	}
 	s.history = append(s.history, p...)
-	return n, err
 }
 
 type blockInflater struct {
 	input, output *bufio.Reader
 	reader        io.ReadCloser
+	wire          compressedInput
+	stream        *zStream
+	header        [4]byte
+}
+
+// Keep the readers on the decoder so each rectangle can switch dictionaries
+// without allocating new input and checksum wrappers.
+func (b *blockInflater) Read(p []byte) (int, error) {
+	n, err := b.reader.Read(p)
+	if n > 0 {
+		b.stream.record(p[:n])
+	}
+	return n, err
 }
 
 // Only a failed read of bytes promised by the wire length is a transport
 // error. The inflater can also report unexpected EOF for malformed DEFLATE.
 type compressedInput struct {
 	io.LimitedReader
-	err error
+	suffix string
+	err    error
 }
 
 func (r *compressedInput) Read(p []byte) (int, error) {
+	if r.N == 0 {
+		if r.suffix == "" {
+			return 0, io.EOF
+		}
+		n := copy(p, r.suffix)
+		r.suffix = r.suffix[n:]
+		return n, nil
+	}
 	n, err := r.LimitedReader.Read(p)
+	if err == io.EOF && r.N == 0 {
+		return n, nil // The suffix follows the last byte of the wire data.
+	}
 	if err != nil && r.N > 0 {
-		// MultiReader must not substitute the synthetic suffix for lost bytes.
+		// Never substitute the synthetic suffix for lost bytes.
 		if err == io.EOF {
 			err = io.ErrUnexpectedEOF
 		}
@@ -68,37 +92,38 @@ func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*b
 		if n < 2 {
 			return invalid("missing zlib header")
 		}
-		var header [2]byte
-		if _, err := io.ReadFull(r, header[:]); err != nil {
+		header := b.header[:2]
+		if _, err := io.ReadFull(r, header); err != nil {
 			return err
 		}
-		if header[0]&15 != 8 || header[0]>>4 > 7 || header[1]&32 != 0 || binary.BigEndian.Uint16(header[:])%31 != 0 {
+		if header[0]&15 != 8 || header[0]>>4 > 7 || header[1]&32 != 0 || binary.BigEndian.Uint16(header)%31 != 0 {
 			return invalid("invalid zlib header")
 		}
 		n -= 2
 		s.sum = adler32.New()
-		s.history = make([]byte, 0, 2*deflateWindow)
+		if cap(s.history) < 2*deflateWindow {
+			s.history = make([]byte, 0, 2*deflateWindow)
+		}
 	}
 	const lastBlock = "\x01\x00\x00\xff\xff"
-	wire := &compressedInput{LimitedReader: io.LimitedReader{R: r, N: int64(n)}}
-	suffix := strings.NewReader(lastBlock)
-	src := io.MultiReader(wire, suffix)
+	b.wire = compressedInput{LimitedReader: io.LimitedReader{R: r, N: int64(n)}, suffix: lastBlock}
+	b.stream = s
 	dict := s.history[max(0, len(s.history)-deflateWindow):]
 	if b.reader == nil {
-		b.input = bufio.NewReader(src)
+		b.input = bufio.NewReader(&b.wire)
 		b.reader = flate.NewReaderDict(b.input, dict)
-		b.output = bufio.NewReaderSize(io.TeeReader(b.reader, s), deflateWindow)
+		b.output = bufio.NewReaderSize(b, deflateWindow)
 	} else {
-		b.input.Reset(src)
+		b.input.Reset(&b.wire)
 		if err := b.reader.(flate.Resetter).Reset(b.input, dict); err != nil {
 			return invalid("resetting DEFLATE reader: %v", err)
 		}
-		b.output.Reset(io.TeeReader(b.reader, s))
+		b.output.Reset(b)
 	}
 	defer func() {
 		b.reader.Close()
-		if wire.err != nil {
-			err = wire.err
+		if b.wire.err != nil {
+			err = b.wire.err
 		}
 	}()
 	if err := decode(b.output); err != nil {
@@ -112,13 +137,14 @@ func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*b
 	}
 	// A flush consumes the synthetic block exactly. A real end of stream
 	// leaves both the Adler-32 trailer and the entire synthetic block unread.
-	remaining := int(wire.N) + b.input.Buffered() + suffix.Len()
+	remaining := int(b.wire.N) + b.input.Buffered() + len(b.wire.suffix)
 	switch remaining {
 	case 0:
 		return nil
 	case 4 + len(lastBlock):
-		var trailer [4]byte
-		if _, err := io.ReadFull(b.input, trailer[:]); err != nil || wire.N != 0 || suffix.Len() != len(lastBlock) || binary.BigEndian.Uint32(trailer[:]) != s.sum.Sum32() {
+		_, err := io.ReadFull(b.input, b.header[:])
+		if err != nil || b.wire.N != 0 || len(b.wire.suffix) != len(lastBlock) ||
+			binary.BigEndian.Uint32(b.header[:]) != s.sum.Sum32() {
 			return invalid("invalid zlib checksum")
 		}
 		s.ended = true
@@ -129,12 +155,11 @@ func (b *blockInflater) block(r *bufio.Reader, n int, s *zStream, decode func(*b
 }
 
 // Zlib and ZRLE prefix each rectangle with the compressed byte count.
-func compressedLength(r *bufio.Reader, encoding string, limit int) (int, error) {
-	var header [4]byte
-	if _, err := io.ReadFull(r, header[:]); err != nil {
+func (b *blockInflater) compressedLength(r *bufio.Reader, encoding string, limit int) (int, error) {
+	if _, err := io.ReadFull(r, b.header[:]); err != nil {
 		return 0, err
 	}
-	n := binary.BigEndian.Uint32(header[:])
+	n := binary.BigEndian.Uint32(b.header[:])
 	if n == 0 || n > uint32(limit) {
 		return 0, invalid("invalid %s length %d", encoding, n)
 	}
@@ -145,7 +170,7 @@ func compressedLength(r *bufio.Reader, encoding string, limit int) (int, error) 
 // dictionary belongs to the connection, independent of Tight and ZRLE.
 func (d *pixelDecoder) decodeZlib(r *bufio.Reader, p pixelRect) error {
 	// Allow one extra byte per pixel plus framing for small rectangles.
-	n, err := compressedLength(r, "Zlib", 5*p.w*p.h+1024)
+	n, err := d.inflate.compressedLength(r, "Zlib", 5*p.w*p.h+1024)
 	if err != nil {
 		return err
 	}
@@ -159,7 +184,7 @@ func (d *pixelDecoder) decodeZRLE(r *bufio.Reader, p pixelRect) error {
 	// Allow a 127-colour palette per tile and four bytes per plain RLE
 	// singleton, with headroom for DEFLATE framing.
 	tiles := ((p.w + 63) / 64) * ((p.h + 63) / 64)
-	n, err := compressedLength(r, "ZRLE", 5*p.w*p.h+400*tiles+1024)
+	n, err := d.inflate.compressedLength(r, "ZRLE", 5*p.w*p.h+400*tiles+1024)
 	if err != nil {
 		return err
 	}

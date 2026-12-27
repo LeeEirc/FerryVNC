@@ -64,7 +64,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	core.Watch(cx, func() renderSettings {
 		view := viewportState()
 		view.ScrollX, view.ScrollY = float32(scrollX.Get()), float32(scrollY.Get())
-		return renderSettings{view, mode.Get()}
+		return renderSettings{view: view, mode: mode.Get(), floor: backgroundInterval(cx.Env().Lifecycle(), cx.Env().Minimized())}
 	}, func(next renderSettings) {
 		v.frameMode = next.mode
 		select {

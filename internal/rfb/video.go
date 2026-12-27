@@ -4,16 +4,49 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
-// EncodingQuality is a pair of RFB hints, not a report from the encoder.
-// JPEG -1 omits the lossy quality pseudo-encoding entirely.
-type EncodingQuality struct {
-	Compression, JPEG int
+type EncodingQuality = video.Quality
+
+// PreferredEncoding is a hint only. A Tight interaction capability is
+// stronger evidence than a server banner or a desktop name, neither of
+// which grants any additional protocol or authentication capabilities.
+func (c *Conn) PreferredEncoding(q EncodingQuality) video.Codec {
+	switch {
+	case q.Preferred != video.Default:
+		return q.Preferred
+	case q.JPEG >= 0:
+		return video.Tight
+	case c.preferred != video.Default:
+		return c.preferred
+	case c.negotiated.SecurityType == secApple, strings.HasPrefix(c.name, "QEMU ("):
+		return video.ZRLE
+	default:
+		// Includes Type 17, the shared 3.889 banner and x11vnc 3.6.
+		return video.Tight
+	}
 }
+
+// TurboVNC uses 1X, 4X, 2X in that wire order.
+func subsampling(chroma video.Chroma) int32 {
+	switch chroma {
+	case video.Full:
+		return -768
+	case video.Quarter:
+		return -767
+	case video.Half:
+		return -766
+	}
+	return 0
+}
+
+var pixelCodes = [...]int32{video.Tight: 7, video.ZRLE: 16, video.Zlib: 6, video.Hextile: 5, video.Raw: 0, video.RRE: 2}
 
 // SetEncodings replaces the complete preference list, including extensions.
 // Keep the same pixel format and all decoder histories across changes.
@@ -21,8 +54,25 @@ func (c *Conn) appendEncodings(dst []byte, q EncodingQuality) []byte {
 	// Tight, ZRLE, Zlib, Hextile, CopyRect, RRE, Raw.
 	prefs := []int32{7, 16, 6, 5, 1, 2, 0, -239, -223, -308, -1063131698, -224,
 		-312, -313, int32(-256 + q.Compression)}
+	// Promote a single codec without removing fallbacks or moving CopyRect
+	// ahead of pixel encodings. Do not send a second SetPixelFormat.
+	first := pixelCodes[c.PreferredEncoding(q)]
+	for i, id := range prefs {
+		if id == first {
+			copy(prefs[1:i+1], prefs[:i])
+			prefs[0] = id
+			break
+		}
+	}
 	if q.JPEG >= 0 {
+		// Coarse first so an encoder supporting both can override it.
 		prefs = append(prefs, int32(-32+q.JPEG))
+		if q.Fine != 0 {
+			prefs = append(prefs, int32(-512+q.Fine))
+		}
+		if q.Chroma != "" {
+			prefs = append(prefs, subsampling(q.Chroma))
+		}
 	}
 	if c.ultraMonitorPeer() {
 		prefs = append(prefs, encodingMonitorInfo)
@@ -35,7 +85,9 @@ func (c *Conn) appendEncodings(dst []byte, q EncodingQuality) []byte {
 }
 
 func (c *Conn) SetEncodingQuality(q EncodingQuality) error {
-	if c.filesOnly || q.Compression < 0 || q.Compression > 9 || q.JPEG < -1 || q.JPEG > 9 {
+	if c.filesOnly || q.Compression < 0 || q.Compression > 9 || q.JPEG < -1 || q.JPEG > 9 ||
+		q.Preferred > video.RRE || q.Fine < 0 || q.Fine > 100 ||
+		q.Chroma != "" && subsampling(q.Chroma) == 0 || q.JPEG < 0 && (q.Fine != 0 || q.Chroma != "") {
 		return errors.New("rfb: invalid framebuffer encoding settings")
 	}
 	c.tx.Lock()
@@ -103,6 +155,17 @@ type FrameStats struct {
 	JPEGDecoder     string        // actual backend for the last update containing JPEG
 	JPEGWorkers     int           // peak occupied JPEG slots, including ordered paint waits
 	latest, total   pixelCounts
+}
+
+// AddAreas accumulates the actual transmitted area of the last update.
+// CopyRect moves cached pixels locally and would inflate compression gains.
+func (s FrameStats) AddAreas(a *video.Areas) {
+	a[video.Raw] += s.latest[0]
+	a[video.RRE] += s.latest[2]
+	a[video.Hextile] += s.latest[3]
+	a[video.Zlib] += s.latest[4]
+	a[video.Tight] += s.latest[5] + s.latest[6]
+	a[video.ZRLE] += s.latest[7]
 }
 
 // Encodings returns the largest encoding by area in the last pixel update,

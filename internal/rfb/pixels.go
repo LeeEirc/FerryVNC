@@ -435,7 +435,8 @@ func (d *pixelDecoder) decodeTight(r *bufio.Reader, p pixelRect, decodeJPEG JPEG
 func (d *pixelDecoder) resetTight(control byte) {
 	for i := range d.tight {
 		if control&(1<<i) != 0 {
-			d.tight[i] = zStream{}
+			// A reset invalidates the dictionary, but can reuse its storage.
+			d.tight[i] = zStream{history: d.tight[i].history[:0]}
 		}
 	}
 }

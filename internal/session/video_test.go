@@ -50,6 +50,14 @@ func (p peer) wantQuality(q display.Quality, ultra bool) {
 			got.Compression = int(code) + 256
 		case code >= -32 && code <= -23:
 			got.JPEG = int(code) + 32
+		case code >= -511 && code <= -412:
+			got.Fine = int(code) + 512
+		case code == -768:
+			got.Chroma = "4:4:4"
+		case code == -767:
+			got.Chroma = "4:2:0"
+		case code == -766:
+			got.Chroma = "4:2:2"
 		}
 	}
 	if got != q || slices.Contains(enc, -32763) != ultra {

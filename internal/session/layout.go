@@ -36,6 +36,10 @@ func (s *Session) updateLayout(e rfb.LayoutEvent) {
 	defer s.mu.Unlock()
 	if !slices.Equal(s.screens, e.Screens) {
 		s.screens = e.Screens
+		if s.video.selected != nil {
+			// A screen can move or disappear without a framebuffer resize.
+			s.wakeWriter()
+		}
 		s.notifyLayout()
 	}
 	if req := s.resizing; e.Reason == 1 && req != nil {

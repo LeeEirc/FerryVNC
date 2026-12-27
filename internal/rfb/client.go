@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/anontls"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 var (
@@ -63,6 +64,9 @@ type Config struct {
 	// Receive. It can run before the first pixel payload has arrived.
 	// If nil the reader writes synchronously after decoding the update.
 	QueueUpdate func(full bool)
+	// AllowCopyRect can reject a copy from pixels outside the client's
+	// subscription. The caller must arrange a refresh on rejection.
+	AllowCopyRect func(dst, src image.Rectangle) bool
 	// Called after the message type has been consumed. Read exactly one body.
 	ReadExtension func(byte, io.Reader) (Event, error)
 }
@@ -117,6 +121,7 @@ type Negotiation struct {
 type Conn struct {
 	updateExtensions
 	video       videoStats
+	preferred   video.Codec
 	input       videoReader
 	nc          net.Conn
 	r           *bufio.Reader
@@ -130,6 +135,7 @@ type Conn struct {
 	filesOnly   bool
 	extension   func(byte, io.Reader) (Event, error)
 	queueUpdate func(bool)
+	allowCopy   func(dst, src image.Rectangle) bool
 
 	display       sync.RWMutex
 	width, height int
@@ -393,8 +399,10 @@ func (h *handshake) negotiate() (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	var preferred video.Codec
 	if h.negotiated.Tight {
-		if err := readTightCapabilities(h.conn); err != nil {
+		preferred, err = readTightCapabilities(h.conn)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -404,8 +412,10 @@ func (h *handshake) negotiate() (*Conn, error) {
 	}
 	c := &Conn{
 		nc: h.conn, name: name, traffic: h.cfg.Traffic,
+		preferred:  preferred,
 		negotiated: h.negotiated, ra2: h.ra2, tlsActive: h.secure, filesOnly: h.cfg.NoFramebuffer,
 		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
+		allowCopy: h.cfg.AllowCopyRect,
 	}
 	c.input.Reader = src
 	c.r = bufio.NewReaderSize(&c.input, 64<<10)

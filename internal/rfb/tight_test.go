@@ -154,14 +154,14 @@ func TestTightServerInit(t *testing.T) {
 
 func TestTightServerInitBounds(t *testing.T) {
 	// Summing in 16 bits would overflow to zero.
-	if err := readTightCapabilities(bytes.NewReader([]byte{255, 255, 0, 1, 0, 0, 0, 0})); !errors.Is(err, ErrProtocol) {
+	if _, err := readTightCapabilities(bytes.NewReader([]byte{255, 255, 0, 1, 0, 0, 0, 0})); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("oversized capabilities: %v", err)
 	}
 	for _, b := range [][]byte{
 		{0, 0, 0, 0, 0, 0, 0},
 		{0, 0, 0, 0, 0, 1, 0, 0, 1},
 	} {
-		if err := readTightCapabilities(bytes.NewReader(b)); err == nil {
+		if _, err := readTightCapabilities(bytes.NewReader(b)); err == nil {
 			t.Fatalf("accepted invalid Tight ServerInit extension %x", b)
 		}
 	}

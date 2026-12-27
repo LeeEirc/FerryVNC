@@ -62,8 +62,21 @@ func remoteCursor(c rfb.CursorEvent) *core.CustomCursor {
 }
 
 type renderSettings struct {
-	view display.Viewport
-	mode display.Mode
+	view  display.Viewport
+	mode  display.Mode
+	floor time.Duration
+}
+
+// A visible but unfocused window may still be used for monitoring. A
+// minimized or background surface only needs an occasional fresh snapshot.
+func backgroundInterval(life core.Lifecycle, minimized bool) time.Duration {
+	switch {
+	case minimized || life == core.LifecycleBackground:
+		return time.Second / 2
+	case life == core.LifecycleInactive:
+		return time.Second / 10
+	}
+	return 0
 }
 
 type submission struct {
@@ -124,17 +137,18 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 	idle := time.NewTimer(0)
 	idle.Stop()
 	defer idle.Stop()
+	interval := func() time.Duration { return max(cfg.floor, rate.Interval()) }
 	apply := func(q display.Quality) {
-		// Push has no wire-level frame cap. Pull at 15 FPS for data
-		// saver and under sustained automatic overload.
-		s.SetVideoPolicy(q, rate.Interval() < time.Second/15)
-		if cfg.mode == display.Auto && q.JPEG >= 0 {
+		// Push has no wire-level frame cap. Pull at 15 FPS or below,
+		// including when the window is inactive or minimized.
+		s.SetVideoPolicy(q, interval() < time.Second/15)
+		if cfg.mode == display.Auto && (q.JPEG >= 0 || q.Preferred != 0) {
 			idle.Reset(display.QualityIdle)
 		} else {
 			idle.Stop()
 		}
 	}
-	s.SetFrameInterval(rate.Interval())
+	s.SetFrameInterval(interval())
 	frames := s.Frames()
 	timer := time.NewTimer(0)
 	timer.Stop()
@@ -149,12 +163,16 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			apply(quality.Idle(time.Now()))
 			continue
 		case next := <-settings:
-			changed := next.mode != cfg.mode
+			regionChanged := next.view.Region != cfg.view.Region
+			if regionChanged {
+				s.SetVideoRegion(next.view.Region)
+			}
+			changed := next.mode != cfg.mode || next.floor != cfg.floor || regionChanged
 			cfg = next
 			if changed {
 				rate = display.NewFrameRate(next.mode)
 				quality = display.NewQualityController(next.mode)
-				s.SetFrameInterval(rate.Interval())
+				s.SetFrameInterval(interval())
 				apply(next.mode.Quality())
 			}
 		case <-timer.C:
@@ -168,7 +186,7 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		}
 		// Coalesce early updates, but keep accepting settings so a switch
 		// to a faster mode can shorten a pending wait. Idle time costs nothing.
-		if delay := pacer.Delay(time.Now(), rate.Interval()); delay > 0 {
+		if delay := pacer.Delay(time.Now(), interval()); delay > 0 {
 			frames = nil
 			timer.Reset(delay)
 			continue
@@ -206,8 +224,8 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		updated := frame != prev && cost.Updates > 0
 		prev = frame
 		wait := queue.enqueue(submission{frame: frame, cursor: cursor, updated: updated, started: start, posted: time.Now()}, cx.Post, present)
-		pacer.Mark(start, rate.Interval())
-		if updated && cfg.mode == display.Auto {
+		pacer.Mark(start, interval())
+		if updated && cfg.mode == display.Auto && cfg.floor == 0 {
 			now := time.Now()
 			status := s.VideoStatus()
 			rtt, hasRTT := status.FenceRTT, status.HasFenceRTT
@@ -225,11 +243,12 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			before := rate.Interval()
 			rate.Observe(now, max(now.Sub(start), wire, wait), rtt, status.CanPush)
 			if rate.Interval() != before {
-				s.SetFrameInterval(rate.Interval())
+				s.SetFrameInterval(interval())
 			}
 			pixels, area := view.Motion(frame.Size, dirty)
 			apply(quality.Observe(now, display.QualitySample{
 				RTT: rtt, Work: wire, Bytes: cost.Bytes, Pixels: pixels, DesktopPixels: area,
+				Updates: cost.Updates, Areas: cost.Areas, Receive: cost.Receive, Decode: cost.Decode,
 				Behind: cost.Updates > 1 && start.Sub(cost.FirstReady) > before && cost.Receive+cost.Decode >= before/2,
 			}))
 		}

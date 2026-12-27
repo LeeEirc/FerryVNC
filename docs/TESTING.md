@@ -4,6 +4,39 @@
 
 ## 画面编码与更新调度
 
+### 自适应编码、区域更新和真实服务端
+
+2026-12-27，使用[自动化矩阵](VNC-MATRIX.md)验证握手、首帧、持续更新、切换编码与刷新。Linux arm64 容器内每个服务单独采样 50 轮。动态场景使用 1280 × 720 全彩图案，预热后切换两幅图案并检查标记，使用「流畅」画质。计时截止到客户端解码和像素校验完成，包含虚拟桌面的生成、捕获、编码、传输和解码。未接入 UI 帧率限制，更新轮数不能作为上屏 FPS。不同服务的捕获间隔和输出画质也不同。
+
+| 服务端 | 采样结束时的主编码 | 首次有效像素 | 更新轮数/秒 | 单轮 P95 |
+| --- | --- | ---: | ---: | ---: |
+| TigerVNC 1.15.0 | Tight JPEG | 11.6 ms | 62.62 | 19.3 ms |
+| Xtightvnc 1.3.10 | Tight | 9.8 ms | 17.27 | 62.5 ms |
+| x11vnc 0.9.17 | Tight JPEG | 274.6 ms | 19.35 | 78.9 ms |
+| WayVNC 0.9.1 | Tight JPEG | 25.8 ms | 26.92 | 43.3 ms |
+| TurboVNC 3.3.3 | Tight JPEG | 117.3 ms | 17.62 | 61.5 ms |
+
+- TurboVNC 两块 640 × 720 虚拟屏幕的单屏更新通过。增量拉取、连续推送都只观察到右半屏的更新，切回全桌面后两侧图案正确。模拟对端另覆盖屏幕移动、移除、跨屏 CopyRect 和区域超时回退。
+- 静态场景只验证完整刷新。具名 QEMU 10.2.1 暂停机启动时选择 ZRLE，50 轮刷新通过。其静态刷新会逐渐降频，单轮 P95 约 2.48 秒。
+- Windows Server 2019 x64 上的 TightVNC 2.8.85 使用隔离应用模式和回环连接，通过 30 次静态刷新，P95 为 10.7 ms。切换到 Zlib 首选时收到 Tight。UltraVNC 1.8.3.2 Windows x64 程序在 Linux amd64 的 Wine 10 与 Xvfb 下通过 30 次静态刷新，P95 为 107.2 ms。后者每次仅约 32 字节像素流量，不能代表动态画面或 Windows 原生性能。Apple 屏幕共享本轮没有实机结果。
+- 自动编码单测覆盖吞吐、压缩比、解码耗时、缺少 RTT、服务端忽略请求、切换无收益及恢复。窗口生命周期测试验证非活动、后台和最小化时退出推送，重新激活后恢复。macOS 原生窗口通过画面模式、输入回显、两种切屏和两项画面诊断测试。
+
+在 Apple M2 上以 `1ed42e3` 加入同一份基准作为对照，单独测量无损解压改动。使用 Go 1.27.5 和 `-cpu=4`，交替运行 5 轮，每轮至少 600 ms，取中位数。前三项使用 512 × 256 渐变和线条，预热后每个矩形分配次数从 38、33 和 42 次降为 0。后两项计入整帧 RFB 解析、解码和写入。
+
+| 无损解码项目 | 优化前 | 优化后 |
+| --- | ---: | ---: |
+| Zlib | 1.101 ms | 0.743 ms |
+| Tight RGB | 1.134 ms | 0.798 ms |
+| ZRLE 原始像素块 | 1.169 ms | 0.823 ms |
+| 4K Tight RGB | 77.12 ms | 54.76 ms |
+| 4K Tight 双色调色板 | 4.90 ms | 4.88 ms |
+
+```sh
+FERRY_MATRIX_SAMPLES=50 scripts/test-vnc-matrix.sh
+go test -cpu=4 -run '^$' -bench '^Benchmark(LosslessStreams|TightLossless4K)$' -benchmem -benchtime=600ms -count=5 ./internal/rfb
+go test -race -count=1 -run 'Test(MeasuredEncoding|TightEncodingPreference|Encoding|VideoRegion|RegionRequest|BackgroundVideo|MonitorSwitch|UltraMonitorMenu)' ./internal/display ./internal/rfb ./internal/session ./internal/ui/desktop
+```
+
 ### 画面调度、解码流水线与输入回显
 
 2026-12-27，在 Apple M2 上对照 `2d304fe` 和本轮优化，固定 `-cpu=4`。按子项目交替运行新旧测试程序，各跑 4 轮，每轮至少 500 ms，取各自中位数。旧版补入相同的无损基准和快照计时包装，沿用原有的整段转换持锁方式。两版均启用本机 TurboJPEG。以下是分阶段的合成负载数据，环境负载和调度会影响结果，不能直接换算为实际帧率。

@@ -1,0 +1,65 @@
+name: VNC server matrix
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'internal/display/**'
+      - 'internal/rfb/**'
+      - 'internal/session/**'
+      - 'internal/turbojpeg/**'
+      - 'internal/video/**'
+      - 'internal/ui/desktop/frame*.go'
+      - 'internal/ui/desktop/desktop.go'
+      - 'internal/ui/desktop/screens*.go'
+      - 'internal/ui/desktop/video_report*.go'
+      - 'scripts/test-vnc-matrix.sh'
+      - 'scripts/vnc-matrix/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/vnc-matrix.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  interoperability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check video policy and lossless decoder
+        shell: bash
+        run: |
+          go test -count=1 ./internal/display ./internal/rfb ./internal/session
+          go test -cpu=4 -run '^$' -bench '^Benchmark(LosslessStreams|TightLossless4K)$' -benchmem ./internal/rfb | tee decode.txt
+      - name: Run isolated VNC servers
+        shell: bash
+        env:
+          FERRY_MATRIX_SAMPLES: '50'
+        run: |
+          scripts/test-vnc-matrix.sh tigervnc tightvnc x11vnc wayvnc qemu turbovnc | tee matrix.log
+      - name: Summarize observed updates
+        if: always() && hashFiles('matrix.log') != ''
+        run: |
+          sed -n 's/^.*VNC_MATRIX //p' matrix.log > matrix.jsonl
+          {
+            echo '| Server | Workload | Encoding | First pixels (ms) | Cycles/s | P95 (ms) | Pixel bytes |'
+            echo '|---|---|---|---:|---:|---:|---:|'
+            jq -r '"| \(.server) | \(.mode) | \(.encoding) | \(.first_pixel_ms) | \((.cycles_per_second * 100 | round) / 100) | \(.p95_ms) | \(.pixel_bytes) |"' matrix.jsonl
+            echo 'Cycles end at decoded updates. They do not measure presentation FPS.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -se 'map(.server) | unique | length == 6' matrix.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vnc-matrix
+          path: |
+            decode.txt
+            matrix.jsonl
+            matrix.log
