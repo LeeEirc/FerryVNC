@@ -16,9 +16,11 @@ type Profile struct {
 	LastConnected     int64  `json:",omitempty"` // Unix seconds, zero before the first successful session.
 	Name              string `json:",omitempty"`
 	Host, Port, User  string
-	Auth              rfb.AuthMode `json:",omitempty"`
-	RememberPassword  bool         `json:",omitempty"`
-	PasswordPending   bool         `json:",omitempty"` // Opted in, awaiting a successful credential write.
+	Auth              rfb.AuthMode   `json:",omitempty"`
+	Identity          ServerIdentity `json:",omitzero"`
+	CAPEM             string         `json:",omitempty"`
+	RememberPassword  bool           `json:",omitempty"`
+	PasswordPending   bool           `json:",omitempty"` // Opted in, awaiting a successful credential write.
 	TLS, Files        bool
 	ViewOnly          bool         `json:",omitempty"`
 	AutoReconnect     bool         `json:",omitempty"`
@@ -55,6 +57,9 @@ func (p Profile) Validate() error {
 	if err := p.Auth.Validate(p.TLS, p.User); err != nil {
 		return err
 	}
+	if _, err := p.customCA(); err != nil {
+		return err
+	}
 	_, err := p.Proxy.Gateway()
 	return err
 }
@@ -71,6 +76,7 @@ func (p Profile) Normalized() Profile {
 // otherwise identical saved connections.
 func (p Profile) favoriteKey() Profile {
 	p.ID, p.Starred, p.LastConnected = "", false, 0
+	p.Identity = ServerIdentity{}
 	p.RememberPassword, p.PasswordPending = false, false
 	return p.Normalized()
 }
@@ -91,13 +97,17 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 	if err := p.Auth.Validate(p.TLS, p.User); err != nil {
 		return "", session.Options{}, err
 	}
+	tlsConfig, err := p.tlsConfig()
+	if err != nil {
+		return "", session.Options{}, err
+	}
 	dial, err := p.Proxy.Dialer(proxyPassword)
 	if err != nil {
 		return "", session.Options{}, err
 	}
 	p = p.Normalized()
 	return address, session.Options{
-		Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS,
+		Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS, TLS: tlsConfig,
 		ViewOnly: p.ViewOnly, Files: p.Files, SeparateDownloads: p.SeparateDownloads,
 	}, nil
 }

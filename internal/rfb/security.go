@@ -129,7 +129,7 @@ func (h *handshake) authenticate() error {
 		}
 	}
 	if h.negotiated.MSLogon() || h.negotiated.AnonymousTLS() {
-		if (h.negotiated.MSLogon() || method == subTLSPlain) && strings.TrimSpace(h.cfg.User) == "" {
+		if (h.negotiated.MSLogon() || method == subTLSPlain) && strings.TrimSpace(h.cfg.User) == "" && !h.cfg.canPromptUsername() {
 			return ErrUsernameRequired
 		}
 		if h.cfg.ConfirmUnverified == nil {
@@ -282,9 +282,15 @@ func (h *handshake) securityType() (uint32, error) {
 			method = secVNC
 		}
 	}
-	// An eligible username-based login may still be usable on the next
-	// attempt if VeNCrypt offers no compatible alternative.
+	// Keep username-only offers behind all methods usable without prompting,
+	// including those inside VeNCrypt.
 	missingUser := method == 0 && !h.cfg.tlsOnly() && (ms != 0 || has(secApple))
+	if missingUser && h.cfg.canPromptUsername() {
+		method = ms
+		if has(secApple) {
+			method = secApple
+		}
+	}
 	if h.retry == 0 && has(secVeNCrypt) {
 		if _, err := h.conn.Write([]byte{secVeNCrypt}); err != nil {
 			return 0, err
@@ -379,16 +385,35 @@ func (h *handshake) selectVeNCrypt(offered []uint32, fallback uint32, missingUse
 	case AuthTLSNone, AuthTLSVNC, AuthTLSPlain:
 		fallback = 0
 	}
+	canRetry := fallback != 0 && !h.cfg.tlsOnly()
+	// A direct login that itself needs a username is the last resort.
+	if missingUser {
+		fallback = 0
+	}
 	candidates := []uint32{subX509Plain, subX509VNC, subX509None}
 	if !h.cfg.tlsOnly() {
 		candidates = append(candidates, ra2Preference...)
 		candidates = append(candidates, subTLSVNC, subTLSPlain, secVNC, subTLSNone, secNone)
 	}
 	var tlsErr error
+	anonymousAvailable := func() bool {
+		if tlsErr == nil {
+			tlsErr = checkTLS()
+		}
+		if tlsErr != nil {
+			h.diag.MissingAnonymousTLS = true
+		}
+		return tlsErr == nil
+	}
+	var promptMethod uint32
 	for _, candidate := range candidates {
 		if h.cfg.Auth.allows(candidate) && slices.Contains(offered, candidate) {
 			if (candidate == subX509Plain || candidate == subTLSPlain) && strings.TrimSpace(h.cfg.User) == "" {
-				missingUser = true
+				if !h.cfg.canPromptUsername() {
+					missingUser = true
+				} else if promptMethod == 0 && (candidate == subX509Plain || h.cfg.ConfirmUnverified != nil) {
+					promptMethod = candidate
+				}
 				continue
 			}
 			// Mirror direct VNC and Tight: prefer an available password
@@ -403,11 +428,7 @@ func (h *handshake) selectVeNCrypt(offered []uint32, fallback uint32, missingUse
 				if candidate == subTLSNone && fallback != 0 && fallback != secNone {
 					return 0, errRetryPlain
 				}
-				if tlsErr == nil {
-					tlsErr = checkTLS()
-				}
-				if tlsErr != nil {
-					h.diag.MissingAnonymousTLS = true
+				if !anonymousAvailable() {
 					continue
 				}
 			}
@@ -419,7 +440,14 @@ func (h *handshake) selectVeNCrypt(offered []uint32, fallback uint32, missingUse
 			return 0, errRetryPlain
 		}
 	}
-	if fallback != 0 && !h.cfg.tlsOnly() {
+	// Type 17 alone is not a usable login. Prefer the current handshake
+	// when there is no direct method ready to use without a username.
+	if fallback == 0 || fallback == secUltra {
+		if promptMethod == subX509Plain || (promptMethod == subTLSPlain && anonymousAvailable()) {
+			return promptMethod, nil
+		}
+	}
+	if canRetry {
 		return 0, errRetryPlain
 	}
 	if tlsErr != nil {
@@ -473,14 +501,38 @@ func (h *handshake) startTLS() error {
 	return nil
 }
 
+func (h *handshake) username() (string, error) {
+	if strings.TrimSpace(h.cfg.User) != "" {
+		return h.cfg.User, nil
+	}
+	if !h.cfg.canPromptUsername() {
+		return "", ErrUsernameRequired
+	}
+	user, err := h.cfg.PromptUsername(h.ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := h.deadline(); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(user) == "" {
+		return "", ErrUsernameRequired
+	}
+	return user, nil
+}
+
 func (h *handshake) sendLogin() error {
+	user, err := h.username()
+	if err != nil {
+		return err
+	}
 	password, err := h.password()
 	if err != nil {
 		return err
 	}
-	login := binary.BigEndian.AppendUint32(nil, uint32(len(h.cfg.User)))
+	login := binary.BigEndian.AppendUint32(nil, uint32(len(user)))
 	login = binary.BigEndian.AppendUint32(login, uint32(len(password)))
-	login = append(login, h.cfg.User...)
+	login = append(login, user...)
 	login = append(login, password...)
 	defer clear(login)
 	_, err = h.conn.Write(login)
@@ -535,11 +587,14 @@ func (h *handshake) appleAuth() error {
 		peer.Cmp(one) <= 0 || peer.Cmp(limit) >= 0 || !p.ProbablyPrime(16) {
 		return invalid("invalid Apple DH parameters")
 	}
+	user, err := h.username()
+	if err != nil {
+		return err
+	}
 	password, err := h.password()
 	if err != nil {
 		return err
 	}
-	user := h.cfg.User
 	if len(user) >= 64 || len(password) >= 64 || strings.ContainsRune(user, 0) || strings.ContainsRune(password, 0) {
 		return fmt.Errorf("%w: Apple credentials must fit two NUL-terminated 64-byte fields", ErrAuth)
 	}

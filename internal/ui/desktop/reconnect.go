@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
@@ -18,13 +19,14 @@ import (
 // decision from app.Dial is included. Drop these as soon as pixels arrive.
 type pendingLogin struct {
 	options             session.Options
+	device              *deviceApproval
 	remember            bool
 	unencryptedFallback bool
 }
 
-// Keep progress and diagnostics scoped to one attempt. Only the password
-// provided interactively is shared with the download channel and any retry.
-func (v *viewer) dial(ctx context.Context, address string, opt *session.Options) (*session.Session, []rfb.Diagnostics, error) {
+// Keep progress and diagnostics scoped to one attempt. Credentials supplied
+// interactively can be reused for this session's download channel and retries.
+func (v *viewer) dial(ctx context.Context, address string, opt *session.Options, device *deviceApproval) (*session.Session, []rfb.Diagnostics, error) {
 	attempt := *opt
 	// The CLI decision belongs to this dial, never to a retry or reconnect.
 	opt.AcceptTLSVNC = false
@@ -36,6 +38,20 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options)
 				v.progress.Set(stage)
 			}
 		})
+	}
+	if strings.TrimSpace(opt.User) == "" {
+		attempt.PromptUsername = func(ctx context.Context) (string, error) {
+			needPassword := opt.PromptPassword != nil
+			login, err := v.promptLogin(ctx, true, needPassword)
+			if err != nil {
+				return "", err
+			}
+			opt.User, opt.SavedPassword = login.user, nil
+			if needPassword {
+				opt.Password, opt.PromptPassword = login.password, nil
+			}
+			return opt.User, nil
+		}
 	}
 	if opt.PromptPassword != nil {
 		attempt.PromptPassword = func(ctx context.Context) (string, error) {
@@ -49,7 +65,9 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options)
 			return opt.Password, nil
 		}
 	}
-	s, err := app.Dial(ctx, address, attempt, v.confirm)
+	s, err := app.Dial(ctx, address, attempt, func(ctx context.Context, w app.TrustRequest) error {
+		return v.confirmDevice(ctx, w, device)
+	})
 	return s, reports, err
 }
 
@@ -61,6 +79,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 	v.busy.Set(true)
 	v.msg.Set("")
 	v.diagnostic.Set("")
+	device := v.deviceApproval(p)
 	reminder := v.reviews[p.ReviewKey()].message()
 	if reminder != "" {
 		reminder = "\n" + reminder
@@ -72,13 +91,21 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		if err := retry.Wait(ctx); err != nil {
 			return
 		}
-		s, reports, err := v.dial(ctx, address, &opt)
+		s, reports, err := v.dial(ctx, address, &opt, device)
+		if opt.User != p.User {
+			p.User = opt.User
+			p.RememberPassword, p.PasswordPending = false, false
+		}
+		p.Identity = app.ServerIdentity{}
+		if device != nil {
+			p.Identity = device.approved
+		}
 		diagnostic := formatDiagnostic(reports, opt.Auth, opt.RequireTLS)
 		var auto bool
 		var pending *pendingLogin
 		if err == nil {
 			pending = &pendingLogin{
-				options: opt, remember: retry == 0 && p.RememberPassword && opt.Password != "",
+				options: opt, device: device, remember: retry == 0 && p.RememberPassword && opt.Password != "",
 				unencryptedFallback: unencryptedFallback(reports),
 			}
 			opt, auto = p.ReconnectOptions(s, opt)
@@ -86,6 +113,10 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		v.cx.Post(func() {
 			if ctx.Err() != nil {
 				return
+			}
+			v.target = p
+			if v.window != nil && device != nil && v.deviceOrigin == nil && device.saved.User != p.User {
+				v.deviceOrigin = &device.saved
 			}
 			v.diagnostic.Set(diagnostic)
 			v.progress.Set("")
@@ -101,7 +132,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 					v.target.PasswordPending = p.RememberPassword
 				}
 				v.retryWithoutFiles.Set(errors.Is(err, session.ErrSeparateDownloads))
-				v.msg.Set("连接失败，" + loginError(err, p.Auth) + reminder)
+				v.msg.Set("连接失败，" + negotiationError(err, p.Auth, reports) + reminder)
 				return
 			}
 			v.busy.Set(false)
@@ -168,14 +199,24 @@ func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Sig
 	if v.external || c == nil || p.ID == "" {
 		return
 	}
+	var device *deviceApproval
+	if login != nil {
+		device = login.device
+	}
 	// The device may have changed while the connection was in progress.
 	// Never save credentials for an old login or a revoked preference.
 	current, ok := c.savedDevice(p.ID)
-	if !ok || !current.SameLogin(p) {
+	if !ok || (device != nil && !current.SameLogin(device.saved)) {
+		return
+	}
+	if !current.SameLogin(p) {
+		if device != nil {
+			c.connected(current, device)
+		}
 		return
 	}
 	if login == nil || !login.remember || !current.RememberPassword {
-		c.connected(current)
+		c.connected(current, device)
 		return
 	}
 	n := s.Negotiated()
@@ -185,7 +226,7 @@ func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Sig
 		} else {
 			feedback.Set("本次连接未使用密码，未保存输入的密码")
 		}
-		c.connected(current)
+		c.connected(current, device)
 		return
 	}
 	// Credential stores may block. The desktop can receive input while the
@@ -194,7 +235,7 @@ func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Sig
 	go func(password string) {
 		err := p.SavePassword(store, password, n)
 		c.cx.Post(func() {
-			c.connected(p)
+			c.connected(p, device)
 			if !v.cx.Disposed() && v.active.Get().session == s {
 				v.target.PasswordPending = p.PasswordPending
 				if err != nil {

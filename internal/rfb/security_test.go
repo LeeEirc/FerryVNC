@@ -2,6 +2,7 @@ package rfb
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/md5"
 	"crypto/sha256"
@@ -175,6 +176,10 @@ func negotiateVeNCrypt(t *testing.T, server net.Conn, offer []byte, subtypes []u
 }
 
 func TestVeNCryptSelection(t *testing.T) {
+	unexpectedPrompt := func(context.Context) (string, error) {
+		t.Error("prompted despite an existing authentication alternative")
+		return "", context.Canceled
+	}
 	for _, tc := range []struct {
 		name     string
 		cfg      *Config
@@ -186,6 +191,11 @@ func TestVeNCryptSelection(t *testing.T) {
 		{"none", nil, []byte{1, 19}, []uint32{1}, 1, nil},
 		{"vnc", &Config{Password: vectorPassword}, []byte{1, 19}, []uint32{2}, 2, nil},
 		{"mixedPassword", &Config{User: " ", Password: vectorPassword}, []byte{3, 119, 2, 19}, []uint32{262, 259, 1, 2}, 2, nil},
+		{"promptMixedPassword", &Config{PromptUsername: unexpectedPrompt, Password: vectorPassword}, []byte{3, 119, 2, 19}, []uint32{262, 259, 1, 2}, 2, nil},
+		{"promptDirectVNC", &Config{PromptUsername: unexpectedPrompt, Password: vectorPassword}, []byte{3, 119, 2, 19}, []uint32{262}, 0, errRetryPlain},
+		{"promptMixedNone", &Config{PromptUsername: unexpectedPrompt, Password: vectorPassword}, []byte{2, 119, 19}, []uint32{262, 1}, 1, nil},
+		{"promptDirectApple", &Config{PromptUsername: unexpectedPrompt}, []byte{2, 30, 19}, []uint32{256}, 0, errRetryPlain},
+		{"promptNoPlaintext", &Config{PromptUsername: unexpectedPrompt}, []byte{1, 19}, []uint32{256}, 0, ErrSecurity},
 		{"mixedMissingUser", &Config{User: " "}, []byte{2, 119, 19}, []uint32{256}, 0, ErrUsernameRequired},
 		{"mixedAppleMissingUser", &Config{User: " "}, []byte{2, 30, 19}, []uint32{256}, 0, ErrUsernameRequired},
 		{"mixedStrict", &Config{RequireTLS: true}, []byte{2, 119, 19}, []uint32{256}, 0, ErrSecurity},
@@ -224,6 +234,10 @@ func TestVeNCryptSelection(t *testing.T) {
 }
 
 func TestVeNCryptCertificatePolicy(t *testing.T) {
+	unexpectedPrompt := func(context.Context) (string, error) {
+		t.Error("prompted before verifying the certificate")
+		return "", context.Canceled
+	}
 	fixture := httptest.NewTLSServer(nil)
 	defer fixture.Close()
 	pin := sha256.Sum256(fixture.Certificate().Raw)
@@ -247,6 +261,7 @@ func TestVeNCryptCertificatePolicy(t *testing.T) {
 		{"manualVeNCryptVNC", &Config{Auth: AuthVeNCrypt, TLS: trusted, Password: vectorPassword}, 261, nil},
 		{"manualVeNCryptPlain", &Config{Auth: AuthVeNCrypt, TLS: trusted, User: "猫", Password: func(Negotiation) (string, error) { return "test", nil }}, 262, nil},
 		{"unknownIssuer", &Config{}, 260, ErrTLS},
+		{"unknownIssuerPrompt", &Config{PromptUsername: unexpectedPrompt, RequireTLS: true}, 262, ErrTLS},
 		{"pinMismatch", &Config{CertificatePin: &changed}, 260, ErrCertificateChanged},
 		{"requirePKI", &Config{CertificatePin: &pin, RequireTLS: true, TLS: &tls.Config{InsecureSkipVerify: true}}, 260, ErrTLS},
 		{"requireBoth", &Config{CertificatePin: &changed, RequireTLS: true, TLS: trusted}, 260, ErrCertificateChanged},

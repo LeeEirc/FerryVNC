@@ -109,6 +109,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Children: []core.Node{tileViews(cx, size.Get, frame.Get, input.geometry)},
 	}
 	if !key.ViewOnly {
+		input.layout = keyboardLayout(cx)
 		canvas.Focusable = func() bool { return !blocked() }
 		canvas.OnFocus, canvas.OnBlur = func() { input.focused = true }, input.release
 		canvas.OnKeyDown = func(e core.KeyEvent) bool { return input.onKey(e, true) }

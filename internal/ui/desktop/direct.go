@@ -73,6 +73,11 @@ func (c *deviceCenter) openDirect(req launch.Request) {
 	p := req.Profile
 	if !c.openSession(p, func(v *viewer) {
 		v.external = true
+		// Startup has already resolved --device and cleared the selector.
+		// Only a saved profile has an ID. URLs and direct addresses do not.
+		if p.ID != "" {
+			v.deviceOrigin = &p
+		}
 		v.dialProfile(p, req.Password, req.HasPassword, "", req.AcceptTLSVNC)
 		req = launch.Request{}
 	}) {

@@ -42,12 +42,13 @@ type viewer struct {
 	progress          *core.Signal[string]
 	busy              *core.Signal[bool]
 	ready             *core.Signal[bool]
-	prompt            *core.Signal[chan string]
+	prompt            *core.Signal[*loginPrompt]
 	retryWithoutFiles *core.Signal[bool]
 	active            *core.Signal[activeDesktop]
 	warning           *core.Signal[*identityWarning]
 	target            app.Profile
-	external          bool // CLI and URL launches never update saved devices.
+	deviceOrigin      *app.Profile // Original login for --device or a session-only username.
+	external          bool         // CLI and URL launches never update saved devices.
 	pending           *pendingLogin
 	retryRequested    bool
 	cancel            context.CancelFunc
@@ -60,7 +61,7 @@ func newViewer(cx *core.Scope) *viewer {
 		cx: cx, life: cx.Context(),
 		msg: core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
 		progress: core.NewSignal(cx, ""), ready: core.NewSignal(cx, false),
-		prompt: core.NewSignal[chan string](cx, nil), retryWithoutFiles: core.NewSignal(cx, false),
+		prompt: core.NewSignal[*loginPrompt](cx, nil), retryWithoutFiles: core.NewSignal(cx, false),
 		active: core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
 	}
 }
@@ -70,6 +71,7 @@ func newViewer(cx *core.Scope) *viewer {
 type connectionDraft struct {
 	proxy                               proxyForm
 	name, host, port, user, password    *core.Signal[string]
+	ca                                  *core.Signal[string]
 	auth                                *core.Signal[rfb.AuthMode]
 	tls, files, viewOnly, autoReconnect *core.Signal[bool]
 	advanced, separateDownloads         *core.Signal[bool]
@@ -82,6 +84,7 @@ func newDraft(cx *core.Scope) connectionDraft {
 		proxy: newProxyForm(cx),
 		name:  core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
 		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
+		ca:   core.NewSignal(cx, ""),
 		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
 		viewOnly: core.NewSignal(cx, false), autoReconnect: core.NewSignal(cx, false),
 		advanced: core.NewSignal(cx, false), separateDownloads: core.NewSignal(cx, false),
@@ -108,6 +111,9 @@ func (c *deviceCenter) profile() app.Profile {
 		Proxy:             c.proxy.config(),
 		SeparateDownloads: c.separateDownloads.Get(),
 	}.Normalized()
+	if p.TLS {
+		p.CAPEM = c.ca.Get()
+	}
 	p.RememberPassword = c.remember.Get()
 	p.PasswordPending = p.RememberPassword
 	if saved := c.editing.Get(); saved != nil {
@@ -149,6 +155,7 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.user.Set(p.User)
 	c.auth.Set(p.Auth)
 	c.tls.Set(p.TLS)
+	c.ca.Set(p.CAPEM)
 	c.viewOnly.Set(p.ViewOnly)
 	c.autoReconnect.Set(p.AutoReconnect)
 	c.files.Set(p.Files)
@@ -242,13 +249,12 @@ func (c *deviceCenter) submit() {
 // method requires it. An explicitly supplied empty CLI password stays empty.
 func (v *viewer) beginSession(p app.Profile, address string, opt session.Options, supplied bool) {
 	if !supplied {
+		opt.PromptPassword = v.promptPassword
 		if p.CanUseSavedPassword() {
 			saved, store := p, v.cx.Secrets()
 			opt.SavedPassword = func(n rfb.Negotiation) (string, error) {
 				return saved.LoadPassword(store, n)
 			}
-		} else {
-			opt.PromptPassword = v.promptPassword
 		}
 	}
 	if v.external {

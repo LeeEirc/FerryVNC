@@ -14,17 +14,18 @@ import (
 type deviceCenter struct {
 	*viewer
 	connectionDraft
-	devices       *core.Signal[[]app.Profile]
-	page          *core.Signal[connectionPage]
-	main          *core.Window
-	sessionOnly   bool
-	toolsLeft     *core.Signal[core.Points]
-	section       *core.Signal[app.DeviceSection]
-	query, notice *core.Signal[string]
-	list          *core.Signal[bool]
-	windows       *core.Signal[map[string]*viewer]
-	save          func([]app.Profile) error
-	saveView      func(bool) error
+	devices        *core.Signal[[]app.Profile]
+	page           *core.Signal[connectionPage]
+	main           *core.Window
+	sessionOnly    bool
+	toolsLeft      *core.Signal[core.Points]
+	section        *core.Signal[app.DeviceSection]
+	query, notice  *core.Signal[string]
+	list           *core.Signal[bool]
+	windows        *core.Signal[map[string]*viewer]
+	clipboardOwner *core.Signal[*viewer]
+	save           func([]app.Profile) error
+	saveView       func(bool) error
 }
 
 func Root(cx *core.Scope) core.Node {
@@ -47,8 +48,9 @@ func newDeviceCenter(cx *core.Scope, profiles []app.Profile, err error) *deviceC
 		page:    core.NewSignal(cx, libraryPage),
 		section: core.NewSignal(cx, app.AllDevices), query: core.NewSignal(cx, ""),
 		notice: core.NewSignal(cx, ""), list: core.NewSignal(cx, false),
-		windows: core.NewSignalFunc(cx, map[string]*viewer{}, nil),
-		save:    app.SaveProfiles, saveView: app.SaveListView,
+		windows:        core.NewSignalFunc(cx, map[string]*viewer{}, nil),
+		clipboardOwner: core.NewSignal[*viewer](cx, nil),
+		save:           app.SaveProfiles, saveView: app.SaveListView,
 	}
 	c.center = c
 	c.reviews = make(map[app.Profile]fileReview)
@@ -193,10 +195,13 @@ func (c *deviceCenter) updateDevice(id string, change func(*app.Profile)) {
 		return
 	}
 }
-func (c *deviceCenter) connected(p app.Profile) {
+func (c *deviceCenter) connected(p app.Profile, device *deviceApproval) {
 	c.updateDevice(p.ID, func(current *app.Profile) {
 		if current.SameLogin(p) {
 			current.LastConnected = time.Now().Unix()
+			if device != nil && device.approved.Fingerprint != "" && current.Identity == device.saved.Identity {
+				current.Identity = device.approved
+			}
 			if current.RememberPassword && p.RememberPassword {
 				current.PasswordPending = p.PasswordPending
 			}

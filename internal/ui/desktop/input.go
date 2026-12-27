@@ -28,6 +28,10 @@ var specialKeys = map[string]uint32{
 }
 
 func keysym(e core.KeyEvent) uint32 {
+	return layoutKeysym(e, nil)
+}
+
+func layoutKeysym(e core.KeyEvent, layout func(core.KeyEvent) rune) uint32 {
 	k := strings.ToLower(e.Key)
 	// GTK can report only the physical key for Shift+Tab and keypad keys.
 	if k == "" {
@@ -54,13 +58,21 @@ func keysym(e core.KeyEvent) uint32 {
 			return 0xffbd + uint32(n)
 		}
 	}
+	// Only translate printable positions. Keep the logical key for shortcuts,
+	// even if the current layout would type a different alphabet.
+	m := e.Modifiers
+	keypad := strings.HasPrefix(e.Code, "Numpad")
+	if layout != nil && e.Code != "" && !keypad && !m.Control && !m.Alt && !m.Platform {
+		if r := layout(e); r != 0 {
+			return runeKeysym(r)
+		}
+	}
 	if utf8.RuneCountInString(k) != 1 {
 		return 0
 	}
 	r, _ := utf8.DecodeRuneInString(k)
-	if e.Modifiers.Shift && !strings.HasPrefix(e.Code, "Numpad") {
-		// NSGo reports the unshifted logical key. Use its US punctuation
-		// pairs while keeping letters from the active keyboard layout.
+	if m.Shift && !keypad {
+		// Fall back to the US pairs when the platform has no shifted text.
 		const plain, shifted = "`1234567890-=[]\\;',./", "~!@#$%^&*()_+{}|:\"<>?"
 		if i := strings.IndexRune(plain, r); i >= 0 {
 			r = rune(shifted[i])
@@ -68,6 +80,10 @@ func keysym(e core.KeyEvent) uint32 {
 			r = unicode.ToUpper(r)
 		}
 	}
+	return runeKeysym(r)
+}
+
+func runeKeysym(r rune) uint32 {
 	if r > 255 {
 		return 0x01000000 | uint32(r)
 	}
@@ -77,12 +93,13 @@ func keysym(e core.KeyEvent) uint32 {
 type controls struct {
 	ref      core.Ref
 	key      func(uint32, bool)
+	layout   func(core.KeyEvent) rune
 	pointer  func(int, int, byte)
 	geometry func() display.Geometry
 	held     map[string]uint32 // physical key (or logical name) -> keysym sent on press
 	implicit core.Modifiers
 	buttons  byte
-	wheelY   core.Points
+	residue  core.Point // sub-line touchpad movement
 	x, y     int
 	focused  bool
 }
@@ -92,12 +109,21 @@ func (c *controls) release() {
 		c.buttons = 0
 		c.pointer(c.x, c.y, 0)
 	}
+	// Finish shortcuts before lifting their modifiers on focus loss.
+	for id, sym := range c.held {
+		switch sym {
+		case shiftLeft, shiftLeft + 1, ctrlLeft, ctrlLeft + 1, altLeft, altLeft + 1, metaLeft, metaLeft + 1:
+			continue
+		}
+		c.key(sym, false)
+		delete(c.held, id)
+	}
 	for _, sym := range c.held {
 		c.key(sym, false)
 	}
 	clear(c.held)
 	c.syncModifiers(core.Modifiers{}, false)
-	c.wheelY = 0
+	c.residue = core.Point{}
 	c.focused = false
 }
 
@@ -154,7 +180,7 @@ func (c *controls) onKey(e core.KeyEvent, down bool) bool {
 		c.syncModifiers(e.Modifiers, false)
 		return true
 	}
-	sym := keysym(e)
+	sym := layoutKeysym(e, c.layout)
 	if sym == 0 {
 		return false
 	}
@@ -232,41 +258,57 @@ func (c *controls) move(e core.MouseEvent) {
 	c.pointer(x, y, c.buttons)
 }
 
+func wheelSteps(delta core.Points, residue *core.Points, touchpad bool) int {
+	if delta == 0 {
+		return 0
+	}
+	if !touchpad {
+		if delta < 0 {
+			return -1
+		}
+		return 1
+	}
+	// Each axis can reverse independently during a diagonal gesture.
+	if (delta < 0) != (*residue < 0) {
+		*residue = 0
+	}
+	const line = 40
+	*residue += delta
+	n := int(*residue / line)
+	*residue -= core.Points(n) * line
+	return min(4, max(-4, n)) // Bound a momentum burst.
+}
+
 func (c *controls) wheel(e core.WheelEvent) {
 	x, y, inside := c.locate(e.Position)
 	if !c.focused || !inside || e.Phase == core.GestureCancelled {
-		c.wheelY = 0
+		c.residue = core.Point{}
 		return
 	}
-	dy := e.Delta.Y
-	if !e.Touchpad || e.Phase == core.GestureBegan || dy*c.wheelY < 0 {
-		c.wheelY = 0
+	if !e.Touchpad || e.Phase == core.GestureBegan {
+		c.residue = core.Point{}
 	}
-	steps := 1
-	if e.Touchpad {
-		// Convert continuous motion to wheel clicks, bounding a momentum burst.
-		const line = 40
-		c.wheelY += dy
-		n := int(c.wheelY / line)
-		c.wheelY -= core.Points(n) * line
-		steps = min(4, max(n, -n))
-		if e.Phase == core.GestureEnded {
-			c.wheelY = 0
-		}
+	dx := wheelSteps(e.Delta.X, &c.residue.X, e.Touchpad)
+	dy := wheelSteps(e.Delta.Y, &c.residue.Y, e.Touchpad)
+	if e.Phase == core.GestureEnded {
+		c.residue = core.Point{}
 	}
-	if dy == 0 || steps == 0 {
+	if dx == 0 && dy == 0 {
 		return
-	}
-	// Positive NSGo deltas move content down (RFB button 4, scroll up).
-	mask := byte(8)
-	if dy < 0 {
-		mask = 16
 	}
 	c.x, c.y = x, y
 	c.syncModifiers(e.Modifiers, true)
-	for range steps {
-		c.pointer(x, y, c.buttons|mask)
-		c.pointer(x, y, c.buttons)
+	click := func(steps int, mask byte) {
+		if steps < 0 {
+			steps, mask = -steps, mask<<1
+		}
+		for range steps {
+			c.pointer(x, y, c.buttons|mask)
+			c.pointer(x, y, c.buttons)
+		}
 	}
+	// Positive NSGo deltas move content down/right, scrolling up/left.
+	click(dy, 8)  // buttons 4/5
+	click(dx, 32) // buttons 6/7
 	c.syncModifiers(e.Modifiers, false)
 }

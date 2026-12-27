@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"strings"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
@@ -44,24 +45,36 @@ func (v *viewer) editConnection() {
 	v.window.Close()
 }
 
-// Keep the same handshake and server identity while the user types.
+type loginReply struct{ user, password string }
+
+type loginPrompt struct {
+	username, password bool
+	reply              chan loginReply
+}
+
 func (v *viewer) promptPassword(ctx context.Context) (string, error) {
-	reply := make(chan string, 1)
+	login, err := v.promptLogin(ctx, false, true)
+	return login.password, err
+}
+
+// Keep the same handshake and server identity while the user types.
+func (v *viewer) promptLogin(ctx context.Context, username, password bool) (loginReply, error) {
+	prompt := &loginPrompt{username, password, make(chan loginReply, 1)}
 	v.cx.Post(func() {
 		if ctx.Err() == nil {
-			v.prompt.Set(reply)
+			v.prompt.Set(prompt)
 		}
 	})
 	select {
-	case password := <-reply:
-		return password, nil
+	case login := <-prompt.reply:
+		return login, ctx.Err()
 	case <-ctx.Done():
 		v.cx.Post(func() {
-			if v.prompt.Get() == reply {
+			if v.prompt.Get() == prompt {
 				v.prompt.Set(nil)
 			}
 		})
-		return "", ctx.Err()
+		return loginReply{}, ctx.Err()
 	}
 }
 
@@ -71,11 +84,13 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 	user := core.NewSignal(cx, p.User)
 	password := core.NewSignal(cx, "")
 	gateway := core.NewSignal(cx, "")
+	needUser := prompt != nil && prompt.username
+	missingUser := func() bool { return needUser && strings.TrimSpace(user.Get()) == "" }
 	submit := func() {
 		if prompt != nil {
-			if v.prompt.Get() == prompt {
+			if v.prompt.Get() == prompt && !missingUser() {
 				v.prompt.Set(nil)
-				prompt <- password.Get()
+				prompt.reply <- loginReply{user.Get(), password.Get()}
 				password.Set("")
 			}
 			return
@@ -92,16 +107,28 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 		password.Set("")
 		gateway.Set("")
 	}
+	var passwordField core.Ref
 	input := func(id, label string, value *core.Signal[string], masked bool) core.View {
 		f := field(id, "", value)
 		f.Masked = masked
-		f.AutoFocus = id == "password"
+		f.AutoFocus = (needUser && id == "user") || (!needUser && id == "password")
 		f.OnSubmit = func(string) { submit() }
+		if id == "password" {
+			f.Ref = &passwordField
+		} else if id == "user" && needUser && prompt.password {
+			f.OnSubmit = func(string) {
+				if !missingUser() {
+					passwordField.Focus()
+				}
+			}
+		}
 		return labeled(label, f)
 	}
 	title := "输入 VNC 密码"
 	if prompt == nil {
 		title = "重新连接"
+	} else if needUser {
+		title = "输入 VNC 登录信息"
 	}
 	if p.Name != "" {
 		title = p.DisplayName()
@@ -123,11 +150,16 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 			}
 			card.Children = append(card.Children, input("proxy-password", label, gateway, true))
 		}
+	} else if needUser {
+		card.Children = append(card.Children, text("服务器要求用户名。本次登录不会修改设备的账号和密码。", 13, muted),
+			input("user", "用户名", user, false))
 	} else if p.User != "" {
 		card.Children = append(card.Children, text(p.User, 14, muted))
 	}
-	card.Children = append(card.Children, input("password", "密码", password, true))
-	if p.RememberPassword && !v.external {
+	if prompt == nil || prompt.password {
+		card.Children = append(card.Children, input("password", "密码", password, true))
+	}
+	if !needUser && p.RememberPassword && !v.external {
 		card.Children = append(card.Children, core.Text{Class: muted, Style: hintType, ContentFunc: func() string {
 			if p.User != user.Get() {
 				return "本次使用其他用户名，不更新设备密码"
@@ -159,8 +191,9 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 			actions = append(actions, edit)
 		}
 	}
-	actions = append(actions, core.View{Style: grow}, button("cancel", "取消", nil, v.cancelDial),
-		primary(button("connect", action, nil, submit)))
+	connect := primary(button("connect", action, nil, submit))
+	connect.Disabled = missingUser
+	actions = append(actions, core.View{Style: grow}, button("cancel", "取消", nil, v.cancelDial), connect)
 	card.Children = append(card.Children, row(8, actions...))
 	return core.Scroll{Style: grow, Children: []core.Node{core.View{
 		Style:    core.Style{MinHeight: core.Pct(100), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(16)},

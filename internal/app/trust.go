@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -16,11 +17,18 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// ServerIdentity records a specific fingerprint and its encryption mode.
+// This is an exception for a known warning, never a replacement for strict TLS.
+type ServerIdentity struct {
+	Method, Fingerprint string
+}
+
 // TrustRequest describes a server identity or the lack of one without
 // exposing credentials or a live connection to the prompt.
 type TrustRequest struct {
 	Kind, Title, Address, Reason, Details string
 	Fingerprint, Previous, Notice, Action string
+	RememberAs                            string // Empty for one-time-only warnings and SSH.
 }
 
 // Confirm returns nil only after the user explicitly chooses to continue.
@@ -105,7 +113,8 @@ func Dial(ctx context.Context, address string, opt session.Options, confirm Conf
 				Reason:      "VNC 画面、键鼠、剪贴板和文件不会加密。",
 				Details:     id.Name() + " 仅在登录时加密用户名和密码。",
 				Fingerprint: ra2Fingerprint(id.Fingerprint), Action: "仅本次继续",
-				Notice: "仅本次信任此公钥，下次连接需重新核对。",
+				RememberAs: id.Name(),
+				Notice:     "仅本次信任此公钥，下次连接需重新核对。",
 			}
 			if id.FullEncryption() {
 				w.Reason = "请通过可信渠道核对服务器公钥指纹。"
@@ -137,6 +146,9 @@ func Dial(ctx context.Context, address string, opt session.Options, confirm Conf
 		Fingerprint: fmt.Sprintf("%x\n%x", pin[:16], pin[16:]), Action: "仅本次继续",
 		Notice: "继续后仅本次信任这张证书，下次连接会重新验证。",
 	}
+	if rememberCertificate(address, leaf, failure.Err) {
+		w.RememberAs = "X.509"
+	}
 	if err := confirm.ask(ctx, w); err != nil {
 		return nil, err
 	}
@@ -149,6 +161,20 @@ func Dial(ctx context.Context, address string, opt session.Options, confirm Conf
 		return nil, errors.New("服务器未能再次协商 TLS，已停止连接。")
 	}
 	return s, err
+}
+
+// Only an unknown issuer can be remembered. Recheck the host, validity and
+// server usage on every visit, even if the platform reported the issuer first.
+func rememberCertificate(address string, leaf *x509.Certificate, reason error) bool {
+	var unknown x509.UnknownAuthorityError
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || host == "" || !errors.As(reason, &unknown) {
+		return false
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	_, err = leaf.Verify(x509.VerifyOptions{DNSName: host, Roots: roots})
+	return err == nil
 }
 
 // Keep groups of eight octets together for comparison on narrow screens.

@@ -21,9 +21,9 @@ import (
 // versions authenticates the peer or wraps the subsequent RFB stream.
 func (h *handshake) msLogon(method uint32) error {
 	const userLen, passLen = 256, 64
-	user := h.cfg.User
-	if strings.TrimSpace(user) == "" {
-		return ErrUsernameRequired
+	user, err := h.username()
+	if err != nil {
+		return err
 	}
 	valid := func(s string, n int) bool {
 		return len(s) < n && utf8.ValidString(s) && !strings.ContainsRune(s, 0)

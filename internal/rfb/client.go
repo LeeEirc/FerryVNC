@@ -37,10 +37,13 @@ func invalid(format string, args ...any) error {
 type JPEGDecoder func([]byte) (image.Image, error)
 
 type Config struct {
-	Auth     AuthMode
-	User     string
-	Password func(Negotiation) (string, error)
-	Dial     func(context.Context, string, string) (net.Conn, error)
+	Auth AuthMode
+	User string
+	// PromptUsername supplies a missing username only if the negotiated
+	// login needs one, after any required server identity checks.
+	PromptUsername func(context.Context) (string, error)
+	Password       func(Negotiation) (string, error)
+	Dial           func(context.Context, string, string) (net.Conn, error)
 
 	TLS            *tls.Config
 	RequireTLS     bool
@@ -213,7 +216,7 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	if err := cfg.Auth.Validate(cfg.tlsOnly(), cfg.User); err != nil {
+	if err := cfg.validateAuth(); err != nil {
 		return nil, err
 	}
 	open := cfg.Dial
@@ -249,7 +252,7 @@ func NewConn(ctx context.Context, socket net.Conn, cfg *Config) (*Conn, error) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	if err := cfg.Auth.Validate(cfg.tlsOnly(), cfg.User); err != nil {
+	if err := cfg.validateAuth(); err != nil {
 		return nil, err
 	}
 	h := handshake{ctx: ctx, conn: socket, cfg: cfg}

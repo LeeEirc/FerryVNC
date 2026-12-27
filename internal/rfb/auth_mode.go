@@ -30,16 +30,28 @@ func (a AuthMode) SupportsTLS() bool {
 }
 
 func (a AuthMode) Validate(requireTLS bool, user string) error {
+	return a.validate(requireTLS, strings.TrimSpace(user) != "")
+}
+
+func (cfg *Config) canPromptUsername() bool {
+	return cfg.PromptUsername != nil && cfg.Match == nil && !cfg.NoFramebuffer
+}
+
+func (cfg *Config) validateAuth() error {
+	return cfg.Auth.validate(cfg.tlsOnly(), strings.TrimSpace(cfg.User) != "" || cfg.canPromptUsername())
+}
+
+func (a AuthMode) validate(requireTLS, hasUser bool) error {
 	if a.SupportsTLS() {
 		return nil
 	}
 	switch a {
 	case AuthApple:
-		if strings.TrimSpace(user) == "" {
+		if !hasUser {
 			return errors.New("Apple 屏幕共享认证需要用户名")
 		}
 	case AuthMSLogon, AuthTLSPlain:
-		if strings.TrimSpace(user) == "" {
+		if !hasUser {
 			return errors.New("此认证方式需要用户名")
 		}
 	case AuthRA2, AuthRA2_256, AuthRA2ne, AuthRA2ne256, AuthTight, AuthTLSNone, AuthTLSVNC:

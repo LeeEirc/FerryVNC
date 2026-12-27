@@ -38,7 +38,7 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 		second, _ := open("b", "测试机")
 		for _, w := range []*nsgotest.Surface{first, second} {
 			press(w, "auto-clipboard")
-			w.WaitFor("text:多个远程窗口同时打开时，请手动发送或接收文本", 3*time.Second)
+			w.WaitFor("text:"+clipboardWindowHint, 3*time.Second)
 		}
 		return
 	}
@@ -71,11 +71,15 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 	}
 
 	second, q := open("b", "测试机")
+	second.Press("id:session-info")
+	second.WaitFor("text:多窗口 · 仅手动收发", time.Second)
+	second.Press("id:session-info")
 	press(second, "receive-text")
 	if second.Exists("id:cancel-receive") {
 		t.Fatal("waiting for clipboard text with multiple sessions")
 	}
 	press(second, "auto-clipboard")
+	second.WaitFor("text:"+clipboardWindowHint, time.Second)
 	a.Clipboard = "other"
 	a.ClipboardChangeCount++
 	a.Advance(time.Second)
@@ -91,12 +95,62 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 	if a.Clipboard != "two" {
 		t.Fatal("explicit receive should still work in a second window")
 	}
+
+	minimize := func(title string, minimized bool) {
+		a.SetWindowEnvironment(title, func(env *core.Environment) { env.Minimized = minimized })
+	}
+	minimize("工作室", true)
+	clipboardText(q, "before")
+	a.Advance(time.Second)
+	if a.Clipboard != "two" {
+		t.Fatal("minimizing another session silently enabled automatic sync")
+	}
+	second.Press("id:more-menu")
+	second.WaitFor("text:仅同步此窗口", time.Second)
+	second.Press("id:auto-clipboard")
+	a.Advance(time.Second)
+	clipboardText(p, "hidden")
+	a.Advance(time.Second)
+	if a.Clipboard != "two" {
+		t.Fatal("copied a hidden or pre-existing selection from another window")
+	}
+	clipboardText(q, "visible")
+	a.Advance(time.Second)
+	if a.Clipboard != "visible" {
+		t.Fatal("selected window did not copy new remote text")
+	}
+	a.Clipboard = "new"
+	a.ClipboardChangeCount++
+	a.Advance(time.Second)
+	q.Want(append([]byte{6, 0, 0, 0, 0, 0, 0, 3}, "new"...))
+	desktopFrame(p) // No local clipboard bytes sent to the hidden window.
+
+	minimize("工作室", false)
+	minimize("测试机", true)
+	press(first, "auto-clipboard")
+	a.Advance(time.Second)
+	clipboardText(q, "old owner")
+	a.Advance(time.Second)
+	if a.Clipboard != "new" {
+		t.Fatal("previous owner remained active after switching windows")
+	}
+	clipboardText(p, "first")
+	a.Advance(time.Second)
+	if a.Clipboard != "first" {
+		t.Fatal("could not explicitly select a different window")
+	}
+	minimize("测试机", false)
+	clipboardText(p, "ambiguous")
+	a.Advance(time.Second)
+	if a.Clipboard != "first" {
+		t.Fatal("restoring another window left automatic sync active")
+	}
 	second.Close()
 	a.WaitUntil(time.Second, func() bool { return len(a.Surfaces()) == 2 })
 	a.Advance(time.Second)
 	clipboardText(p, "ignored")
 	a.Advance(time.Second)
-	if a.Clipboard != "two" {
+	if a.Clipboard != "first" {
 		t.Fatal("closing another window silently restarted synchronization")
 	}
 	press(first, "auto-clipboard")

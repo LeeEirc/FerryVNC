@@ -3,6 +3,7 @@ package session
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"image"
@@ -26,12 +27,16 @@ type Options struct {
 	// SavedPassword resolves a stored credential only after authentication
 	// has been negotiated and the required server identity checks have passed.
 	SavedPassword func(rfb.Negotiation) (string, error)
+	// PromptUsername supplies a missing username for this connection only.
+	// A newly entered account cannot reuse a device's stored password.
+	PromptUsername func(context.Context) (string, error)
 	// PromptPassword asks interactively on a password challenge, leaving
 	// passwordless servers free to connect immediately.
 	PromptPassword    func(context.Context) (string, error)
 	RequireTLS, Files bool
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
 	ViewOnly          bool
+	TLS               *tls.Config
 	CertificatePin    *[32]byte
 	VerifyRA2         func(context.Context, rfb.RA2Identity) error
 	ConfirmUnverified func(context.Context, rfb.Negotiation) error
@@ -110,13 +115,8 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		Report: opt.Report, Progress: opt.Progress,
 		Traffic: &s.traffic,
 		Auth:    opt.Auth,
+		TLS:     opt.TLS,
 		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
-		Password: func(n rfb.Negotiation) (string, error) {
-			if opt.Password == "" && opt.SavedPassword != nil {
-				return opt.SavedPassword(n)
-			}
-			return opt.Password, nil
-		},
 	}
 	// Keep the exact socket while the user reviews the prompt. Only
 	// the network timeout pauses. Caller cancellation still applies.
@@ -127,16 +127,38 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		defer timer.Reset(timeout)
 		return confirm()
 	}
-	if opt.PromptPassword != nil && opt.Password == "" && opt.SavedPassword == nil {
-		cfg.Password = func(rfb.Negotiation) (string, error) {
-			var password string
+	if opt.PromptUsername != nil {
+		cfg.PromptUsername = func(ctx context.Context) (string, error) {
 			err := paused(func() error {
 				var err error
-				password, err = opt.PromptPassword(dial)
+				opt.User, err = opt.PromptUsername(ctx)
 				return err
 			})
-			return password, err
+			if err == nil && opt.SavedPassword != nil {
+				opt.SavedPassword = nil
+				if opt.Password == "" && opt.PromptPassword == nil {
+					return "", rfb.ErrAuth
+				}
+			}
+			return opt.User, err
 		}
+	}
+	cfg.Password = func(n rfb.Negotiation) (string, error) {
+		if opt.Password != "" {
+			return opt.Password, nil
+		}
+		if opt.SavedPassword != nil {
+			return opt.SavedPassword(n)
+		}
+		if opt.PromptPassword == nil {
+			return "", nil
+		}
+		err := paused(func() error {
+			var err error
+			opt.Password, err = opt.PromptPassword(dial)
+			return err
+		})
+		return opt.Password, err
 	}
 	if opt.VerifyRA2 != nil {
 		cfg.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {
@@ -182,6 +204,9 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		// the original authenticated connection if the second dial fails.
 		cfg.Report = nil
 		cfg.ConfirmUnverified = nil
+		cfg.User = opt.User
+		cfg.PromptUsername = nil
+		opt.PromptPassword = nil
 		aux, cancelAux := context.WithTimeout(dial, 5*time.Second)
 		s.openDownloads(aux, address, cfg)
 		cancelAux()

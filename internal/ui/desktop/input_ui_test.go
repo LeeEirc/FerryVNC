@@ -144,3 +144,29 @@ func TestRefocusReleaseBeforeDrop(t *testing.T) {
 	}
 	desktopFrame(p)
 }
+
+func TestDesktopHorizontalWheel(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("assert exact event order in the simulated window")
+	}
+	a, p := mockDesktop(t)
+	desktopFrame(p)
+	waitForPeerFrame(a)
+	a.MouseDown("id:canvas", core.MouseButtonLeft)
+	a.MouseUp("id:canvas", core.MouseButtonLeft)
+	p.ReadN(12)
+	a.Wheel("id:canvas", core.Point{X: 99, Y: -99}, core.Modifiers{Control: true})
+	a.Wheel("id:canvas", core.Point{X: -99}, core.Modifiers{})
+	p.Want([]byte{4, 1, 0, 0, 0, 0, 0xff, 0xe3})
+	wheel := func(mask byte) {
+		t.Helper()
+		if b := p.ReadN(12); b[0] != 5 || b[1] != mask || b[6] != 5 || b[7] != 0 {
+			t.Fatalf("wheel mask %d and release: %x", mask, b)
+		}
+	}
+	wheel(16)
+	wheel(32)
+	p.Want([]byte{4, 0, 0, 0, 0, 0, 0xff, 0xe3})
+	wheel(64)
+	desktopFrame(p)
+}

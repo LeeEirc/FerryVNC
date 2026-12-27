@@ -95,10 +95,14 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 	return protocol, auth, extension
 }
 
-func connectionSecurity(s *session.Session) string {
+func connectionSecurity(s *session.Session, matched bool) string {
+	trust := "（仅本次信任）"
+	if matched {
+		trust = "（已核对指纹）"
+	}
 	if id, ok := s.RA2Identity(); ok {
 		if id.FullEncryption() {
-			return "全程加密（仅本次信任）"
+			return "全程加密" + trust
 		}
 		return "仅登录加密"
 	}
@@ -108,7 +112,7 @@ func connectionSecurity(s *session.Session) string {
 	case s.Negotiated().MSLogon():
 		return "仅登录加密"
 	case s.Secure() && s.TemporaryTrust():
-		return "TLS（仅本次信任）"
+		return "TLS" + trust
 	case s.Secure():
 		return "TLS"
 	default:
@@ -118,12 +122,18 @@ func connectionSecurity(s *session.Session) string {
 
 func (info sessionInfo) clipboardStatus() string {
 	switch {
-	case info.clip.enabled.Get():
-		return "同步中"
 	case info.clip.waiting.Get():
 		return "等待远端文本"
 	case info.profile.ViewOnly:
 		return "仅接收"
+	case info.clip.conflict():
+		return "多窗口 · 仅手动收发"
+	case info.clip.enabled() && info.clip.paused():
+		return "同步已暂停"
+	case info.clip.enabled() && info.clip.multiple():
+		return "仅同步此窗口"
+	case info.clip.enabled():
+		return "同步中"
 	default:
 		return "手动"
 	}
@@ -156,7 +166,7 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 		name = core.Text{TestID: "session-name", Content: profile.DisplayName(), Class: ink,
 			MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: deviceNameType(15)}
 	}
-	negotiated := negotiationRows(s)
+	negotiated := negotiationRows(s, profile.Identity.Fingerprint != "")
 	mode := "可控制"
 	if profile.ViewOnly {
 		mode = "只读"
@@ -164,6 +174,8 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 	reconnect := "关闭"
 	if profile.AutoReconnect && !s.TemporaryTrust() {
 		reconnect = "开启"
+	} else if profile.AutoReconnect {
+		reconnect = "本次不可用"
 	}
 	divider := core.View{Class: "bg-text/15", Style: core.Style{Height: core.Pt(1)}}
 	metrics := info.metrics(cx)
@@ -203,7 +215,7 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 
 // Show just the selected version and login method. The server greeting and
 // credential subtype remain available on hover and in the copyable report.
-func negotiationRows(s *session.Session) core.Group {
+func negotiationRows(s *session.Session, matched bool) core.Group {
 	n := s.Negotiated()
 	fullProtocol, fullAuth, extension := negotiationDetails(n)
 	protocol := fmt.Sprintf("RFB 3.%d", n.Minor)
@@ -223,7 +235,7 @@ func negotiationRows(s *session.Session) core.Group {
 	version.Tooltip = text(fullProtocol, 12, ink)
 	login := infoRow("认证", core.Text{TestID: "authentication", Content: auth})
 	login.Tooltip = text(fullAuth, 12, ink)
-	return core.Group{version, login, infoRow("加密", core.Text{TestID: "encryption", Content: connectionSecurity(s), MaxLines: 2})}
+	return core.Group{version, login, infoRow("加密", core.Text{TestID: "encryption", Content: connectionSecurity(s, matched), MaxLines: 2})}
 }
 
 func infoRow(label string, value core.Text) core.View {

@@ -45,6 +45,25 @@ func (c *deviceCenter) deviceDetails(cx *core.Scope, p app.Profile, remove bool)
 		}
 	} else {
 		content.Children = append(content.Children, deviceSettingsSummary(p))
+		if p.CAPEM != "" {
+			content.Children = append(content.Children, infoRow("自定义 CA", core.Text{Content: p.CAName(), MaxLines: 2}))
+		}
+		if p.Identity.Fingerprint != "" {
+			forget := button("forget-identity", "忘记指纹", nil, func() {
+				c.updateDevice(p.ID, func(current *app.Profile) {
+					if current.Identity == p.Identity {
+						current.Identity = app.ServerIdentity{}
+					}
+				})
+				if saved, ok := c.savedDevice(p.ID); ok {
+					c.showDetails(saved)
+				}
+			})
+			content.Children = append(content.Children, core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+				row(8, text(p.Identity.Method+" · SHA-256", 13, muted), core.View{Style: grow}, forget),
+				core.Text{TestID: "saved-fingerprint", Content: p.Identity.Fingerprint, Selectable: core.SelectableOn, Style: core.Style{FontFamily: monoFamily, FontSize: 13}},
+			}})
+		}
 	}
 	message := core.Show{When: func() bool { return c.msg.Get() != "" }, Then: func(*core.Scope) core.Node {
 		return core.Text{TestID: "detail-error", Class: danger, ContentFunc: c.msg.Get, Style: core.Style{FontSize: 13}}

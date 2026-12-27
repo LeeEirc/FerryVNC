@@ -69,6 +69,44 @@ func TestShiftRepeatAndBlur(t *testing.T) {
 	}
 }
 
+func TestLayoutPressAndShortcut(t *testing.T) {
+	var events []int
+	key := core.KeyEvent{Key: "2", Code: "Digit2", Modifiers: core.Modifiers{Shift: true}}
+	c := controls{focused: true, layout: func(e core.KeyEvent) rune {
+		if e != key || e.Modifiers.Control || !e.Modifiers.Shift {
+			t.Fatalf("unexpected layout lookup for %+v", e)
+		}
+		return '"'
+	}, key: func(sym uint32, down bool) {
+		if down {
+			events = append(events, int(sym))
+		} else {
+			events = append(events, -int(sym))
+		}
+	}}
+	c.onKey(key, true)
+	// A layout switch and a modifier release must not change the key-up.
+	key.Key, key.Modifiers = "é", core.Modifiers{}
+	c.onKey(key, false)
+	if want := []int{shiftLeft, '"', -shiftLeft, -'"'}; !slices.Equal(events, want) {
+		t.Fatalf("layout changed during press: %v", events)
+	}
+	events = nil
+	ctrl := core.KeyEvent{Key: "ctrl", Code: "ControlRight", Modifiers: core.Modifiers{Control: true}}
+	letter := core.KeyEvent{Key: "c", Code: "KeyC", Modifiers: ctrl.Modifiers}
+	c.onKey(ctrl, true)
+	c.onKey(letter, true)
+	c.release()
+	c.release()
+	c.focused = true
+	if c.onKey(letter, false) || c.onKey(ctrl, false) {
+		t.Fatal("a late release was delivered after refocus")
+	}
+	if want := []int{ctrlLeft + 1, 'c', -'c', -(ctrlLeft + 1)}; !slices.Equal(events, want) {
+		t.Fatalf("shortcut or focus release: %v", events)
+	}
+}
+
 func TestShiftDesktopInput(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("assert exact event order in the simulated window")

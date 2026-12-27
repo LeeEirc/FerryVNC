@@ -104,6 +104,9 @@ func ChangeFavorite(profiles []Profile, previous, next *Profile) ([]Profile, err
 		}
 	}
 	out := slices.Clone(profiles)
+	// Only a successful session can set an identity. Editing an old draft
+	// must neither undo a revocation nor transfer trust to a different login.
+	p.Identity = ServerIdentity{}
 	if i < 0 {
 		if p.ID == "" {
 			p.ID = rand.Text()
@@ -111,6 +114,9 @@ func ChangeFavorite(profiles []Profile, previous, next *Profile) ([]Profile, err
 		return append(out, p), nil
 	}
 	old := profiles[i]
+	if old.SameLogin(p) {
+		p.Identity = old.Identity
+	}
 	p.ID, p.Starred, p.LastConnected = old.ID, old.Starred, old.LastConnected
 	out[i] = p
 	return out, nil

@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/LeeEirc/FerryVNC/internal/anontls"
+	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/base"
@@ -83,8 +84,39 @@ func (c *deviceCenter) authOptions(cx *core.Scope) core.Node {
 	})
 	return core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
 		row(8, text("认证方式", 13, muted), core.View{Style: grow}, picker),
-		tls, c.authHintText(cx),
+		tls, c.authHintText(cx), core.Show{When: c.tls.Get, Then: c.caOption},
 	}}
+}
+
+func (c *deviceCenter) caOption(cx *core.Scope) core.Node {
+	return core.Dynamic(func(*core.Scope) core.Node {
+		if cert := c.ca.Get(); cert != "" {
+			remove := button("remove-ca", "移除", nil, func() {
+				c.ca.Set("")
+				c.msg.Set("")
+			})
+			remove.Disabled = c.busy.Get
+			name := app.Profile{TLS: true, CAPEM: cert}.CAName()
+			return row(8, core.Text{TestID: "ca-name", Content: "CA · " + name, Class: muted, MaxLines: 2, Style: grow}, remove)
+		}
+		pick := button("import-ca", "导入 CA 证书", lucide.FolderOpen(), func() {
+			cx.PickFiles(core.PickFilesOptions{Title: "选择 PEM 或 DER 格式的 CA 证书", Button: "导入"}, func(files []core.File, err error) {
+				if err != nil {
+					c.msg.Set("无法打开证书选择器")
+				} else if len(files) > 0 {
+					cert, err := app.ImportCA(files[0].Path)
+					if err != nil {
+						c.msg.Set(err.Error())
+						return
+					}
+					c.ca.Set(cert)
+					c.msg.Set("")
+				}
+			})
+		})
+		pick.Disabled = c.busy.Get
+		return row(8, pick, text("可选，仅此设备使用", 12, muted))
+	})
 }
 
 func (c *deviceCenter) rememberOption(*core.Scope) core.Node {
@@ -129,7 +161,7 @@ func (c *deviceCenter) authHint() string {
 		return "仅登录过程加密。连接前请核对服务器公钥指纹。"
 	case rfb.AuthVeNCrypt:
 		if c.tls.Get() {
-			return "仅使用 VeNCrypt 的 X.509 子类型，服务器证书须受系统信任。"
+			return "仅使用 VeNCrypt 的 X.509 子类型，按系统信任列表和导入的 CA 验证证书。"
 		}
 		return "仅使用 VeNCrypt 的 X.509 子类型，全程使用 TLS。"
 	case rfb.AuthTLSNone:
@@ -156,6 +188,47 @@ func anonymousHint(hint string) string {
 		return hint + anontls.UnavailableMessage(err) + "。"
 	}
 	return hint
+}
+
+// Only explain a specific incompatibility when the final offer is unambiguous.
+// Never display a server-supplied reason as part of a login error.
+func negotiationError(err error, mode rfb.AuthMode, reports []rfb.Diagnostics) string {
+	if mode == rfb.AuthAuto && len(reports) > 0 && errors.Is(err, rfb.ErrSecurity) && !errors.Is(err, anontls.ErrUnavailable) {
+		d := reports[len(reports)-1]
+		if d.Negotiated.SecurityType == 0 {
+			if hint := unsupportedOffer(d); hint != "" {
+				return hint
+			}
+		}
+	}
+	return loginError(err, mode)
+}
+
+func unsupportedOffer(d rfb.Diagnostics) string {
+	switch {
+	case d.Tight != nil:
+		if len(d.Tight) == 1 && d.Tight[0] == 129 {
+			return "Tight 仅提供 UnixLogin，当前不支持。请确认服务器是否可启用 VncAuth。"
+		}
+	case d.VeNCrypt != nil:
+		if len(d.VeNCrypt) == 1 && d.VeNCrypt[0] == 256 {
+			return "VeNCrypt 仅提供未加密的 Plain。请在服务器上启用 X509Plain。"
+		}
+	default:
+		codes := d.Offered
+		if len(d.Continue) > 0 {
+			codes = d.Continue
+		}
+		if len(codes) == 1 {
+			switch codes[0] {
+			case 18:
+				return "服务器仅提供独立 TLS（类型 18），请确认是否可启用 VeNCrypt 的 X.509 认证。"
+			case 13, 133, 20, 22, 112, 114, 115:
+				return "服务器仅提供 " + rfb.SecurityName(codes[0]) + "，当前不支持。请向管理员确认可用的 VNC 认证方式。"
+			}
+		}
+	}
+	return ""
 }
 
 func loginError(err error, mode rfb.AuthMode) string {

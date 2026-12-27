@@ -27,30 +27,60 @@ const maxAutoClipboard = 32 << 10
 // These effects belong to the session. Closing the menu must not cancel a
 // pending receive or start a second clipboard poll on the next open.
 type desktopClipboard struct {
-	enabled, waiting              *core.Signal[bool]
-	send, receive, cancel, toggle func()
+	enabled, paused, multiple, conflict func() bool
+	waiting                             *core.Signal[bool]
+	send, receive, cancel, toggle       func()
+}
+
+const clipboardWindowHint = "多窗口请手动收发文本，最小化其他会话后可重新开启自动同步"
+
+// NSGo's lifecycle is shared by visible windows. Canvas focus can also
+// survive a native window switch, so it cannot identify the active session.
+func (v *viewer) clipboardConflict() bool {
+	if v.center != nil {
+		for _, other := range v.center.windows.Get() {
+			if other != v && other.window.Visible() && !other.cx.Env().Minimized() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *core.Signal[string]) desktopClipboard {
-	enabled := core.NewSignal(cx, false)
+	var owner *core.Signal[*viewer]
+	if v.center != nil {
+		owner = v.center.clipboardOwner
+	} else {
+		owner = core.NewSignal[*viewer](cx, nil)
+	}
+	enabled := func() bool { return owner.Get() == v }
+	cx.Cleanup(func() {
+		if owner.GetUntracked() == v {
+			owner.Set(nil)
+		}
+	})
 	waiting := core.NewSignal(cx, false)
 	manualCopies := core.NewSignal(cx, 0)
-	window := cx.CurrentWindow()
+	window, life := cx.CurrentWindow(), cx.Context()
 	active := func() bool {
-		return !v.disconnecting && s.Err() == nil && cx.Env().Lifecycle() == core.LifecycleActive &&
+		return life.Err() == nil && !v.disconnecting && s.Err() == nil && cx.Env().Lifecycle() == core.LifecycleActive &&
 			!cx.Env().Minimized() && (window == nil || window.Visible())
 	}
 	// The device form can contain credentials for a different computer.
 	formOpen := func() bool {
 		return v.center != nil && v.center.main != nil && v.center.page.Get() != libraryPage
 	}
+	paused := func() bool { return !active() || formOpen() }
 	// ReadClipboard answers asynchronously, even if the menu or the window
 	// that requested the text has gone away by then.
 	var generation int
 	cx.Effect(func() {
-		if !active() || v.multipleSessions() || formOpen() {
-			generation++
-		}
+		active()
+		formOpen()
+		v.clipboardConflict()
+		owner.Get()
+		generation++
 	})
 	send := func() {
 		waiting.Set(false)
@@ -96,8 +126,10 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		case value != "":
 			copyRemote(value)
 		case revision == 0 && s.MayDelayClipboard() && cx.Now().Before(deadline):
-			if enabled.Get() {
+			if enabled() {
 				feedback.Set("自动同步已开启，首次接收可能需要约 15 秒")
+			} else if v.multipleSessions() {
+				feedback.Set("尚未收到远端文本，请稍后在此窗口手动接收")
 			} else {
 				waiting.Set(true)
 			}
@@ -107,43 +139,55 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 	}
 	toggle := func() {
 		waiting.Set(false)
-		enabled.Set(!enabled.Get())
-		if enabled.Get() {
-			feedback.Set("仅在应用处于前台时双向同步新复制的文本，限 32 KiB")
-		} else {
+		switch {
+		case enabled():
+			owner.Set(nil)
 			feedback.Set("已关闭自动同步")
+		case v.clipboardConflict():
+			feedback.Set(clipboardWindowHint)
+		case active():
+			owner.Set(v)
+			if v.multipleSessions() {
+				feedback.Set("仅同步此窗口的新文本，其他会话窗口出现时自动关闭")
+			} else {
+				feedback.Set("仅在应用处于前台时双向同步新复制的文本，限 32 KiB")
+			}
 		}
 	}
-	const paused = "设备面板打开期间，已暂停自动同步"
+	const formPaused = "设备面板打开期间，已暂停自动同步"
 	cx.Effect(func() {
-		if !enabled.Get() && !waiting.Get() {
+		if !enabled() && !waiting.Get() {
 			return
 		}
-		// NSGo reports all visible windows as active while the app has
-		// focus. Never choose an automatic clipboard owner by guessing.
-		if v.multipleSessions() {
-			enabled.Set(false)
-			waiting.Set(false)
-			feedback.Set("多个远程窗口同时打开时，请手动发送或接收文本")
+		if waiting.Get() && v.multipleSessions() {
+			cancel()
 			return
 		}
-		if !active() || formOpen() {
+		if v.clipboardConflict() {
+			// Never silently resume after another desktop has been visible.
+			owner.Set(nil)
+			feedback.Set(clipboardWindowHint)
+			return
+		}
+		if paused() {
 			if waiting.Get() {
 				cancel()
 			} else if formOpen() {
-				feedback.Set(paused)
+				feedback.Set(formPaused)
 			}
 			return
 		}
-		if feedback.GetUntracked() == paused {
+		if feedback.GetUntracked() == formPaused {
 			feedback.Set("")
 		}
 		// This effect owns the timers. Native callbacks can arrive after
 		// the effect restarts, so check the original lifetime as well.
 		ctx := cx.Context()
-		current := func() bool { return ctx.Err() == nil && active() && !v.multipleSessions() && !formOpen() }
+		current := func() bool { return ctx.Err() == nil && !paused() && !v.clipboardConflict() }
 		if waiting.Get() {
-			waitForClipboard(cx, s, deadline, current, func(value, message string) {
+			waitForClipboard(cx, s, deadline, func() bool {
+				return current() && waiting.Get() && !v.multipleSessions()
+			}, func(value, message string) {
 				waiting.Set(false)
 				if value != "" {
 					copyRemote(value)
@@ -154,10 +198,13 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		} else {
 			// Start fresh after activation and every explicit transfer.
 			manualCopies.Get()
-			syncClipboard(cx, s, feedback, current)
+			syncClipboard(cx, s, feedback, func() bool { return current() && enabled() })
 		}
 	})
-	return desktopClipboard{enabled: enabled, waiting: waiting, send: send, receive: receive, cancel: cancel, toggle: toggle}
+	return desktopClipboard{
+		enabled: enabled, paused: paused, multiple: v.multipleSessions, conflict: v.clipboardConflict,
+		waiting: waiting, send: send, receive: receive, cancel: cancel, toggle: toggle,
+	}
 }
 
 func waitForClipboard(cx *core.Scope, s *session.Session, deadline time.Time, active func() bool, finish func(value, message string)) {

@@ -33,12 +33,22 @@ func TestMSLogonWire(t *testing.T) {
 		{"II", secMSLogonII},
 		{"III", secMSLogonIII},
 		{"IV", secMSLogonIV},
+		{"prompt", secMSLogonIV},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const user = "DOMAIN\\用户"
 			password := strings.Repeat("测", 21)
 			confirmed := false
 			cfg := &Config{User: user}
+			if tc.name == "prompt" {
+				cfg.User = ""
+				cfg.PromptUsername = func(context.Context) (string, error) {
+					if !confirmed {
+						t.Error("prompted before confirming MS-Logon")
+					}
+					return user, nil
+				}
+			}
 			cfg.ConfirmUnverified = func(_ context.Context, n Negotiation) error {
 				confirmed = n.SecurityType == tc.method
 				return nil

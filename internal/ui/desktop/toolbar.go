@@ -225,10 +225,20 @@ func inputActions(input *controls, clip desktopClipboard, readOnly bool, ready f
 	if readOnly {
 		return items
 	}
-	sync := desktopMenuItem("auto-clipboard", "自动同步文本", clip.toggle)
-	sync.Checked = clip.enabled.Get
-	sync.Tooltip = text("仅本次连接，自动同步 32 KiB 以内的新复制文本", 13, ink)
-	sync.Children = append(sync.Children, menuCheck(sync.Checked))
+	sync := core.Dynamic(func(*core.Scope) core.Node {
+		label, hint := "自动同步文本", "仅本次连接，自动同步 32 KiB 以内的新复制文本"
+		switch {
+		case clip.conflict():
+			label, hint = "自动同步已暂停", clipboardWindowHint
+		case clip.multiple():
+			label, hint = "仅同步此窗口", "仅同步此窗口 32 KiB 以内的新文本，其他会话窗口出现时自动关闭"
+		}
+		item := desktopMenuItem("auto-clipboard", label, clip.toggle)
+		item.Checked = clip.enabled
+		item.Tooltip = text(hint, 13, ink)
+		item.Children = append(item.Children, menuCheck(item.Checked))
+		return item
+	})
 	shortcuts := base.Submenu{
 		Disabled: func() bool { return !ready() },
 		TestID:   "shortcuts", Label: "组合键", Class: menuItemClass, Style: menuItemStyle(),

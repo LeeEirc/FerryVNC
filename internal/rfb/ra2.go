@@ -282,9 +282,10 @@ func (h *handshake) sendRA2Login(out io.Writer, subtype byte) error {
 	}
 	var user string
 	if subtype == 1 {
-		user = h.cfg.User
-		if user == "" {
-			return fmt.Errorf("%w for RA2", ErrUsernameRequired)
+		var err error
+		user, err = h.username()
+		if err != nil {
+			return err
 		}
 		if len(user) > 255 || !utf8.ValidString(user) {
 			return fmt.Errorf("%w: RA2 requires a UTF-8 username of 1–255 bytes", ErrAuth)

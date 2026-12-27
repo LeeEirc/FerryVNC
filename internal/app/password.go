@@ -44,6 +44,9 @@ func passwordAccount(p Profile) string {
 	sum := sha256.New()
 	fmt.Fprintf(sum, "%q %q %q %t", canonical(address), p.User, string(p.Auth), p.TLS)
 	fmt.Fprintf(sum, " %q %q %q %q", p.Proxy.Kind, canonical(gateway), p.Proxy.User, p.Proxy.KeyFile)
+	if p.CAPEM != "" {
+		fmt.Fprintf(sum, " %q", p.CAPEM)
+	}
 	return fmt.Sprintf("vnc-v1-%x", sum.Sum(nil))
 }
 

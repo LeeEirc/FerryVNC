@@ -70,6 +70,7 @@ func TestRA2Wire(t *testing.T) {
 		want            error
 	}{
 		{"username", 6, 1, nil},
+		{"prompt", 5, 1, nil},
 		{"password256", 130, 2, nil},
 		{"full", 5, 2, nil},
 		{"full256", 129, 1, nil},
@@ -80,10 +81,17 @@ func TestRA2Wire(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			user, password := strings.Repeat("猫", 85), strings.Repeat("x", 252)+"云"
 			full := tc.method == 5 || tc.method == 129
-			verified, asked := false, false
+			verified, prompted, asked := false, false, false
 			cfg := &Config{
 				User:          user,
 				NoFramebuffer: !full,
+				PromptUsername: func(context.Context) (string, error) {
+					if !verified || prompted || asked || tc.name != "prompt" {
+						t.Error("unexpected username prompt")
+					}
+					prompted = true
+					return user, nil
+				},
 				Password: func(n Negotiation) (string, error) {
 					if !verified || n.SecurityType != uint32(tc.method) || n.RA2Subtype != tc.subtype || n.VeNCrypt {
 						t.Errorf("unexpected credential request for %+v", n)
@@ -98,6 +106,9 @@ func TestRA2Wire(t *testing.T) {
 					verified = true
 					return nil
 				},
+			}
+			if tc.name == "prompt" || tc.name == "full" {
+				cfg.User = ""
 			}
 			ultra := (tc.method == 130 || tc.method == 129) && tc.want == nil
 			if ultra {

@@ -75,3 +75,26 @@ func TestLoginErrorKeepsFailureContext(t *testing.T) {
 		}
 	}
 }
+
+func TestNegotiationErrorUsesOnlyFinalOffer(t *testing.T) {
+	for _, tc := range []struct {
+		report rfb.Diagnostics
+		want   string
+	}{
+		{rfb.Diagnostics{Offered: []uint32{20}}, "SASL"},
+		{rfb.Diagnostics{Offered: []uint32{17}, Continue: []uint32{114}}, "SecureVNCPlugin"},
+		{rfb.Diagnostics{Offered: []uint32{16}, Tight: []uint32{129}}, "UnixLogin"},
+		{rfb.Diagnostics{VeNCrypt: []uint32{256}}, "X509Plain"},
+		{rfb.Diagnostics{Offered: []uint32{129}}, "没有可用"},
+		{rfb.Diagnostics{Offered: []uint32{20, 2}}, "没有可用"},
+	} {
+		reports := []rfb.Diagnostics{{Offered: []uint32{13}}, tc.report}
+		err := fmt.Errorf("%w: private", rfb.ErrSecurity)
+		if got := negotiationError(err, rfb.AuthAuto, reports); !strings.Contains(got, tc.want) || strings.Contains(got, "private") {
+			t.Errorf("got %q want %q", got, tc.want)
+		}
+		if got := negotiationError(err, rfb.AuthVNC, reports); !strings.Contains(got, "VNC 密码") {
+			t.Error(got)
+		}
+	}
+}

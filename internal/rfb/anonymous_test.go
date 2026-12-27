@@ -113,6 +113,54 @@ func TestVeNCryptAnonymousPolicy(t *testing.T) {
 	}
 }
 
+func TestVeNCryptDeferredUsername(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		offers     []uint32
+		noConsent  bool
+		runtimeErr error
+		want       uint32
+		wantErr    error
+	}{
+		{"anonymousPlain", []uint32{259}, false, nil, 259, nil},
+		{"certificateFirst", []uint32{259, 262}, false, nil, 262, nil},
+		{"existingLogin", []uint32{259, 258, 262}, false, nil, 258, nil},
+		{"noConsent", []uint32{259}, true, nil, 0, ErrSecurity},
+		{"noRuntime", []uint32{259}, false, anontls.ErrUnavailable, 0, anontls.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := anonymousTestConfig(t)
+			cfg.User = ""
+			cfg.PromptUsername = func(context.Context) (string, error) {
+				t.Fatal("prompted before selecting a method")
+				return "", context.Canceled
+			}
+			if tc.noConsent {
+				cfg.ConfirmUnverified = nil
+			}
+			h := &handshake{cfg: cfg}
+			method, err := h.selectVeNCrypt(tc.offers, 0, false, func() error { return tc.runtimeErr })
+			if method != tc.want || !errors.Is(err, tc.wantErr) || h.diag.MissingAnonymousTLS != (tc.runtimeErr != nil) {
+				t.Fatalf("selected %d, error %v, diagnostics %+v", method, err, h.diag)
+			}
+		})
+	}
+}
+
+func TestVeNCryptDoNotRedialForUsername(t *testing.T) {
+	cfg := &Config{PromptUsername: func(context.Context) (string, error) {
+		t.Error("prompted before verifying the certificate")
+		return "", context.Canceled
+	}}
+	h := &handshake{version: 8, cfg: cfg}
+	server, done := runAuth(t, h)
+	negotiateVeNCrypt(t, server, []byte{2, 17, 19}, []uint32{262}, 262)
+	authStep(t, server, []byte{0}, nil) // Server rejects the subtype.
+	if err := <-done; !errors.Is(err, ErrSecurity) || h.retry != 0 {
+		t.Fatalf("retry %d, error %v", h.retry, err)
+	}
+}
+
 func TestVeNCryptAnonymousConfig(t *testing.T) {
 	for _, mode := range []AuthMode{AuthTLSNone, AuthTLSVNC, AuthTLSPlain} {
 		if err := mode.Validate(false, "viewer"); err != nil {

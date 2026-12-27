@@ -180,6 +180,14 @@ go test -race -count=1 ./internal/anontls
 go test -race -count=1 -run 'Test(Tight|MSLogon|VeNCrypt|UltraMonitor|Diagnostics|ProtocolDiag|Unverified)' ./internal/rfb ./internal/session ./internal/app ./internal/ui/desktop
 ```
 
+### 按需登录和设备指纹
+
+模拟 VeNCrypt 服务端分别验证未提供凭据、仅提供密码和已有设备三条路径。首次校验证书时先显示身份确认。需要账号时保持当前连接，认证失败后保留本次用户名并清空密码。首帧前退出不保存指纹，首帧后复用相同指纹，忘记后应重新提示。检查仅补录账号时设备原凭据不变，独立下载不重复询问。
+
+```sh
+go test -race -count=1 -run 'Test(UsernamePrompt|DirectUsernamePrompt|PromptedDeviceRetry|DeviceCertificateMemory|ChangedDeviceIdentity|DirectSavedIdentity|RememberCertificateChecks|ProfileCustomCA|ImportCAOption|DeviceIdentityDuringEdits|NegotiationError)' ./internal/app ./internal/session ./internal/ui/desktop
+```
+
 ## 加密会话与显示器
 
 2026-12-27，在本机隔离的 Ubuntu arm64 容器中启动 TigerVNC 1.15.0，分别只提供 VncAuth、RA2、RA2_256、RA2ne、RA2ne_256。五种模式都完成首帧、手动刷新、键鼠发送和分辨率往返（640 × 480 → 1024 × 768 → 853 × 537 → 640 × 480）。RSA-AES 连接均核对了测试公钥。RA2_256 会话还验证了服务端从单屏变为两块并排的 640 × 480 屏幕，再恢复单屏。多屏期间客户端拒绝发送单屏调整请求。
@@ -197,8 +205,10 @@ go tool nsgo test -target macos -run 'Test(MonitorSwitch|FollowWindow|Authentica
 
 ### 桌面与输入
 
+- [ ] 在 Windows 会话窗口切换键盘布局，复查 Shift 标点、数字行和常用快捷键。Linux 和 macOS 复查 AZERTY 数字行与 ISO 键。确认切换焦点后远端没有卡键。
+- [ ] 让两个远程会话同时可见，确认只能手动收发文本。最小化其他会话后显式开启「仅同步此窗口」，确认旧内容不外发。恢复另一个窗口后再次复制，两个远端都不应收到新文本。
 - [ ] 在实体 Retina、高 DPI、分数缩放和多显示器环境下切换全屏、原始比例和适应窗口。开关文件侧栏后点击画面四角、滚动，并将鼠标拖出窗口再释放，确认落点和按键状态正确。
-- [ ] 用实体鼠标和触控板验证向上、向下、反向滑动和惯性滚动。切换窗口后不应带入前一次滑动的余量。
+- [ ] 用实体鼠标和触控板验证横向、纵向、斜向、反向滑动和惯性滚动。确认拖动中滚动不松开鼠标按钮。切换窗口后不应带入前一次滑动的余量。
 - [ ] 在 macOS、Linux 和 Windows 上按住修饰键切换窗口，再返回远程桌面，确认没有卡键或重复抬键。验证系统组合键，尤其是 macOS 的 Command 组合键。
 - [ ] 在 macOS 和 Windows 上用其他应用双向复制中英文和多行文本。自动同步关闭时，手动接收前本机剪贴板应保持不变。开启后检查新文本只同步一次、启用前的内容不外发，断开后停止同步。对仅支持 Latin-1 的连接，发送中文应得到提示，远端内容应保持不变。
 - [ ] 在 Linux arm64 实机运行最新 GTK 包，验证启动、首帧、键鼠、缩放和文件往返。在实际使用的 Wayland 桌面上复测多屏切换、焦点和缩放。
