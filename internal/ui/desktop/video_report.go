@@ -66,7 +66,7 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	fence := "未确认"
 	if status.SupportsFence {
 		fence = "已确认"
-		if status.FenceRTT > 0 {
+		if status.HasFenceRTT {
 			fence += " · 往返 " + milliseconds(status.FenceRTT)
 		}
 	}
@@ -84,7 +84,7 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	}
 	if status.Bytes > 0 {
 		lines = append(lines, "读取等待  "+milliseconds(status.Receive)+" · 解码合成  "+milliseconds(status.Decode))
-		if p.submit > 0 {
+		if p.count > 0 {
 			lines = append(lines, "渲染提交  "+milliseconds(p.submit)+" · 排队 "+milliseconds(p.wait))
 		}
 		// A slow sample indicates a stage to inspect, not the cause of a stall.

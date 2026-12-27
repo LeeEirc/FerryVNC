@@ -121,6 +121,23 @@ func TestVideoContinuousUpdates(t *testing.T) {
 	})
 }
 
+func TestVideoFenceSameTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, p := modernSession(t, Options{ViewOnly: true}, 8, false, nil)
+		p.Send([]byte{248, 0, 0, 0, 0, 0, 0, 0, 0})
+		p.Want([]byte{248, 0, 0, 0, 128, 0, 0, 0, 16})
+		token := p.ReadN(16)
+		if st := s.VideoStatus(); !st.SupportsFence || st.HasFenceRTT {
+			t.Fatal("pending probe should not count as a sample", st)
+		}
+		p.Send(append([]byte{248, 0, 0, 0, 0, 0, 0, 0, 16}, token...))
+		synctest.Wait()
+		if st := s.VideoStatus(); !st.HasFenceRTT || st.FenceRTT != 0 {
+			t.Fatal("lost same-tick reply", st)
+		}
+	})
+}
+
 func TestVideoFenceAndRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, p := modernSession(t, Options{ViewOnly: true}, 8, false, nil)
@@ -131,7 +148,7 @@ func TestVideoFenceAndRefresh(t *testing.T) {
 		time.Sleep(23 * time.Millisecond)
 		p.Send(append([]byte{248, 0, 0, 0, 0, 0, 0, 0, 16}, token...))
 		synctest.Wait()
-		if st := s.VideoStatus(); !st.SupportsFence || st.FenceRTT != 23*time.Millisecond {
+		if st := s.VideoStatus(); !st.SupportsFence || !st.HasFenceRTT || st.FenceRTT != 23*time.Millisecond {
 			t.Fatal("missing protocol RTT sample", st)
 		}
 		s.SetFrameInterval(time.Second)

@@ -15,7 +15,9 @@
 
 单独测试将 3840 × 2160 画面适配到 1120 × 640、像素比 1 的视口。整屏转换中位数从 10.58 ms 降至 1.89 ms，局部滚动从 1.09 ms 降至 0.18 ms。为保持交给原生界面的像素不可变，整屏快照仍分配约 8.36 MB。以上数据无法直接换算成远程桌面的实际显示帧率。
 
-macOS arm64、Linux arm64 和 Linux x64 均使用随包库运行解码测试。Linux arm64 容器还验证了缺库和无效动态库两种回退路径。Windows x64 已检查安装包内的 DLL 和许可文件，原生解码测试交由 Windows 发布任务运行。
+macOS arm64、Linux arm64、Linux x64 和 Windows x64 均使用随包库运行解码测试。Linux arm64 容器和 Windows Server 2019 x64 还验证了缺库和无效动态库两种回退路径。
+
+Windows Server 2019 x64 上，回环请求和界面提交可能在同一个时钟刻度内完成。在带有安装包 DLL 和缺少 DLL 的目录中，分别连续运行 10 轮 `TestVideoReport`、`TestVideoReportSameTick` 和 `TestVideoReportJPEG`，全部通过。另用临时测试日志检查无头界面的实际文本，确认零耗时显示为 `0.0 ms`。尚未回包或已过期的 Fence 样本不显示往返时间。
 
 在 Debian 13 x64、4 个逻辑处理器的 Xeon Platinum 上，用同一份 Linux 测试程序对比无库自动回退和加载 DEB 内的库。每轮至少 500 ms，三轮中位数如下。另用 `no_turbojpeg` 构建独立复测，99 项 RFB 测试全部通过。
 

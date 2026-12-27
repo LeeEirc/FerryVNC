@@ -73,6 +73,29 @@ func TestVideoReportJPEG(t *testing.T) {
 	})
 }
 
+func TestVideoReportSameTick(t *testing.T) {
+	var m sessionMetrics
+	var p presentationStats
+	m.video.SupportsFence = true
+	m.video.Bytes = 1
+	if got := frameReport(m, &p); strings.Contains(got, "往返") || strings.Contains(got, "渲染提交") {
+		t.Fatal("reported a timing before the first sample", got)
+	}
+	m.video.HasFenceRTT = true
+	now := time.Unix(100, 0)
+	p.record(now, now, 0)
+	got := frameReport(m, &p)
+	for _, want := range []string{"往返 0.0 ms", "渲染提交  0.0 ms", "排队 0.0 ms"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	m.video.HasFenceRTT = false // Expired probe, but the last submission is still valid.
+	if got := frameReport(m, &p); strings.Contains(got, "往返") || !strings.Contains(got, "渲染提交") {
+		t.Fatal("stale probe affected presentation timing", got)
+	}
+}
+
 func TestPresentationIntervals(t *testing.T) {
 	var p presentationStats
 	now := time.Unix(100, 0)

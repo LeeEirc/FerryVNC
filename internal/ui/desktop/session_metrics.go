@@ -83,7 +83,7 @@ func (info sessionInfo) sample(now time.Time, previous sessionSample) (sessionSa
 	}
 	// A protocol echo traverses the complete route. A TCP sample to a
 	// proxy would describe only the first hop, so omit it there.
-	rtt, ok := s.FenceRTT()
+	rtt, ok := video.FenceRTT, video.HasFenceRTT
 	if !ok && info.profile.Proxy.Kind == "" {
 		rtt, ok = s.TCPRTT()
 	}

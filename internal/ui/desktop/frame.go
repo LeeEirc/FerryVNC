@@ -75,6 +75,7 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 	var lastBytes uint64
 	var nextRTT time.Time
 	var tcp time.Duration
+	var hasTCP bool
 	rate := display.NewFrameRate(display.Auto)
 	quality := display.NewQualityController(display.Auto)
 	idle := time.NewTimer(0)
@@ -172,19 +173,19 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		if updated && cfg.mode == display.Auto {
 			now := time.Now()
 			status := s.VideoStatus()
-			rtt := status.FenceRTT
-			if rtt == 0 && direct {
+			rtt, hasRTT := status.FenceRTT, status.HasFenceRTT
+			if !hasRTT && direct {
 				if !now.Before(nextRTT) {
-					tcp, _ = s.TCPRTT()
+					tcp, hasTCP = s.TCPRTT()
 					nextRTT = now.Add(time.Second)
 				}
-				rtt = tcp
+				rtt, hasRTT = tcp, hasTCP
 			}
 			// A continuous stream does not wait a round trip per frame.
 			// Keep latency as an input to compression, not a cap on push FPS.
 			work := max(now.Sub(start), status.Receive+status.Decode)
 			before := rate.Interval()
-			rate.Observe(now, work, func() (time.Duration, bool) { return rtt, rtt > 0 && !status.Continuous })
+			rate.Observe(now, work, func() (time.Duration, bool) { return rtt, hasRTT && !status.Continuous })
 			if rate.Interval() != before {
 				s.SetFrameInterval(rate.Interval())
 			}

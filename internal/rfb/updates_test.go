@@ -149,29 +149,30 @@ func TestFenceProbeRTT(t *testing.T) {
 			check(t, <-done)
 			return token
 		}
-		reply := func(flags uint32, token []byte, want time.Duration) {
+		reply := func(flags uint32, token []byte, want time.Duration, wantOK bool) {
 			t.Helper()
 			done := receive(c, rfb.BellEvent{})
 			p.Send(append(fenceMessage(flags, token...), 2))
 			check(t, <-done)
-			if got, ok := c.FenceRTT(); got != want || ok != (want > 0) {
-				t.Fatalf("FenceRTT = %v, %v, want %v", got, ok, want)
+			if got, ok := c.FenceRTT(); got != want || ok != wantOK {
+				t.Fatalf("FenceRTT = %v, %v, want %v, %v", got, ok, want, wantOK)
 			}
 		}
 		token := probe()
 		check(t, c.ProbeFence()) // No overlapping probes.
 		time.Sleep(10 * time.Millisecond)
-		reply(0, token[:15], 0)
-		reply(1, token, 0)
+		reply(0, token[:15], 0, false)
+		reply(1, token, 0, false)
 		wrong := bytes.Clone(token)
 		wrong[0] ^= 0x80
-		reply(0, wrong, 0)
+		reply(0, wrong, 0, false)
 		time.Sleep(15 * time.Millisecond)
-		reply(0, token, 25*time.Millisecond)
+		reply(0, token, 25*time.Millisecond, true)
 		token2 := probe()
 		time.Sleep(time.Millisecond)
-		reply(0, token, 25*time.Millisecond) // Late duplicate.
-		reply(0, token2, time.Millisecond)
+		reply(0, token, 25*time.Millisecond, true) // Late duplicate.
+		reply(0, token2, time.Millisecond, true)
+		reply(0, probe(), 0, true) // Same clock tick supersedes the previous sample.
 		p.SetDeadline(time.Time{})
 		lost := probe()
 		time.Sleep(31 * time.Second)

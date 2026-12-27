@@ -155,7 +155,8 @@ func (c *Conn) finishProbe(payload []byte) {
 		return
 	}
 	now := time.Now()
-	if rtt := now.Sub(p.sent); rtt > 0 && rtt < probeTimeout {
+	// A valid reply can arrive in the same clock tick as the request.
+	if rtt := now.Sub(p.sent); rtt >= 0 && rtt < probeTimeout {
 		c.lastFence.Store(&fenceSample{now, rtt})
 	}
 }

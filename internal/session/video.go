@@ -142,6 +142,7 @@ type VideoStatus struct {
 	Started, Pending, Combined                    uint64
 	PendingJPEG                                   int
 	Continuous, SupportsContinuous, SupportsFence bool
+	HasFenceRTT                                   bool
 	FenceRTT, Interval                            time.Duration
 }
 
@@ -150,7 +151,7 @@ func (s *Session) VideoStatus() VideoStatus {
 	status.Started = s.conn.UpdatesStarted()
 	status.PendingJPEG = s.conn.PendingJPEG()
 	status.SupportsContinuous, status.SupportsFence = s.conn.UpdateSupport()
-	status.FenceRTT, _ = s.conn.FenceRTT()
+	status.FenceRTT, status.HasFenceRTT = s.conn.FenceRTT()
 	s.mu.Lock()
 	status.Pending, status.Combined = s.pendingUpdates, s.combinedUpdates
 	status.Continuous, status.Interval = s.video.active, s.frameInterval
