@@ -71,6 +71,40 @@ func TestUnverifiedRequest(t *testing.T) {
 	}
 }
 
+func TestTLSVNCConsent(t *testing.T) {
+	const address = "desktop.local:5900"
+	tlsVNC := rfb.Negotiation{VeNCrypt: true, SecurityType: 258}
+	prompts := 0
+	confirm := Confirm(func(_ context.Context, w TrustRequest) error {
+		prompts++
+		if w.Kind != "unverified" || w.Address != address {
+			t.Fatalf("unexpected warning: %+v", w)
+		}
+		return context.Canceled
+	})
+	if err := confirm.unverified(address, false)(t.Context(), tlsVNC); !errors.Is(err, context.Canceled) || prompts != 1 {
+		t.Fatal("ordinary TLSVNC must prompt")
+	}
+	accepted := confirm.unverified(address, true)
+	if err := accepted(t.Context(), tlsVNC); err != nil || prompts != 1 {
+		t.Fatal("explicit TLSVNC consent should replace the prompt", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(accepted(ctx, tlsVNC), context.Canceled) {
+		t.Fatal("consent ignored cancellation")
+	}
+	for _, n := range []rfb.Negotiation{
+		{VeNCrypt: true, SecurityType: 257}, {VeNCrypt: true, SecurityType: 259},
+		{SecurityType: 258}, {SecurityType: 119}, {SecurityType: 0xfffffffa},
+	} {
+		before := prompts
+		if err := accepted(t.Context(), n); !errors.Is(err, context.Canceled) || prompts != before+1 {
+			t.Errorf("TLSVNC consent applied to %+v", n)
+		}
+	}
+}
+
 func TestUnverifiedDialCancellation(t *testing.T) {
 	for _, custom := range []bool{false, true} {
 		client, server := net.Pipe()

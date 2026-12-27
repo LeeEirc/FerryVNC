@@ -26,6 +26,8 @@ type pendingLogin struct {
 // provided interactively is shared with the download channel and any retry.
 func (v *viewer) dial(ctx context.Context, address string, opt *session.Options) (*session.Session, []rfb.Diagnostics, error) {
 	attempt := *opt
+	// The CLI decision belongs to this dial, never to a retry or reconnect.
+	opt.AcceptTLSVNC = false
 	var reports []rfb.Diagnostics
 	attempt.Report = func(d rfb.Diagnostics) { reports = append(reports, d) }
 	attempt.Progress = func(stage string) {

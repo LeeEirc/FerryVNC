@@ -10,7 +10,7 @@ import (
 )
 
 // Validate retry inputs inside the session without touching a center draft.
-func (v *viewer) dialProfile(p app.Profile, password string, supplied bool, gatewayPassword string) {
+func (v *viewer) dialProfile(p app.Profile, password string, supplied bool, gatewayPassword string, acceptTLSVNC bool) {
 	if !v.external && p.ID != "" && p.RememberPassword {
 		if saved, ok := v.center.savedDevice(p.ID); !ok || !saved.SameLogin(p) || !saved.RememberPassword {
 			p.RememberPassword, p.PasswordPending = false, false
@@ -22,6 +22,7 @@ func (v *viewer) dialProfile(p app.Profile, password string, supplied bool, gate
 		v.msg.Set(err.Error())
 		return
 	}
+	opt.AcceptTLSVNC = acceptTLSVNC
 	v.beginSession(p, address, opt, supplied)
 }
 
@@ -87,7 +88,7 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 			p.User = user.Get()
 			p.RememberPassword, p.PasswordPending = false, false
 		}
-		v.dialProfile(p, password.Get(), password.Get() != "", gateway.Get())
+		v.dialProfile(p, password.Get(), password.Get() != "", gateway.Get(), false)
 		password.Set("")
 		gateway.Set("")
 	}

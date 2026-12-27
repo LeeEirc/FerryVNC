@@ -78,6 +78,36 @@ func TestLaunchPasswords(t *testing.T) {
 	}
 }
 
+func TestAcceptTLSVNC(t *testing.T) {
+	for _, args := range [][]string{
+		{"--accept-tlsvnc", "host:5900"},
+		{"--host", "host", "--accept-tlsvnc"},
+		{"--device", "设备", "--accept-tlsvnc"},
+	} {
+		lookup := func(key string) (string, bool) {
+			if key != "FERRYVNC_PASSWORD" {
+				t.Fatalf("unexpected environment lookup %q", key)
+			}
+			return "from environment", true
+		}
+		r, err := Parse(args, lookup)
+		if err != nil || !r.AcceptTLSVNC || !r.HasPassword || r.Password != "from environment" {
+			t.Fatalf("%v: missing TLSVNC consent or password: %v", args, err)
+		}
+		want := app.Profile{Host: "host", Port: "5900", Files: true}
+		if args[0] == "--device" {
+			want.ID, want.Name, want.TLS = "id", "设备", true
+		}
+		if p, err := r.Resolve([]app.Profile{want}); err != nil || p != want {
+			t.Errorf("%v: TLSVNC consent changed profile settings: %v", args, err)
+		}
+	}
+	r, err := Parse([]string{"host", "--password=--accept-tlsvnc"}, nil)
+	if err != nil || r.AcceptTLSVNC || r.Password != "--accept-tlsvnc" {
+		t.Fatal("password value was interpreted as TLSVNC consent", err)
+	}
+}
+
 func TestResolveDevice(t *testing.T) {
 	saved := app.Profile{
 		ID: "id", Name: "办公室", Host: "host", Port: "5900", User: "alice",
@@ -125,6 +155,10 @@ func TestInvalidRequests(t *testing.T) {
 		{"--device", ""}, {"--device", "id", "host"}, {"--device=id", "--username=bob"},
 		{"--device", "id", "--port", "5900"}, {"one", "two"}, {"host", "--host", "host"},
 		{"host", "--password-stdin"}, {"--secret"}, {"host", "--password=secret", "--password=other"},
+		{"--accept-tlsvnc"}, {"host", "--accept-tlsvnc", "--accept-tlsvnc"},
+		{"host", "--accept-tlsvnc="}, {"host", "--accept-tlsvnc=false"}, {"host", "--accept-tlsvnc", "true"},
+		{"ferryvnc://host", "--accept-tlsvnc"}, {"--accept-tlsvnc", "ferryvnc://host"},
+		{"ferryvnc://host?accept-tlsvnc=1"}, {"ferryvnc://host?username=alice&accept-tlsvnc=true"},
 		{"host:0"}, {"host:65536"}, {"host:"}, {":5900"}, {"host:1", "--port", "2"},
 		{"[::1"}, {"[host]"}, {"some host"}, {"host/path"}, {"foo:secret@host"},
 		{"host", "--username", "secret\n"}, {"ferryvnc://host", "--password=secret"},

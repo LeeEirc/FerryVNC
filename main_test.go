@@ -29,6 +29,7 @@ func TestStartupRequestLinks(t *testing.T) {
 	for i, args := range [][]string{
 		{"--"}, {"--", "studio.local"}, {"--", "--device=studio"},
 		{"--", link, "--password=secret"}, {"--", link, "--device", "studio"},
+		{"--", link, "--accept-tlsvnc"}, {"--", link + "?accept-tlsvnc=true"},
 		{"--", "ferryvnc://alice:secret@studio.local"}, {"--", "ferryvnc://host?password=secret"},
 	} {
 		r, err := startupRequest(args, never)
@@ -60,6 +61,10 @@ func TestStartupRequestSavedDevice(t *testing.T) {
 	}
 	if r, err := startupRequest([]string{"--device", saved.Name}, nil); err != nil || r != (launch.Request{Profile: saved}) {
 		t.Fatal("did not reuse the saved login and session settings", err)
+	}
+	if r, err := startupRequest([]string{"--device", saved.ID, "--accept-tlsvnc"}, nil); err != nil ||
+		r != (launch.Request{Profile: saved, AcceptTLSVNC: true}) {
+		t.Fatal("TLSVNC consent must preserve the device's strict TLS setting", err)
 	}
 	t.Setenv("FERRYVNC_PASSWORD", "from-env")
 	for _, tc := range []struct {

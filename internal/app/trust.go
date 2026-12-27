@@ -82,14 +82,21 @@ func unverifiedRequest(address string, n rfb.Negotiation) TrustRequest {
 	}
 }
 
+func (c Confirm) unverified(address string, acceptTLSVNC bool) func(context.Context, rfb.Negotiation) error {
+	return func(ctx context.Context, n rfb.Negotiation) error {
+		if acceptTLSVNC && n.TLSVNC() {
+			return ctx.Err()
+		}
+		return c.ask(ctx, unverifiedRequest(address, n))
+	}
+}
+
 // Dial confirms login without a verifiable server identity or verifies an
 // RSA-AES server key on the same connection before releasing credentials.
 // A TLS exception applies only to the exact certificate shown on the first dial.
 func Dial(ctx context.Context, address string, opt session.Options, confirm Confirm) (*session.Session, error) {
 	if opt.ConfirmUnverified == nil {
-		opt.ConfirmUnverified = func(ctx context.Context, n rfb.Negotiation) error {
-			return confirm.ask(ctx, unverifiedRequest(address, n))
-		}
+		opt.ConfirmUnverified = confirm.unverified(address, opt.AcceptTLSVNC)
 	}
 	if opt.VerifyRA2 == nil {
 		opt.VerifyRA2 = func(ctx context.Context, id rfb.RA2Identity) error {

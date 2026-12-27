@@ -64,7 +64,7 @@ SSH 服务器需允许到 VNC 目标的 TCP 转发。SSH 只加密到代理这�
 | VeNCrypt | 要求 X.509 TLS，支持 X509Plain、X509VNC 和 X509None。 |
 | TLSNone、TLSVNC、TLSPlain | 使用 VeNCrypt 匿名 TLS，分别对应免登录、VNC 密码和用户名加密码。连接全程加密，但没有服务器证书。 |
 
-**MS-Logon 和匿名 TLS 都无法验证服务器身份。** 仅在可信网络或已验证的加密隧道中使用。每次连接都需确认，无法自动重连。文件传输可用时只走桌面连接。
+**MS-Logon 和匿名 TLS 都无法验证服务器身份。** 仅在可信网络或已验证的加密隧道中使用。每次连接都需确认，TLSVNC 可通过[命令行提前确认](#提前确认-tlsvnc)。这些连接无法自动重连，文件传输可用时只走桌面连接。
 
 开启「仅允许受信任的 TLS 连接」后，仅接受通过 X.509 校验的连接。可选自动协商、VNC 密码或 VeNCrypt。此时选择「VNC 密码」只接受 X509VNC。
 
@@ -146,6 +146,19 @@ $app.EnvironmentVariables["FERRYVNC_PASSWORD"] = $env:TEST_VNC_PASSWORD
 也可以直接传参，如 `ferryvnc --host 127.0.0.1 --username alice --password 'test-only'`。**明文参数可能出现在命令历史和进程列表中**。密码优先级为 `--password`、环境变量 `FERRYVNC_PASSWORD`、已保存设备的系统凭据。只有 `--device` 会尝试使用已保存的密码。显式传入空密码也会覆盖本次登录使用的凭据。命令行和环境变量传入的密码仅用于本次会话，不会写入或覆盖系统凭据。代理密码和私钥口令需另行提供。
 
 脚本启动的是图形会话。连接失败时可在原窗口重试，进程退出码不能用于判断 VNC 认证是否成功。
+
+### 提前确认 TLSVNC
+
+TLSVNC 使用匿名 TLS 加密会话，服务器仍会校验 VNC 密码。默认弹出的「无法验证服务器身份」提醒你客户端不能确认对方身份。在可信测试网络或已验证的加密隧道中，命令行可用 `--accept-tlsvnc` 代替本次点击「仅本次继续」。
+
+```sh
+FERRYVNC_PASSWORD="$TEST_VNC_PASSWORD" ferryvnc 127.0.0.1:5900 --accept-tlsvnc
+ferryvnc --device "测试机" --accept-tlsvnc
+```
+
+**该参数不强制使用 TLS。** 自动协商仍可能选用普通 VNC。如果只允许 TLSVNC，可先在设备的高级选项中指定 TLSVNC，再用 `--device` 启动。未提供可用密码时仍会提示输入。
+
+提前确认仅对这次启动的首次连接有效。重试时重新确认，设备设置不会改变。`ferryvnc://` 链接不接受该参数。TLSNone、TLSPlain、MS-Logon、证书、公钥和 SSH 主机指纹的确认规则保持不变，严格 TLS 模式仍拒绝匿名 TLS。
 
 ### 从浏览器或其他应用打开链接
 

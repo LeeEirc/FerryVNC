@@ -71,6 +71,11 @@ func (n Negotiation) AnonymousTLS() bool {
 	return n.VeNCrypt && n.SecurityType >= subTLSNone && n.SecurityType <= subTLSPlain
 }
 
+// TLSVNC specifically uses a VNC password inside anonymous TLS.
+func (n Negotiation) TLSVNC() bool {
+	return n.VeNCrypt && n.SecurityType == subTLSVNC
+}
+
 // EncryptsDesktop describes the negotiated RFB stream, independent of
 // certificate trust and any external proxy or tunnel.
 func (n Negotiation) EncryptsDesktop() bool {

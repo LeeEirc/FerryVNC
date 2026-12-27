@@ -1,5 +1,5 @@
 // Package launch turns command-line arguments and ferryvnc links into connection
-// requests. A password belongs to one launch, never to a persisted profile.
+// requests. Passwords and TLSVNC consent belong to one launch only.
 package launch
 
 import (
@@ -17,21 +17,24 @@ import (
 
 const Usage = `用法：
   FerryVNC
-  FerryVNC 主机[:端口] [--username 用户名] [--password 密码]
-  FerryVNC --host 主机 [--port 端口] [--username 用户名] [--password 密码]
-  FerryVNC --device 设备名称或ID [--password 密码]
+  FerryVNC 主机[:端口] [--username 用户名] [--password 密码] [--accept-tlsvnc]
+  FerryVNC --host 主机 [--port 端口] [--username 用户名] [--password 密码] [--accept-tlsvnc]
+  FerryVNC --device 设备名称或ID [--password 密码] [--accept-tlsvnc]
   FerryVNC ferryvnc://[用户名@]主机[:端口]
 
 不带参数时打开设备中心。默认端口为 5900，IPv6 地址带端口时请加方括号。
 命令行直连或连接已保存设备时，可用环境变量 FERRYVNC_PASSWORD 传入本次密码。
 --password 优先，但可能留在命令历史和进程列表中。链接不接受密码，也不读取环境密码。
+--accept-tlsvnc 仅在本次连接协商到 TLSVNC 时，提前确认无法验证服务器身份的风险。
+仍需 VNC 密码，不强制使用 TLS。仅在可信网络或已验证的加密隧道中使用。链接不接受此选项。
 `
 
 type Request struct {
-	Profile     app.Profile
-	Device      string
-	Password    string
-	HasPassword bool // An explicitly empty password also overrides stored credentials.
+	Profile      app.Profile
+	Device       string
+	Password     string
+	HasPassword  bool // An explicitly empty password also overrides stored credentials.
+	AcceptTLSVNC bool
 }
 
 var (
@@ -53,6 +56,7 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 	// Accept options on either side of the positional address. Do not echo
 	// invalid arguments or parser errors, which can contain a password.
 	values := make(map[string]string)
+	var r Request
 	for len(args) > 0 {
 		arg := args[0]
 		args = args[1:]
@@ -60,6 +64,12 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 		switch key {
 		case "-h", "--help":
 			return Request{}, flag.ErrHelp
+		case "--accept-tlsvnc":
+			if inline || r.AcceptTLSVNC {
+				return Request{}, errArguments
+			}
+			r.AcceptTLSVNC = true
+			continue
 		case "--host", "--port", "--username", "--device", "--password":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
@@ -79,7 +89,7 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 		values[key] = value
 	}
 
-	r := Request{Device: values["--device"]}
+	r.Device = values["--device"]
 	if r.Device != "" {
 		if values["--host"] != "" || values["--port"] != "" || values["--username"] != "" {
 			return Request{}, errors.New("--device 不能与主机、端口或用户名同时使用")

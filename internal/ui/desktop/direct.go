@@ -73,7 +73,7 @@ func (c *deviceCenter) openDirect(req launch.Request) {
 	p := req.Profile
 	if !c.openSession(p, func(v *viewer) {
 		v.external = true
-		v.dialProfile(p, req.Password, req.HasPassword, "")
+		v.dialProfile(p, req.Password, req.HasPassword, "", req.AcceptTLSVNC)
 		req = launch.Request{}
 	}) {
 		if c.sessionOnly {

@@ -35,7 +35,10 @@ type Options struct {
 	CertificatePin    *[32]byte
 	VerifyRA2         func(context.Context, rfb.RA2Identity) error
 	ConfirmUnverified func(context.Context, rfb.Negotiation) error
-	Report            func(rfb.Diagnostics)
+	// AcceptTLSVNC records explicit consent for app.Dial's initial TLSVNC
+	// warning only. It does not select a method or change TLS verification.
+	AcceptTLSVNC bool
+	Report       func(rfb.Diagnostics)
 	// Progress runs on the dialing goroutine for the primary desktop only.
 	Progress func(string)
 	// SeparateDownloads requires a server that allows concurrent viewers.
