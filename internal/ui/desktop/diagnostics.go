@@ -2,14 +2,27 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/LeeEirc/FerryVNC/internal/anontls"
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
+
+// A failed first attempt can skip anonymous TLS and retry on another
+// connection. Only warn if the final selection leaves pixels unencrypted.
+func unencryptedFallback(reports []rfb.Diagnostics) bool {
+	if len(reports) == 0 {
+		return false
+	}
+	last := reports[len(reports)-1]
+	return last.Failure == "" && last.Negotiated.SecurityType != 0 && !last.Negotiated.EncryptsDesktop() &&
+		slices.ContainsFunc(reports, func(d rfb.Diagnostics) bool { return d.MissingAnonymousTLS })
+}
 
 // Tight authentication numbers are a separate namespace. In particular,
 // 129 means UnixLogin here, not the RFB RSA-AES-256 method.
@@ -83,7 +96,7 @@ func formatDiagnostic(reports []rfb.Diagnostics, mode rfb.AuthMode, strict bool)
 			lines = append(lines, "本次选择  "+auth)
 		}
 		if d.MissingAnonymousTLS {
-			lines = append(lines, "匿名 TLS 不可用，请安装 GnuTLS")
+			lines = append(lines, "已跳过匿名 TLS · "+anontls.UnavailableMessage(anontls.Check()))
 		}
 		if i > 0 {
 			lines = append(lines, "")
@@ -109,6 +122,8 @@ func formatDiagnostic(reports []rfb.Diagnostics, mode rfb.AuthMode, strict bool)
 		lines = append(lines, "允许  VNC 密码、X509VNC、TLSVNC")
 	case mode == rfb.AuthMSLogon:
 		lines = append(lines, "允许  MS-Logon IV、III、II 及旧版")
+	case mode == rfb.AuthTLSNone || mode == rfb.AuthTLSVNC || mode == rfb.AuthTLSPlain:
+		lines = append(lines, "允许  VeNCrypt · "+authName(mode))
 	case mode == rfb.AuthTight:
 		lines = append(lines, "允许  Tight 内的 VNC 密码或免认证")
 	}

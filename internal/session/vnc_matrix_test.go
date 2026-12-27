@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -21,6 +22,54 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
+
+// Only the second, disposable TigerVNC display can receive confirmation.
+// Never reuse this callback for a configurable matrix address.
+func TestTigerVNCMixedTLS(t *testing.T) {
+	if os.Getenv("FERRY_MATRIX_TLS_PROBE") != "1" {
+		t.Skip("requires the isolated TigerVNC container")
+	}
+	if runtime.GOOS != "linux" || os.Getenv("FERRY_MATRIX_SERVER") != "tigervnc" || os.Getenv("DISPLAY") != ":2" {
+		t.Fatal("unexpected TigerVNC probe environment")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	scene := matrixScene(t, ctx)
+	const vncAuth, tlsVNC = 2, 258
+	var confirmed rfb.Negotiation
+	var diag rfb.Diagnostics
+	s, err := Dial(ctx, "/home/ubuntu/tlsvnc.sock", Options{
+		ViewOnly: true, Auth: rfb.AuthAuto,
+		Dial: func(ctx context.Context, _, path string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		},
+		ConfirmUnverified: func(_ context.Context, n rfb.Negotiation) error {
+			if !n.AnonymousTLS() || n.SecurityType != tlsVNC {
+				return fmt.Errorf("expected TLSVNC, got %v", n)
+			}
+			confirmed = n
+			return nil
+		},
+		SavedPassword: func(n rfb.Negotiation) (string, error) {
+			if !n.AnonymousTLS() || n != confirmed {
+				return "", fmt.Errorf("password requested without TLSVNC confirmation: %v", n)
+			}
+			b, err := os.ReadFile("/home/ubuntu/client")
+			return strings.TrimRight(string(b), "\r\n"), err
+		},
+		Report: func(d rfb.Diagnostics) { diag = d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Negotiated() != confirmed || !s.TemporaryTrust() ||
+		(!slices.Contains(diag.Offered, vncAuth) && !slices.Contains(diag.VeNCrypt, vncAuth)) {
+		t.Fatalf("expected confirmed TLSVNC with VncAuth also offered: %+v", diag)
+	}
+	desktop := matrixDesktop{session: s, scene: scene}
+	desktop.next(t, 0, false)
+}
 
 // TestVNCServerMatrix is opt-in. One invocation opens one shared, view-only
 // session. Only the disposable Linux containers have a local pattern source.

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/anontls"
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/config"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
@@ -128,6 +129,9 @@ func TestAdditionalAuthenticationOptions(t *testing.T) {
 		hint := a.Find("id:auth-hint").Text
 		if !strings.Contains(hint, tc.hint) || strings.HasPrefix(tc.label, "TLS") && !strings.Contains(hint, "无法验证服务器身份") {
 			t.Fatalf("%s missing authentication hint: %s", tc.label, hint)
+		}
+		if strings.Contains(hint, "GnuTLS") != (strings.HasPrefix(tc.label, "TLS") && !anontls.Available()) {
+			t.Fatalf("%s unexpected runtime hint: %s", tc.label, hint)
 		}
 		if tc.user == "必填" {
 			a.Press("id:connect")

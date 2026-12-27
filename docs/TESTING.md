@@ -169,7 +169,8 @@ go tool nsgo test -target macos -run 'Test(VideoReport|FrameModeMenu|FrameModeRe
 复测时请在隔离网络内使用测试账号，按[协议与登录认证](GUIDE.md#协议与登录认证)配置客户端。
 
 - **认证与诊断**　连接同时提供多种方式的服务器，点击 ⓘ →「连接诊断」，确认默认只显示协议、认证、加密、编码和更新方式。展开「协商详情」核对服务端提供的安全类型和实际选择。再指定服务器未提供的方式，在连接失败提示下展开「协商详情」，核对失败阶段和已收到的选项。若经过 Type 17，分别检查初始列表和 `AuthContinue` 后的列表。
-- **MS-Logon 和匿名 TLS**　分别验证取消和确认。确认后中断连接，应无自动重连，文件传输可用时应只走桌面连接。用仅提供 TLSNone、TLSVNC 或 TLSPlain 的服务器复测匿名 TLS，需先安装 GnuTLS。开启严格 TLS 后应拒绝这些连接。
+- **MS-Logon 和匿名 TLS**　分别验证取消和确认。确认后中断连接，应无自动重连，文件传输可用时应只走桌面连接。用仅提供 TLSNone、TLSVNC 或 TLSPlain 的服务器复测匿名 TLS。Windows x64 安装包已附带 GnuTLS，macOS 和 Linux 需准备本机运行库。开启严格 TLS 后应拒绝这些连接。
+- **Windows 运行库**　在 Git Bash 中执行 `scripts/test-windows-gnutls.sh dist/FerryVNC-<版本>-windows_x64`，用目标目录的 DLL 验证内存握手、双向读写、关闭清理和 VeNCrypt 协商。发布工作流对最终选中的安装目录执行同一检查。另用临时副本分别移除主库、依赖 DLL，手选 TLSVNC 时应分别提示缺库和缺依赖。自动协商连接同时提供 TLSVNC 与普通 VNC 的服务器时，应提示画面未加密，并在协商详情中保留跳过匿名 TLS 的原因。每轮重新启动客户端。
 - **UltraVNC 多屏**　让服务端只报告 `MonitorInfo` 多屏数量，选择「更多」→「显示器」中的第二块屏幕，核对远端画面。只读会话不能请求切屏。服务端改为报告标准多屏布局后，应可在本地选择「全部显示器」或单屏。
 
 以下测试用模拟对端检查 Tight 的握手和初始化、MS-Logon 的凭据交换与确认、VeNCrypt 子类型选择与严格 TLS 限制，以及 UltraVNC 多屏切换、只读限制与屏幕移除。

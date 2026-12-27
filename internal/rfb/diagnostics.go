@@ -33,7 +33,7 @@ func failureReason(err error) string {
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout():
 		return "连接超时"
 	case errors.Is(err, anontls.ErrUnavailable):
-		return "缺少 GnuTLS 运行库"
+		return "GnuTLS 运行库不可用"
 	case errors.Is(err, ErrCertificateChanged):
 		return "证书已变化"
 	case errors.As(err, &cert):
@@ -44,6 +44,8 @@ func failureReason(err error) string {
 		return "需要用户名"
 	case errors.Is(err, ErrAuth):
 		return "登录未通过"
+	case errors.Is(err, errRetryPlain):
+		return "将重连并尝试其他认证方式"
 	case errors.Is(err, ErrSecurity):
 		return "没有符合当前设置的认证方式"
 	case errors.Is(err, ErrProtocol):
@@ -67,6 +69,13 @@ func (n Negotiation) MSLogon() bool { return isMSLogon(n.SecurityType) }
 
 func (n Negotiation) AnonymousTLS() bool {
 	return n.VeNCrypt && n.SecurityType >= subTLSNone && n.SecurityType <= subTLSPlain
+}
+
+// EncryptsDesktop describes the negotiated RFB stream, independent of
+// certificate trust and any external proxy or tunnel.
+func (n Negotiation) EncryptsDesktop() bool {
+	return (RA2Identity{SecurityType: n.SecurityType}).FullEncryption() ||
+		n.VeNCrypt && n.SecurityType >= subTLSNone && n.SecurityType <= subX509Plain
 }
 
 // SecurityName also names common unsupported offers. Recognition alone

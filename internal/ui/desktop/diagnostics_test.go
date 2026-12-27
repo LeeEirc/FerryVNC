@@ -108,6 +108,38 @@ func TestProtocolDiagnosticFailure(t *testing.T) {
 	}
 }
 
+func TestUnencryptedFallback(t *testing.T) {
+	skipped := rfb.Diagnostics{MissingAnonymousTLS: true, Failure: "重拨"}
+	for _, tc := range []struct {
+		name string
+		n    rfb.Negotiation
+		warn bool
+	}{
+		{"noSelection", rfb.Negotiation{}, false},
+		{"directVNC", rfb.Negotiation{SecurityType: 2}, true},
+		{"tight", rfb.Negotiation{Tight: true, SecurityType: 2}, true},
+		{"nestedNone", rfb.Negotiation{VeNCrypt: true, SecurityType: 1}, true},
+		{"nestedVNC", rfb.Negotiation{VeNCrypt: true, SecurityType: 2}, true},
+		{"tlsVNC", rfb.Negotiation{VeNCrypt: true, SecurityType: 258}, false},
+		{"x509Plain", rfb.Negotiation{VeNCrypt: true, SecurityType: 262}, false},
+		{"ra2", rfb.Negotiation{SecurityType: 5}, false},
+		{"ra2ne", rfb.Negotiation{SecurityType: 6}, true},
+	} {
+		final := rfb.Diagnostics{Negotiated: tc.n}
+		if unencryptedFallback([]rfb.Diagnostics{final}) || unencryptedFallback([]rfb.Diagnostics{skipped, final}) != tc.warn {
+			t.Errorf("%s incorrect warning for ordinary login or redial", tc.name)
+		}
+		final.MissingAnonymousTLS = true
+		if unencryptedFallback([]rfb.Diagnostics{final}) != tc.warn {
+			t.Errorf("%s incorrect warning for single handshake", tc.name)
+		}
+		final.Failure = "登录未通过"
+		if unencryptedFallback([]rfb.Diagnostics{final}) {
+			t.Errorf("%s reported an active desktop after failed login", tc.name)
+		}
+	}
+}
+
 func TestProtocolDiagnosticNames(t *testing.T) {
 	reports := []rfb.Diagnostics{
 		{Stage: "VeNCrypt", VeNCrypt: []uint32{256}, MissingAnonymousTLS: true},

@@ -15,6 +15,6 @@ Ferry 意为摆渡，寓意连接本地与远程桌面，便捷地传输文件�
 - **[文件传输](docs/GUIDE.md#文件传输)** — 可在兼容的 UltraVNC 和 x11vnc 服务端浏览目录、批量上传和下载文件及文件夹。首次打开面板时查询文件权限。
 - **[文本剪贴板](docs/GUIDE.md#文本剪贴板)** — 支持手动复制和按会话开启双向同步。远端支持 UTF-8 时可传输中文。
 - **[连接管理](docs/GUIDE.md#连接管理)** — 支持 RFB 3.8，识别 Apple 3.889 和历史 UltraVNC 3.6。可直连或使用 SOCKS5、SSH 代理。已保存的设备可选用系统凭据库记住密码。
-- **[认证与诊断](docs/GUIDE.md#协议与登录认证)** — 默认自动协商，可在高级选项中指定认证方式。支持 Tight、UltraVNC MS-Logon、VeNCrypt 及 RA2 和 RA2_256 全程加密。匿名 TLS 需本机安装 GnuTLS。连接信息显示服务端提供的认证方式、实际选择、加密状态、请求画质和实际画面编码。
+- **[认证与诊断](docs/GUIDE.md#协议与登录认证)** — 默认自动协商，可在高级选项中指定认证方式。支持 Tight、UltraVNC MS-Logon、VeNCrypt 及 RA2 和 RA2_256 全程加密。Windows x64 安装包自带匿名 TLS 所需的 GnuTLS，macOS 和 Linux 使用本机运行库。连接信息显示服务端提供的认证方式、实际选择、加密状态、请求画质和实际画面编码。
 
 开发与验证请参阅[真实 VNC 服务端测试矩阵](docs/VNC-MATRIX.md)。

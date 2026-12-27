@@ -3,13 +3,37 @@ package anontls
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/purego"
 )
+
+func TestUnavailableMessage(t *testing.T) {
+	detail := unavailable("GnuTLS 初始化失败")
+	err := fmt.Errorf("private path: %w", detail)
+	if !errors.Is(err, ErrUnavailable) || UnavailableMessage(err) != detail.Error() {
+		t.Fatalf("lost runtime error or exposed wrapper: %q", UnavailableMessage(err))
+	}
+	err = fmt.Errorf("private path: %w", ErrUnavailable)
+	if got := UnavailableMessage(err); got != ErrUnavailable.Error() {
+		t.Fatalf("exposed wrapper: %q", got)
+	}
+}
+
+// Native libraries are optional for developer tests. Packaging CI runs the
+// test executable alongside the actual shipped DLLs and requires a handshake.
+func runtimeUnavailable(t *testing.T, err error) {
+	t.Helper()
+	if os.Getenv("FERRY_REQUIRE_GNUTLS") == "1" {
+		t.Fatal(err)
+	}
+	t.Skip(err)
+}
 
 // Exercise the real callback ABI and native record layer without a network
 // listener. Server credentials have a different allocator from the client.
@@ -17,7 +41,7 @@ func echoPeer(t *testing.T, raw net.Conn) *Conn {
 	t.Helper()
 	client, err := open()
 	if err != nil {
-		t.Skip(err)
+		runtimeUnavailable(t, err)
 	}
 	lookup, err := load()
 	if err != nil {
@@ -30,7 +54,7 @@ func echoPeer(t *testing.T, raw net.Conn) *Conn {
 	} {
 		sym, err := lookup(name)
 		if err != nil {
-			t.Skip("anonymous server credentials unavailable", err)
+			runtimeUnavailable(t, err)
 		}
 		purego.RegisterFunc(dst, sym)
 	}
@@ -113,6 +137,8 @@ func TestFailedHandshakeReleasesCallbacks(t *testing.T) {
 	b.Close()
 	if _, err := Client(a); err == nil {
 		t.Fatal("handshake on closed stream succeeded")
+	} else if errors.Is(err, ErrUnavailable) {
+		runtimeUnavailable(t, err)
 	}
 	sessions.Range(func(_, value any) bool {
 		if value.(*Conn).Conn == a {

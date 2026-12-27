@@ -21,6 +21,8 @@ FERRY_MATRIX_SAMPLES=5 scripts/test-vnc-matrix.sh tigervnc tightvnc x11vnc
 | `turbovnc` | TurboVNC Xvnc，两个 640×720 虚拟显示器，临时 VNC 密码 | 动态图案 |
 | `qemu` | 暂停的具名 QEMU 虚拟机，无磁盘，容器内无认证 | 静态全屏刷新 |
 
+TigerVNC 性能采样完成后，容器另起一个只监听专用 Unix 套接字的实例，提供 `TLSVnc,VncAuth`。该测试验证自动协商选中 TLSVNC、确认后才读取临时密码，并校验首帧图案。它不计入性能采样，也不会对外部实例执行自动确认。
+
 ## 外部专用测试实例
 
 只接入隔离、空闲、允许共享连接的测试桌面。通过本机服务或已建立的端口转发连接，地址只接受数字回环 IP 和端口。用权限受限的文件提供一次性测试密码，不要把实际密码写在命令行中。客户端使用只读模式，不发键鼠、不写剪贴板、不启动文件传输、不保存屏幕内容。需要交互式信任确认的认证方式会失败，测试不会自动信任未验证的身份。
@@ -50,7 +52,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o matrix.test.exe ./internal
 
 ## 数据口径与 CI
 
-[GitHub Actions 工作流](../.github/workflows/vnc-matrix.yml) 在相关代码的拉取请求或手动触发时运行六个容器服务、单元测试和无损解码基准，并保存日志、JSONL 和基准结果。
+[GitHub Actions 工作流](../.github/workflows/vnc-matrix.yml) 在相关代码的拉取请求或手动触发时运行六个容器服务、单元测试和无损解码基准，并保存日志、JSONL 和基准结果。Windows 任务分别测试缺少运行库和使用固定版本 DLL 的情形，要求真实 GnuTLS 内存握手及读写通过。
 
 每个成功完成采样的服务输出一行带 `VNC_MATRIX` 标记的 JSON。默认 30 轮，`FERRY_MATRIX_SAMPLES` 可设为 1 到 1000。单次更新等待最多 8 秒，每个服务总计最多 2 分钟，静态服务可能主动降低刷新频率。可在固定机器上为同一服务设置 `FERRY_MATRIX_MAX_P95`，例如 `100ms`，超出阈值会返回失败。默认只校验连接、解码和刷新正确性。任一服务失败，脚本跑完剩余服务后返回非零。
 

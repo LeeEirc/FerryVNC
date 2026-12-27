@@ -88,11 +88,13 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 需要强制加密时，在「高级选项」中开启「仅允许受信任的 TLS 连接」。此模式会拒绝明文连接和证书错误，无法临时放行。原先勾选「要求 TLS」的收藏继续使用严格模式。
 
-只有匿名 TLS 需要本机提供支持匿名密钥交换的 GnuTLS 运行库，安装包未附带。缺少运行库时，自动协商会跳过匿名 TLS，仍可能选用未加密的方式。请使用与客户端架构相同的版本。
+只有 TLSNone、TLSVNC、TLSPlain 这三种匿名 TLS 方式依赖 GnuTLS。以同时提供 `TLSVnc,VncAuth` 的 [TigerVNC](https://tigervnc.org/doc/Xvnc.html) 为例，自动协商会优先使用 TLSVNC。确认后才会请求密码。「连接信息」应显示「TLSVNC」和「TLS（未验证身份）」。
+
+若本机无法加载 GnuTLS，自动协商和「VNC 密码」仍可选用服务端提供的普通 VNC。若因此连接到未加密的桌面，首帧出现时会提醒，展开「协商详情」可查看原因。指定 TLSNone、TLSVNC 或 TLSPlain 时，缺库会直接提示失败。**一旦开始 TLS 握手，握手或登录失败都不会改用明文重试。**
 
 - macOS 可通过 Homebrew 安装 `gnutls`，也可使用 MacPorts 的 `/opt/local/lib/libgnutls.30.dylib`。公证版启用了 Hardened Runtime，[库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)可能阻止加载外置 GnuTLS。请在连接信息中核对实际加密方式。
 - Linux 需能加载 `libgnutls.so.30`。
-- Windows 需将可信来源的 `libgnutls-30.dll` 及其依赖放在 FerryVNC 可执行文件所在目录。
+- Windows x64 安装包自带 `libgnutls-30.dll` 和依赖。请保留程序同目录的所有 DLL。缺失、损坏或架构不匹配时，请重新安装完整的 FerryVNC。程序不会从当前工作目录或 `PATH` 查找这些库。
 
 ## 命令行与连接链接
 
@@ -303,7 +305,9 @@ go tool nsgo dev
 | Linux x64、arm64 | `scripts/build.sh linux_x64,linux_arm64` | DEB、Arch 包、AppImage |
 | Windows x64 | `scripts/build.sh windows_x64` | EXE |
 
-使用 Bash 运行脚本。macOS 目标在 Mac 上构建，Linux 目标需要 `ar` 和支持 xz 的 `tar`，Windows 目标需要 `7z` 或 `7zz`（Windows 上可用 Git Bash）。直接运行 `go tool nsgo build` 可构建不附带解码库的开发版。
+使用 Bash 运行脚本。macOS 目标在 Mac 上构建，Linux 目标需要 `ar` 和支持 xz 的 `tar`，Windows 目标需要 Python 3 和 `7z` 或 `7zz`（Windows 上可用 Git Bash）。解压 Zstandard 包时优先使用 `zstd`，也可使用支持该格式的 7-Zip。直接运行 `go tool nsgo build` 可构建不附带原生库的开发版。
+
+[Windows 依赖脚本](../scripts/windows-gnutls.py)从 [MSYS2 UCRT64](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-gnutls) 获取固定版本的 GnuTLS 和依赖，每次使用前核对 SHA-256。缓存位于 `build/gnutls/`。NSGo 会将清单中的 DLL 放在主程序旁，并将许可和来源写入第三方声明。发布时另附 `ferryvnc-<版本>-windows-gnutls-sources.zip`，包含 GnuTLS 等库的上游源码、补丁和构建配方，使用客户端无需下载此文件。
 
 Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压，复用解压器和缓冲区，保留各压缩流独立的历史字典，无需额外动态库。
 
@@ -313,7 +317,7 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 
 ## 发布
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
+[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、Windows GnuTLS 相关源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
 
 - **推送标签** — `v1.2.3`、`1.2.3` 和 `v1.2.3-rc.1` 等版本标签决定构建版本。其他标签沿用 [nsgo.yaml](../nsgo.yaml) 中的版本。预发布版本标记为 **Pre-release**。
 - **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。
@@ -321,7 +325,7 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 
 ### 安装包签名
 
-Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包，再在独立目录 `build/signed/` 尝试签名。未配置签名、签名或验签失败、已启用的公证失败或超时时，工作流发出警告，改用该平台的原始安装包。**只有未签名的安装包、对应的 `.sha256` 文件及 Actions 产物名带 `-unsigned`**。标签、Release 标题和 Linux 文件名保持不变。原始构建、解码测试和发布文件校验仍须通过。
+Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包，再在独立目录 `build/signed/` 尝试签名。未配置签名、签名或验签失败、已启用的公证失败或超时时，工作流发出警告，改用该平台的原始安装包。**只有未签名的安装包、对应的 `.sha256` 文件及 Actions 产物名带 `-unsigned`**。标签、Release 标题和 Linux 文件名保持不变。原始构建、解码测试、Windows 包内 GnuTLS 握手测试和发布文件校验仍须通过。
 
 | 平台 | 签名成功 | 未签名 |
 | --- | --- | --- |

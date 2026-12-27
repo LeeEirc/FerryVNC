@@ -16,6 +16,23 @@ import (
 
 var ErrUnavailable = errors.New("未找到支持匿名 TLS 的 GnuTLS 运行库")
 
+// Keep user-facing diagnostics independent of native loader errors, which
+// may include local paths. Callers can still match ErrUnavailable.
+type unavailable string
+
+func (e unavailable) Error() string { return string(e) }
+func (unavailable) Unwrap() error   { return ErrUnavailable }
+
+// UnavailableMessage returns only a known GnuTLS diagnostic, without details
+// from the surrounding connection error.
+func UnavailableMessage(err error) string {
+	var detail unavailable
+	if errors.As(err, &detail) {
+		return detail.Error()
+	}
+	return ErrUnavailable.Error()
+}
+
 type library struct {
 	init                                  func(*uintptr, uint32) int32
 	deinit                                func(uintptr)
@@ -48,12 +65,12 @@ var open = sync.OnceValues(func() (*library, error) {
 	} {
 		sym, err := lookup("gnutls_" + name)
 		if err != nil {
-			return nil, ErrUnavailable
+			return nil, unavailable("GnuTLS 缺少匿名 TLS 所需接口，请更新运行库")
 		}
 		purego.RegisterFunc(dst, sym)
 	}
 	if globalInit() < 0 {
-		return nil, ErrUnavailable
+		return nil, unavailable("GnuTLS 初始化失败，请检查运行库及系统配置")
 	}
 	// Register process-wide callbacks once. No Go pointer is kept by C.
 	g.push = purego.NewCallback(push)
@@ -62,9 +79,15 @@ var open = sync.OnceValues(func() (*library, error) {
 	return g, nil
 })
 
-func Available() bool {
+// Check loads the native library once and reports why it is unavailable.
+// It never opens a network connection.
+func Check() error {
 	_, err := open()
-	return err == nil
+	return err
+}
+
+func Available() bool {
+	return Check() == nil
 }
 
 // The key is the native session pointer. Close removes it only after both

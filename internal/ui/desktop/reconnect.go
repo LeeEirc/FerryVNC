@@ -17,13 +17,14 @@ import (
 // Only the pending desktop can restart with its initial options. No trust
 // decision from app.Dial is included. Drop these as soon as pixels arrive.
 type pendingLogin struct {
-	options  session.Options
-	remember bool
+	options             session.Options
+	remember            bool
+	unencryptedFallback bool
 }
 
 // Keep progress and diagnostics scoped to one attempt. Only the password
 // provided interactively is shared with the download channel and any retry.
-func (v *viewer) dial(ctx context.Context, address string, opt *session.Options) (*session.Session, string, error) {
+func (v *viewer) dial(ctx context.Context, address string, opt *session.Options) (*session.Session, []rfb.Diagnostics, error) {
 	attempt := *opt
 	var reports []rfb.Diagnostics
 	attempt.Report = func(d rfb.Diagnostics) { reports = append(reports, d) }
@@ -47,7 +48,7 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options)
 		}
 	}
 	s, err := app.Dial(ctx, address, attempt, v.confirm)
-	return s, formatDiagnostic(reports, opt.Auth, opt.RequireTLS), err
+	return s, reports, err
 }
 
 func (v *viewer) startSession(p app.Profile, address string, opt session.Options, retry app.Retry) {
@@ -69,11 +70,15 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		if err := retry.Wait(ctx); err != nil {
 			return
 		}
-		s, diagnostic, err := v.dial(ctx, address, &opt)
+		s, reports, err := v.dial(ctx, address, &opt)
+		diagnostic := formatDiagnostic(reports, opt.Auth, opt.RequireTLS)
 		var auto bool
 		var pending *pendingLogin
 		if err == nil {
-			pending = &pendingLogin{options: opt, remember: retry == 0 && p.RememberPassword && opt.Password != ""}
+			pending = &pendingLogin{
+				options: opt, remember: retry == 0 && p.RememberPassword && opt.Password != "",
+				unencryptedFallback: unencryptedFallback(reports),
+			}
 			opt, auto = p.ReconnectOptions(s, opt)
 		}
 		v.cx.Post(func() {
@@ -154,6 +159,9 @@ func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Sig
 	login := v.pending
 	v.pending = nil
 	v.ready.Set(true)
+	if login != nil && login.unencryptedFallback {
+		feedback.Set("GnuTLS 不可用，本次 VNC 画面未加密")
+	}
 	c := v.center
 	if v.external || c == nil || p.ID == "" {
 		return
@@ -170,7 +178,11 @@ func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Sig
 	}
 	n := s.Negotiated()
 	if !n.UsesPassword() {
-		feedback.Set("本次连接未使用密码，未保存输入的密码")
+		if login.unencryptedFallback {
+			feedback.Set("GnuTLS 不可用，VNC 画面未加密。免登录连接未保存密码")
+		} else {
+			feedback.Set("本次连接未使用密码，未保存输入的密码")
+		}
 		c.connected(current)
 		return
 	}

@@ -262,14 +262,15 @@ func (h *handshake) securityType() (uint32, error) {
 	if ultra {
 		method = secUltra
 	} else if !h.cfg.tlsOnly() {
+		hasUser := strings.TrimSpace(h.cfg.User) != ""
 		switch {
-		case h.minor == 889 && h.cfg.User != "" && has(secApple):
+		case h.minor == 889 && hasUser && has(secApple):
 			method = secApple
 		case ra2 != 0:
 			method = ra2
-		case h.cfg.User != "" && has(secApple):
+		case hasUser && has(secApple):
 			method = secApple
-		case ms != 0 && strings.TrimSpace(h.cfg.User) != "":
+		case ms != 0 && hasUser:
 			method = ms
 		case h.cfg.Password != nil && has(secVNC):
 			method = secVNC
@@ -281,24 +282,24 @@ func (h *handshake) securityType() (uint32, error) {
 			method = secVNC
 		}
 	}
+	// An eligible username-based login may still be usable on the next
+	// attempt if VeNCrypt offers no compatible alternative.
+	missingUser := method == 0 && !h.cfg.tlsOnly() && (ms != 0 || has(secApple))
 	if h.retry == 0 && has(secVeNCrypt) {
 		if _, err := h.conn.Write([]byte{secVeNCrypt}); err != nil {
 			return 0, err
 		}
 		h.negotiated.VeNCrypt = true
 		h.diag.Stage = "VeNCrypt"
-		subtype, err := h.veNCrypt(uint32(method))
+		subtype, err := h.veNCrypt(uint32(method), missingUser)
 		if err == errRetryPlain {
 			h.retry = uint32(method)
 		}
 		return subtype, err
 	}
 	if method == 0 {
-		if !h.cfg.tlsOnly() && ms != 0 {
+		if missingUser {
 			return 0, ErrUsernameRequired
-		}
-		if !h.cfg.tlsOnly() && has(secApple) {
-			return 0, fmt.Errorf("%w for Apple screen sharing", ErrUsernameRequired)
 		}
 		return 0, fmt.Errorf("%w: available security types %v", ErrSecurity, offered)
 	}
@@ -313,7 +314,7 @@ func isRA2(method uint32) bool { return slices.Contains(ra2Preference, method) }
 
 // VeNCrypt 0.2 accepts a version with 0 and a TLS subtype with 1. TigerVNC
 // may include ordinary RFB security types, which start immediately.
-func (h *handshake) veNCrypt(fallback uint32) (uint32, error) {
+func (h *handshake) veNCrypt(fallback uint32, missingUser bool) (uint32, error) {
 	var version [2]byte
 	if _, err := io.ReadFull(h.conn, version[:]); err != nil {
 		return 0, err
@@ -340,51 +341,9 @@ func (h *handshake) veNCrypt(fallback uint32) (uint32, error) {
 		return 0, err
 	}
 	h.diag.VeNCrypt = offered
-	var method uint32
-	candidates := []uint32{subX509Plain, subX509VNC, subX509None}
-	if !h.cfg.tlsOnly() {
-		candidates = append(candidates, ra2Preference...)
-		candidates = append(candidates, subTLSVNC, subTLSPlain, secVNC, subTLSNone, secNone)
-	}
-	var missingUser bool
-	for _, candidate := range candidates {
-		if h.cfg.Auth.allows(candidate) && slices.Contains(offered, candidate) {
-			if (candidate == subX509Plain || candidate == subTLSPlain) && strings.TrimSpace(h.cfg.User) == "" {
-				missingUser = true
-				continue
-			}
-			if candidate >= subTLSNone && candidate <= subTLSPlain {
-				if h.cfg.ConfirmUnverified == nil {
-					continue
-				}
-				if !anontls.Available() {
-					h.diag.MissingAnonymousTLS = true
-					continue
-				}
-				if candidate == subTLSNone && fallback != 0 && fallback != secNone {
-					return 0, errRetryPlain
-				}
-			}
-			method = candidate
-			break
-		}
-		// A stronger direct RSA-AES offer takes precedence over a weaker
-		// VeNCrypt subtype. Retry before exchanging keys or credentials.
-		if candidate == fallback && isRA2(candidate) {
-			return 0, errRetryPlain
-		}
-	}
-	if method == 0 {
-		if fallback != 0 && !h.cfg.tlsOnly() {
-			return 0, errRetryPlain
-		}
-		if h.diag.MissingAnonymousTLS {
-			return 0, anontls.ErrUnavailable
-		}
-		if missingUser {
-			return 0, ErrUsernameRequired
-		}
-		return 0, fmt.Errorf("%w: available VeNCrypt subtypes %v", ErrSecurity, offered)
+	method, err := h.selectVeNCrypt(offered, fallback, missingUser, anontls.Check)
+	if err != nil {
+		return 0, err
 	}
 	h.negotiated.SecurityType = method
 	if _, err := h.conn.Write(binary.BigEndian.AppendUint32(nil, method)); err != nil {
@@ -409,6 +368,67 @@ func (h *handshake) veNCrypt(fallback uint32) (uint32, error) {
 		return method, nil
 	}
 	return method, h.startTLS()
+}
+
+// Only an unavailable subtype can cause a retry. Once the client has
+// selected one, any rejection or failed handshake ends the connection.
+func (h *handshake) selectVeNCrypt(offered []uint32, fallback uint32, missingUser bool, checkTLS func() error) (uint32, error) {
+	// A redial skips VeNCrypt. Type 17 only leads to another list, so
+	// it cannot satisfy a mode which requires an anonymous TLS subtype.
+	switch h.cfg.Auth {
+	case AuthTLSNone, AuthTLSVNC, AuthTLSPlain:
+		fallback = 0
+	}
+	candidates := []uint32{subX509Plain, subX509VNC, subX509None}
+	if !h.cfg.tlsOnly() {
+		candidates = append(candidates, ra2Preference...)
+		candidates = append(candidates, subTLSVNC, subTLSPlain, secVNC, subTLSNone, secNone)
+	}
+	var tlsErr error
+	for _, candidate := range candidates {
+		if h.cfg.Auth.allows(candidate) && slices.Contains(offered, candidate) {
+			if (candidate == subX509Plain || candidate == subTLSPlain) && strings.TrimSpace(h.cfg.User) == "" {
+				missingUser = true
+				continue
+			}
+			// Mirror direct VNC and Tight: prefer an available password
+			// login to None, but do not assume a password is available.
+			if candidate == secNone && h.cfg.Password != nil && (Negotiation{SecurityType: fallback}).UsesPassword() {
+				return 0, errRetryPlain
+			}
+			if candidate >= subTLSNone && candidate <= subTLSPlain {
+				if h.cfg.ConfirmUnverified == nil {
+					continue
+				}
+				if candidate == subTLSNone && fallback != 0 && fallback != secNone {
+					return 0, errRetryPlain
+				}
+				if tlsErr == nil {
+					tlsErr = checkTLS()
+				}
+				if tlsErr != nil {
+					h.diag.MissingAnonymousTLS = true
+					continue
+				}
+			}
+			return candidate, nil
+		}
+		// A stronger direct RSA-AES offer takes precedence over a weaker
+		// VeNCrypt subtype. Retry before exchanging keys or credentials.
+		if candidate == fallback && isRA2(candidate) {
+			return 0, errRetryPlain
+		}
+	}
+	if fallback != 0 && !h.cfg.tlsOnly() {
+		return 0, errRetryPlain
+	}
+	if tlsErr != nil {
+		return 0, tlsErr
+	}
+	if missingUser {
+		return 0, ErrUsernameRequired
+	}
+	return 0, fmt.Errorf("%w: available VeNCrypt subtypes %v", ErrSecurity, offered)
 }
 
 func (h *handshake) startTLS() error {

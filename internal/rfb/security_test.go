@@ -185,6 +185,13 @@ func TestVeNCryptSelection(t *testing.T) {
 	}{
 		{"none", nil, []byte{1, 19}, []uint32{1}, 1, nil},
 		{"vnc", &Config{Password: vectorPassword}, []byte{1, 19}, []uint32{2}, 2, nil},
+		{"mixedPassword", &Config{User: " ", Password: vectorPassword}, []byte{3, 119, 2, 19}, []uint32{262, 259, 1, 2}, 2, nil},
+		{"mixedMissingUser", &Config{User: " "}, []byte{2, 119, 19}, []uint32{256}, 0, ErrUsernameRequired},
+		{"mixedAppleMissingUser", &Config{User: " "}, []byte{2, 30, 19}, []uint32{256}, 0, ErrUsernameRequired},
+		{"mixedStrict", &Config{RequireTLS: true}, []byte{2, 119, 19}, []uint32{256}, 0, ErrSecurity},
+		{"mixedManual", &Config{Auth: AuthVNC}, []byte{2, 119, 19}, []uint32{262}, 0, ErrSecurity},
+		{"preferDirectVNC", &Config{Password: vectorPassword}, []byte{2, 2, 19}, []uint32{1}, 0, errRetryPlain},
+		{"noPasswordCallback", nil, []byte{2, 2, 19}, []uint32{1}, 1, nil},
 		{"manualVNC", &Config{Auth: AuthVNC, Password: vectorPassword}, []byte{2, 2, 19}, []uint32{1, 2, 260, 262}, 2, nil},
 		{"manualVNCOnly", &Config{Auth: AuthVNC}, []byte{2, 1, 19}, []uint32{1, 260, 262}, 0, ErrSecurity},
 		{"manualVNCRetry", &Config{Auth: AuthVNC}, []byte{2, 2, 19}, []uint32{1, 260, 262}, 0, errRetryPlain},

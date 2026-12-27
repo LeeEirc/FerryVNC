@@ -62,6 +62,7 @@ func TestLoginErrorKeepsFailureContext(t *testing.T) {
 		{&net.OpError{Op: "socks connect", Err: syscall.ECONNREFUSED}, "SOCKS5"},
 		{errors.New("严格 TLS 模式拒绝连接：证书已过期或尚未生效。"), "证书已过期"},
 		{fmt.Errorf("%w: %w", rfb.ErrTLS, anontls.ErrUnavailable), "GnuTLS"},
+		{fmt.Errorf("%w: private %w", rfb.ErrSecurity, anontls.ErrUnavailable), "GnuTLS"},
 		{fmt.Errorf("%w: %w", rfb.ErrTLS, io.EOF), "TLS 握手失败"},
 		{fmt.Errorf("%w: private", rfb.ErrProtocol), "VNC 协议"},
 		{fmt.Errorf("%w: private", rfb.ErrAuth), "认证失败"},

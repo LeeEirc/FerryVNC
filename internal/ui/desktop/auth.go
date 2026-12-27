@@ -133,11 +133,11 @@ func (c *deviceCenter) authHint() string {
 		}
 		return "仅使用 VeNCrypt 的 X.509 子类型，全程使用 TLS。"
 	case rfb.AuthTLSNone:
-		return "匿名 TLS 免登录，无法验证服务器身份。"
+		return anonymousHint("匿名 TLS 免登录，无法验证服务器身份。")
 	case rfb.AuthTLSVNC:
-		return "匿名 TLS 无法验证服务器身份。VNC 密码只使用前 8 字节。"
+		return anonymousHint("匿名 TLS 无法验证服务器身份。VNC 密码只使用前 8 字节。")
 	case rfb.AuthTLSPlain:
-		return "匿名 TLS 无法验证服务器身份。请填写用户名和密码。"
+		return anonymousHint("匿名 TLS 无法验证服务器身份。请填写用户名和密码。")
 	}
 	if mode == rfb.AuthVNC || mode == rfb.AuthAuto && len(c.password.Get()) > 8 {
 		if c.tls.Get() {
@@ -151,6 +151,13 @@ func (c *deviceCenter) authHint() string {
 	return "优先使用 TLS。普通 VNC 仅适用于可信网络或加密隧道。"
 }
 
+func anonymousHint(hint string) string {
+	if err := anontls.Check(); err != nil {
+		return hint + anontls.UnavailableMessage(err) + "。"
+	}
+	return hint
+}
+
 func loginError(err error, mode rfb.AuthMode) string {
 	switch {
 	case errors.Is(err, session.ErrSeparateDownloads):
@@ -159,6 +166,8 @@ func loginError(err error, mode rfb.AuthMode) string {
 		return "服务器要求用户名，请填写用户名后重试。"
 	case errors.Is(err, rfb.ErrAuth):
 		return "认证失败，请检查用户名、密码和认证方式。"
+	case errors.Is(err, anontls.ErrUnavailable):
+		return anontls.UnavailableMessage(err)
 	case errors.Is(err, rfb.ErrSecurity):
 		if mode != rfb.AuthAuto {
 			return "无法协商" + authName(mode) + "，请检查服务器设置和高级选项。"
@@ -166,8 +175,6 @@ func loginError(err error, mode rfb.AuthMode) string {
 		return "没有可用的认证方式，请检查服务器设置。"
 	case errors.Is(err, rfb.ErrProtocol):
 		return "服务器响应不符合 VNC 协议，请检查端口和服务端设置。"
-	case errors.Is(err, anontls.ErrUnavailable):
-		return anontls.ErrUnavailable.Error()
 	case errors.Is(err, rfb.ErrTLS):
 		return "TLS 握手失败，请检查服务器的 TLS 设置。"
 	}

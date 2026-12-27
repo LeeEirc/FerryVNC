@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build FerryVNC installers with the native TurboJPEG decoder. Examples:
+# Build installers with TurboJPEG and the Windows GnuTLS runtime. Examples:
 #   scripts/build.sh                       # current desktop
 #   scripts/build.sh macos_arm64
 #   scripts/build.sh linux_x64,linux_arm64 -version 0.1.0
@@ -101,5 +101,9 @@ for target in "${requested[@]}"; do
       sha256: "$(sha256 "$dir/$lib")"
       licenses: [$dir/LICENSE.md, $dir/README.ijg]
 EOF
+  if [[ $target == windows_x64 ]]; then
+    python=$(command -v python3 || command -v python) || { echo "Windows packaging requires Python 3" >&2; exit 1; }
+    "$python" scripts/windows-gnutls.py "$dir/gnutls" >> "$manifest"
+  fi
 done
 go tool nsgo build -target "$targets" "$@"

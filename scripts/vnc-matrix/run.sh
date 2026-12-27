@@ -75,3 +75,14 @@ export FERRY_MATRIX_VERSION
 # Inspect the isolated container's listen table without a second RFB connection.
 ready grep -qE ':170D .* 0A ' /proc/net/tcp
 /matrix/matrix.test -test.run '^TestVNCServerMatrix$' -test.v -test.timeout=150s
+
+# Keep the mixed-auth check separate from the VncAuth performance samples.
+if [[ $1 = tigervnc ]]; then
+    export DISPLAY=:2
+    start Xtigervnc "$DISPLAY" -geometry 1280x720 -depth 24 -nolisten tcp -noreset \
+        -rfbport -1 -rfbunixpath "$HOME/tlsvnc.sock" \
+        -SecurityTypes TLSVnc,VncAuth -PasswordFile "$HOME/rfbauth"
+    ready test -S "$HOME/tlsvnc.sock"
+    ready xset q
+    FERRY_MATRIX_TLS_PROBE=1 /matrix/matrix.test -test.run '^TestTigerVNCMixedTLS$' -test.v -test.timeout=40s
+fi

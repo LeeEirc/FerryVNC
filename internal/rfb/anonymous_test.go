@@ -3,6 +3,7 @@ package rfb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -48,15 +49,20 @@ func TestVeNCryptAnonymousSelection(t *testing.T) {
 			cfg.Auth = tc.mode
 			h := &handshake{version: 8, cfg: cfg}
 			server, result := runAuth(t, h)
+			offer := []byte{1, 19}
+			if tc.mode == AuthTLSNone {
+				// An UltraVNC marker isn't a direct login alternative.
+				offer = []byte{2, 17, 19}
+			}
 			anonymous := tc.want >= 257 && tc.want <= 259
 			if anonymous && !anontls.Available() {
-				negotiateVeNCrypt(t, server, []byte{1, 19}, tc.offers, 0)
+				negotiateVeNCrypt(t, server, offer, tc.offers, 0)
 				if err := <-result; !errors.Is(err, anontls.ErrUnavailable) || !h.diag.MissingAnonymousTLS {
 					t.Fatalf("missing GnuTLS: %v, diagnostics %+v", err, h.diag)
 				}
 				return
 			}
-			negotiateVeNCrypt(t, server, []byte{1, 19}, tc.offers, tc.want)
+			negotiateVeNCrypt(t, server, offer, tc.offers, tc.want)
 			authStep(t, server, []byte{0}, nil) // Server declines the subtype.
 			if err := <-result; !errors.Is(err, ErrSecurity) || errors.Is(err, errRetryPlain) {
 				t.Fatalf("rejected subtype: %v", err)
@@ -118,6 +124,42 @@ func TestVeNCryptAnonymousConfig(t *testing.T) {
 		if (mode.Validate(false, " ") != nil) != (mode == AuthTLSPlain) {
 			t.Fatalf("incorrect username requirement for %s", mode)
 		}
+	}
+}
+
+// Exercise missing runtime handling even on systems with GnuTLS installed.
+func TestVeNCryptMissingRuntime(t *testing.T) {
+	unavailable := fmt.Errorf("%w: test runtime could not load", anontls.ErrUnavailable)
+	for _, tc := range []struct {
+		name     string
+		mode     AuthMode
+		offers   []uint32
+		fallback uint32
+		strict   bool
+		want     uint32
+		wantErr  error
+		checks   int
+	}{
+		{"onlyAnonymous", AuthAuto, []uint32{257, 258, 259}, 0, false, 0, unavailable, 1},
+		{"manualNeverDowngrades", AuthTLSVNC, []uint32{1, 2, 258, 261}, secUltra, false, 0, unavailable, 1},
+		{"subtypeVNC", AuthAuto, []uint32{1, 2, 258}, 0, false, secVNC, nil, 1},
+		{"directVNC", AuthAuto, []uint32{1, 258}, secVNC, false, 0, errRetryPlain, 1},
+		{"certificateFirst", AuthAuto, []uint32{257, 258, 260}, secVNC, false, subX509None, nil, 0},
+		{"strict", AuthAuto, []uint32{1, 2, 258}, 0, true, 0, ErrSecurity, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := anonymousTestConfig(t)
+			cfg.Auth, cfg.RequireTLS = tc.mode, tc.strict
+			h := &handshake{cfg: cfg}
+			checks := 0
+			method, err := h.selectVeNCrypt(tc.offers, tc.fallback, false, func() error {
+				checks++
+				return unavailable
+			})
+			if method != tc.want || !errors.Is(err, tc.wantErr) || checks != tc.checks || h.diag.MissingAnonymousTLS != (tc.checks != 0) {
+				t.Fatalf("selected %d, error %v, runtime checks %d, diagnostics %+v", method, err, checks, h.diag)
+			}
+		})
 	}
 }
 

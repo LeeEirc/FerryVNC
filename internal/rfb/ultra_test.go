@@ -29,6 +29,38 @@ func TestUltraAuthContinue(t *testing.T) {
 	}
 }
 
+func TestUltraMixedLogins(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mode  AuthMode
+		user  string
+		offer []byte
+		want  error
+	}{
+		{"passwordOnly", AuthAuto, " ", []byte{4, 119, 113, 1, 2}, nil},
+		{"forceVNC", AuthVNC, "demo", []byte{3, 119, 1, 2}, nil},
+		{"missingUser", AuthAuto, "", []byte{2, 119, 113}, ErrUsernameRequired},
+		{"forceMSLogon", AuthMSLogon, "demo", []byte{2, 1, 2}, ErrSecurity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{User: tc.user, Auth: tc.mode, Password: vectorPassword}
+			h := &handshake{minor: 8, version: 8, cfg: cfg}
+			server, done := runAuth(t, h)
+			authStep(t, server, []byte{1, 17}, []byte{17})
+			authStep(t, server, []byte{255, 255, 255, 255}, nil)
+			authStep(t, server, tc.offer, nil)
+			if tc.want == nil {
+				authStep(t, server, nil, []byte{2})
+				checkVNCVector(t, server)
+				authStep(t, server, make([]byte, 4), nil)
+			}
+			if err := <-done; !errors.Is(err, tc.want) {
+				t.Fatalf("negotiated %+v, got %v, want %v", h.negotiated, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestUltraAuthBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
