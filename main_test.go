@@ -26,11 +26,22 @@ func TestStartupRequestLinks(t *testing.T) {
 			t.Fatal("URL must launch a temporary profile", err)
 		}
 	}
+	const wsLink = "ferryvnc://studio.local/websockify?transport=wss&username=alice"
+	wsWant := launch.Request{Profile: app.Profile{
+		Host: "studio.local", Port: "443", User: "alice", Files: true, Transport: "wss", WebPath: "/websockify",
+	}}
+	for _, args := range [][]string{{wsLink}, {"--", wsLink}} {
+		if r, err := startupRequest(args, never); err != nil || r != wsWant {
+			t.Fatal("expected a WebSocket profile without credentials", err)
+		}
+	}
 	for i, args := range [][]string{
 		{"--"}, {"--", "studio.local"}, {"--", "--device=studio"},
 		{"--", link, "--password=secret"}, {"--", link, "--device", "studio"},
 		{"--", link, "--accept-tlsvnc"}, {"--", link + "?accept-tlsvnc=true"},
 		{"--", "ferryvnc://alice:secret@studio.local"}, {"--", "ferryvnc://host?password=secret"},
+		{"--", "wss://studio.local/websockify"}, {"--", wsLink + "&token=secret"},
+		{"--", wsLink, "--password=secret"}, {"--", wsLink, "--accept-tlsvnc"},
 	} {
 		r, err := startupRequest(args, never)
 		if err == nil || strings.Contains(err.Error(), "secret") || r != (launch.Request{}) {
@@ -48,7 +59,8 @@ func TestStartupRequestSavedDevice(t *testing.T) {
 		ID: "studio-id", Name: "工作室", Host: "studio.local", Port: "5902", User: "alice",
 		RememberPassword: true, TLS: true, ViewOnly: true, LastConnected: 1,
 	}
-	if err := app.SaveProfiles([]app.Profile{saved}); err != nil {
+	web := app.Profile{ID: "web-id", Name: "Web", Host: "studio.local", Port: "443", Transport: "wss", WebPath: "/desk%2F1"}
+	if err := app.SaveProfiles([]app.Profile{saved, web}); err != nil {
 		t.Fatal(err)
 	}
 	path, err := config.Path(app.FavoritesFile)
@@ -61,6 +73,9 @@ func TestStartupRequestSavedDevice(t *testing.T) {
 	}
 	if r, err := startupRequest([]string{"--device", saved.Name}, nil); err != nil || r != (launch.Request{Profile: saved}) {
 		t.Fatal("did not reuse the saved login and session settings", err)
+	}
+	if r, err := startupRequest([]string{"--device", web.ID}, nil); err != nil || r != (launch.Request{Profile: web}) {
+		t.Fatal("saved WebSocket transport or path changed", err)
 	}
 	if r, err := startupRequest([]string{"--device", saved.ID, "--accept-tlsvnc"}, nil); err != nil ||
 		r != (launch.Request{Profile: saved, AcceptTLSVNC: true}) {

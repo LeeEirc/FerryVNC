@@ -1,0 +1,204 @@
+// Package webvnc adapts binary WebSocket gateways to a bidirectional RFB stream.
+package webvnc
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/gorilla/websocket"
+)
+
+type Endpoint struct {
+	Transport string
+	Path      string // Escaped path, not a URL.
+	Query     string // Transient. Never include in errors or display addresses.
+}
+
+var (
+	ErrCertificate = errors.New("WSS 网关证书验证失败，请核对主机名或导入受信任的 CA")
+	ErrHandshake   = errors.New("WebSocket 握手失败，请检查网关地址和路径")
+	ErrBinary      = errors.New("网关必须支持二进制 WebSocket 数据")
+)
+
+func DefaultPort(transport string) string {
+	switch transport {
+	case "ws":
+		return "80"
+	case "wss":
+		return "443"
+	default:
+		return "5900"
+	}
+}
+
+func (e Endpoint) EscapedPath() string {
+	if e.Path == "" {
+		return "/"
+	}
+	return e.Path
+}
+
+func (e Endpoint) Validate() error {
+	switch e.Transport {
+	case "":
+		if e.Path == "" && e.Query == "" {
+			return nil
+		}
+		return errors.New("TCP 直连不能设置 WebSocket 路径")
+	case "ws", "wss":
+	default:
+		return errors.New("不支持的连接协议")
+	}
+	path := e.EscapedPath()
+	decoded, err := url.PathUnescape(path)
+	if err != nil || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") ||
+		strings.ContainsAny(path, "?#") || strings.Contains(decoded, "\\") || !utf8.ValidString(decoded) || strings.IndexFunc(decoded, unicode.IsControl) >= 0 {
+		return errors.New("请填写以 / 开头的有效 WebSocket 路径，不含查询参数或片段")
+	}
+	if strings.Contains(e.Query, "#") || strings.IndexFunc(e.Query, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return errors.New("WebSocket 查询参数无效")
+	}
+	return nil
+}
+
+func (e Endpoint) URL(address string) string {
+	decoded, _ := url.PathUnescape(e.EscapedPath())
+	return (&url.URL{Scheme: e.Transport, Host: address, Path: decoded, RawPath: e.EscapedPath(), RawQuery: e.Query}).String()
+}
+
+type DialFunc func(context.Context, string, string) (net.Conn, error)
+
+// Dial upgrades the same TCP connection chosen by the profile (including
+// SSH/SOCKS). Never follow redirects or consult process-wide proxy settings.
+func (e Endpoint) Dial(ctx context.Context, address string, dial DialFunc, config *tls.Config, header http.Header) (net.Conn, error) {
+	if err := e.Validate(); err != nil {
+		return nil, err
+	}
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	var stop func() bool
+	d := websocket.Dialer{
+		Subprotocols: []string{"binary"}, TLSClientConfig: config,
+		HandshakeTimeout: 15 * time.Second,
+		NetDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dial(dialCtx, network, addr)
+			if err == nil {
+				// Session cancellation during the HTTP upgrade must interrupt a
+				// silent gateway too. The dial context ends after RFB initialization.
+				stop = context.AfterFunc(ctx, func() { c.Close() })
+			}
+			return c, err
+		},
+	}
+	ws, resp, err := d.DialContext(ctx, e.URL(address), header)
+	if stop != nil {
+		stop()
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var cert *tls.CertificateVerificationError
+		if errors.As(err, &cert) {
+			return nil, ErrCertificate
+		}
+		if resp != nil {
+			resp.Body.Close()
+			return nil, fmt.Errorf("%w（HTTP %d）", ErrHandshake, resp.StatusCode)
+		}
+		var op *net.OpError
+		if errors.As(err, &op) || stop == nil {
+			return nil, err
+		}
+		return nil, ErrHandshake
+	}
+	if ws.Subprotocol() != "" && ws.Subprotocol() != "binary" {
+		ws.Close()
+		return nil, ErrBinary
+	}
+	return &stream{Conn: ws.UnderlyingConn(), ws: ws}, nil
+}
+
+// WebSocket messages and RFB records have unrelated boundaries. Stream
+// through a reader, including fragmented frames, without buffering an image.
+type stream struct {
+	net.Conn
+	ws              *websocket.Conn
+	reader          io.Reader
+	readMu, writeMu sync.Mutex
+	deadline        atomic.Pointer[time.Time]
+}
+
+func (s *stream) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	for {
+		if s.reader == nil {
+			typ, r, err := s.ws.NextReader()
+			if err != nil {
+				return 0, streamError(err)
+			}
+			if typ != websocket.BinaryMessage {
+				return 0, ErrBinary
+			}
+			s.reader = r
+		}
+		n, err := s.reader.Read(p)
+		if err != io.EOF {
+			return n, streamError(err)
+		}
+		s.reader = nil
+		if n > 0 {
+			return n, nil
+		}
+	}
+}
+
+func streamError(err error) error {
+	var closeErr *websocket.CloseError
+	if errors.As(err, &closeErr) {
+		// Close reasons are remote text. Keep them out of local diagnostics.
+		return io.EOF
+	}
+	return err
+}
+
+func (s *stream) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if d := s.deadline.Load(); d != nil {
+		s.ws.SetWriteDeadline(*d)
+	}
+	if err := s.ws.WriteMessage(websocket.BinaryMessage, p); err != nil {
+		return 0, streamError(err)
+	}
+	return len(p), nil
+}
+
+func (s *stream) SetDeadline(t time.Time) error {
+	s.deadline.Store(&t)
+	return s.Conn.SetDeadline(t)
+}
+func (s *stream) SetWriteDeadline(t time.Time) error {
+	s.deadline.Store(&t)
+	return s.Conn.SetWriteDeadline(t)
+}

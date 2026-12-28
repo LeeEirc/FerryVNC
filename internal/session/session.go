@@ -16,11 +16,13 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
 	"github.com/LeeEirc/FerryVNC/internal/video"
+	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 )
 
 var ErrSeparateDownloads = errors.New("建立独立下载连接时桌面已断开，请检查服务端是否允许多个连接")
 
 type Options struct {
+	Web            webvnc.Endpoint
 	Dial           func(context.Context, string, string) (net.Conn, error)
 	User, Password string
 	Auth           rfb.AuthMode
@@ -51,6 +53,7 @@ type Options struct {
 }
 
 type Session struct {
+	transport            string
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
 	conn                 *rfb.Conn
@@ -102,12 +105,15 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	defer stop(context.Canceled)
 	timer := time.AfterFunc(timeout, func() { stop(context.DeadlineExceeded) })
 	defer timer.Stop()
+	if err := opt.Web.Validate(); err != nil {
+		return nil, err
+	}
 	opt.Files = opt.Files && !opt.ViewOnly
 	s := &Session{
-		temporaryTrust: opt.CertificatePin != nil,
-		viewOnly:       opt.ViewOnly,
-		layoutChanged:  make(chan struct{}, 1),
-		frames:         make(chan struct{}, 1), wake: make(chan struct{}, 1),
+		transport: opt.Web.Transport, temporaryTrust: opt.CertificatePin != nil,
+		viewOnly:      opt.ViewOnly,
+		layoutChanged: make(chan struct{}, 1),
+		frames:        make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
 	cfg := rfb.Config{
@@ -117,6 +123,12 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		Auth:    opt.Auth,
 		TLS:     opt.TLS,
 		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
+	}
+	if opt.Web.Transport != "" {
+		endpoint, dialTCP, tlsConfig := opt.Web, opt.Dial, opt.TLS
+		cfg.Dial = func(ctx context.Context, _, address string) (net.Conn, error) {
+			return endpoint.Dial(ctx, address, dialTCP, tlsConfig, nil)
+		}
 	}
 	// Keep the exact socket while the user reviews the prompt. Only
 	// the network timeout pauses. Caller cancellation still applies.
@@ -316,6 +328,10 @@ func (s *Session) Close() {
 	s.slot <- struct{}{}
 	<-s.slot
 }
+
+// Transport is the outer channel. Secure reports RFB TLS separately so
+// reconnects never make the gateway stand in for the VNC server.
+func (s *Session) Transport() string              { return s.transport }
 func (s *Session) Secure() bool                   { return s.conn.Secure() }
 func (s *Session) TemporaryTrust() bool           { return s.temporaryTrust }
 func (s *Session) Frames() <-chan struct{}        { return s.frames }

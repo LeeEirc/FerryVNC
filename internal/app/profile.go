@@ -2,11 +2,13 @@
 package app
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 )
 
 // Password deliberately has no place in the persisted schema.
@@ -16,6 +18,9 @@ type Profile struct {
 	LastConnected     int64  `json:",omitempty"` // Unix seconds, zero before the first successful session.
 	Name              string `json:",omitempty"`
 	Host, Port, User  string
+	Transport         string         `json:",omitempty"`
+	WebPath           string         `json:",omitempty"`
+	WebQuery          string         `json:"-"` // CLI-only. Never persist gateway queries.
 	Auth              rfb.AuthMode   `json:",omitempty"`
 	Identity          ServerIdentity `json:",omitzero"`
 	CAPEM             string         `json:",omitempty"`
@@ -28,7 +33,17 @@ type Profile struct {
 	Proxy             proxy.Config `json:",omitzero"`
 }
 
+func (p Profile) webEndpoint() webvnc.Endpoint {
+	return webvnc.Endpoint{Transport: p.Transport, Path: p.WebPath, Query: p.WebQuery}
+}
+
 func (p Profile) Address() (string, error) {
+	if err := p.webEndpoint().Validate(); err != nil {
+		return "", err
+	}
+	if p.Transport != "" && strings.ContainsAny(p.Host, "?#\\") {
+		return "", errors.New("WebSocket 主机不能含有路径或查询参数")
+	}
 	return proxy.Address(p.Host, p.Port)
 }
 
@@ -45,6 +60,11 @@ func (p Profile) DisplayAddress() string {
 	address, err := p.Address()
 	if err != nil {
 		return p.Host + " · " + p.Port
+	}
+	if p.Transport != "" {
+		endpoint := p.webEndpoint()
+		endpoint.Query = ""
+		return endpoint.URL(address)
 	}
 	return address
 }
@@ -67,6 +87,9 @@ func (p Profile) Validate() error {
 // Normalized also handles favorites saved before file options were dependent.
 func (p Profile) Normalized() Profile {
 	p.Name = strings.TrimSpace(p.Name)
+	if p.Transport != "" {
+		p.WebPath = p.webEndpoint().EscapedPath()
+	}
 	p.Files = p.Files && !p.ViewOnly
 	p.SeparateDownloads = p.SeparateDownloads && p.Files
 	return p
@@ -107,7 +130,7 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 	}
 	p = p.Normalized()
 	return address, session.Options{
-		Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS, TLS: tlsConfig,
+		Web: p.webEndpoint(), Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS, TLS: tlsConfig,
 		ViewOnly: p.ViewOnly, Files: p.Files, SeparateDownloads: p.SeparateDownloads,
 	}, nil
 }

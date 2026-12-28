@@ -140,6 +140,9 @@ func deviceSettingsSummary(p app.Profile) core.Node {
 	if p.User != "" {
 		summary.Children = append(summary.Children, infoRow("用户名", core.Text{Content: p.User, Selectable: core.SelectableOn}))
 	}
+	if p.Transport != "" {
+		summary.Children = append(summary.Children, infoRow("传输协议", core.Text{Content: transportName(p.Transport)}))
+	}
 	summary.Children = append(summary.Children,
 		infoRow("认证偏好", core.Text{Content: auth, MaxLines: 2}),
 		deviceRouteRow(p),

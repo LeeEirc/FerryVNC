@@ -71,3 +71,18 @@ sed -n 's/^.*VNC_MATRIX //p' matrix.log > matrix.jsonl
 - `encoding` 是测速结束时最后一次像素更新中面积最大的编码。`other_encodings` 包含截至该时刻会话中观察到的其他编码。`jpeg_decoder` 为空表示没有观察到 JPEG。测速结束后关闭连续推送，再做单独的编码切换。动态图案服务会追加 Q75、4:2:2 和 Q55、4:2:0 测试。`jpeg_probes` 以请求的色度采样为键，值为实际主编码。收到 JPEG 不能证明对方采纳了指定质量或采样方式。
 - 无损测试依次请求 Tight、ZRLE、Zlib 和 Hextile。仅动态图案服务额外测试 Raw。`lossless_probes` 记录各首选项对应的实际主编码。为减少切换前在途更新的干扰，动态服务在完整刷新后再变更一次图案，静态服务再请求一次完整刷新。服务端可以忽略首选项，断流、超时、解码错误或图案不符会使测试失败。
 - TurboVNC 还会选中右屏，在增量拉取和可用的连续推送模式下分别校验选区像素，随后切回全桌面并校验两侧。`region_probe` 记录采样期间只观察到右屏更新（`right`），或还观察到选区外更新（`full`）。
+
+## WebSocket 互通
+
+可在独立的 Linux Docker 测试机上准备 [websockify 实验环境](../scripts/webvnc-lab/)，通过 SSH 转发到本机回环端口。以下示例假设临时目录中有测试用的 `lab-ca.pem` 和 `password`，只用于该环境。
+
+```sh
+lab=/tmp/ferryvnc-web-lab
+FERRY_MATRIX_ADDR=127.0.0.1:18443 FERRY_MATRIX_SERVER=websockify \
+FERRY_MATRIX_TRANSPORT=wss FERRY_MATRIX_WEB_PATH=/websockify \
+FERRY_MATRIX_PASSWORD_FILE="$lab/password" FERRY_MATRIX_CA_FILE="$lab/lab-ca.pem" \
+go test -count=1 -v -run '^TestVNCServerMatrix$' ./internal/session
+FERRY_WEB_LAB="$lab" go test -count=1 -run '^TestWebVNCWindow$' ./internal/ui/desktop
+```
+
+WS 使用 18480 端口及 `FERRY_MATRIX_TRANSPORT=ws`。窗口测试用模拟 UI 驱动连接真实服务端，覆盖 CLI 密码、链接手动登录、会话首帧和关闭。私有 CA 仅注入测试连接，系统链接本身不能指定受信任的 CA。

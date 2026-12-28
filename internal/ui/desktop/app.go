@@ -72,6 +72,7 @@ func newViewer(cx *core.Scope) *viewer {
 type connectionDraft struct {
 	proxy                               proxyForm
 	name, host, port, user, password    *core.Signal[string]
+	transport, webPath                  *core.Signal[string]
 	ca                                  *core.Signal[string]
 	auth                                *core.Signal[rfb.AuthMode]
 	tls, files, viewOnly, autoReconnect *core.Signal[bool]
@@ -84,6 +85,7 @@ func newDraft(cx *core.Scope) connectionDraft {
 	d := connectionDraft{
 		proxy: newProxyForm(cx),
 		name:  core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
+		transport: core.NewSignal(cx, ""), webPath: core.NewSignal(cx, ""),
 		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
 		ca:   core.NewSignal(cx, ""),
 		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
@@ -107,12 +109,13 @@ func (c *deviceCenter) editingSettings() bool {
 func (c *deviceCenter) profile() app.Profile {
 	p := app.Profile{
 		Name: c.name.Get(), Host: c.host.Get(), Port: c.port.Get(), User: c.user.Get(), TLS: c.tls.Get(), Files: c.files.Get(),
+		Transport: c.transport.Get(), WebPath: c.webPath.Get(),
 		Auth:     c.auth.Get(),
 		ViewOnly: c.viewOnly.Get(), AutoReconnect: c.autoReconnect.Get(),
 		Proxy:             c.proxy.config(),
 		SeparateDownloads: c.separateDownloads.Get(),
 	}.Normalized()
-	if p.TLS {
+	if c.canImportCA() {
 		p.CAPEM = c.ca.Get()
 	}
 	p.RememberPassword = c.remember.Get()
@@ -153,6 +156,8 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.name.Set(p.Name)
 	c.host.Set(p.Host)
 	c.port.Set(p.Port)
+	c.transport.Set(p.Transport)
+	c.webPath.Set(p.WebPath)
 	c.user.Set(p.User)
 	c.auth.Set(p.Auth)
 	c.tls.Set(p.TLS)
@@ -161,7 +166,7 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.autoReconnect.Set(p.AutoReconnect)
 	c.files.Set(p.Files)
 	c.proxy.load(p.Proxy)
-	c.advanced.Set(p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto || p.TLS || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
+	c.advanced.Set(p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto || p.TLS || p.CAPEM != "" || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
 	c.separateDownloads.Set(p.Files && p.SeparateDownloads)
 	c.retryWithoutFiles.Set(false)
 	c.password.Set("")
@@ -207,6 +212,9 @@ func (c *deviceCenter) saveDevice(previous, next *app.Profile) bool {
 
 func (c *deviceCenter) submit() {
 	if c.busy.Get() || c.active.Get().session != nil {
+		return
+	}
+	if !c.splitWebAddress() {
 		return
 	}
 	p := c.profile()

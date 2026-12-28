@@ -132,6 +132,20 @@ ferryvnc --device "测试机"
 
 `--device` 优先匹配设备 ID，其次精确匹配唯一的设备名称。重名时使用 `FerryVNC/favorites.json` 中的 `ID`。设备模式沿用已保存的地址、用户名、代理、认证设置、自定义 CA 和已核对的指纹，不能再指定主机、端口或用户名。命令行不会保存或更新设备的 VNC 指纹。按地址直连只创建临时会话。
 
+### WebSocket 网关
+
+选择「WS」或「WSS」，填写实际网关主机、端口和路径，或将完整 WebSocket 地址粘贴进主机栏。默认端口分别为 80、443，路径留空使用 `/`。使用 noVNC 部署时，向管理员确认传输二进制 RFB 数据的 WebSocket 端点，例如 `/websockify`，网页地址 `/vnc.html` 通常只返回 HTML。
+
+```sh
+ferryvnc 'wss://gateway.example.com/websockify' --username alice
+ferryvnc 'ws://127.0.0.1:6080/websockify'
+ferryvnc 'ferryvnc://alice@gateway.example.com/websockify?transport=wss'
+```
+
+推荐 WSS。客户端验证网关证书和主机名，私有 CA 可在设备高级选项导入。WS 本身不加密，建议仅在本机或可信隧道内使用。「严格 TLS」单独约束网关后的 VNC 协商。网关需接受二进制 WebSocket 升级，客户端不跟随 HTTP 跳转，也不会代办网页登录。
+
+直接在命令行传入 WS/WSS 地址时可以携带临时网关查询参数。参数不会写入设备或显示在连接详情里，但可能出现在命令历史和进程列表中。不要把密码写在地址内。已保存的设备仅保存网关路径。`ferryvnc://` 链接只接受传输类型和用户名，始终不会读取环境密码或保存的密码。
+
 ### 在脚本中传入密码
 
 假设测试脚本已将密码读入 `TEST_VNC_PASSWORD`，可在 Bash 或 Zsh 中仅为本次启动设置 `FERRYVNC_PASSWORD`。在 macOS 上直接执行应用包里的程序，确保进程能收到脚本传入的环境变量。
@@ -176,7 +190,7 @@ ferryvnc --device "测试机" --accept-tlsvnc
 
 ### 从浏览器或其他应用打开链接
 
-安装后可打开 `ferryvnc://alice@192.0.2.10:5900` 或 `ferryvnc://192.0.2.10:5900?username=alice`。用户名只写一次。链接只接受临时地址、端口和可选用户名，禁止携带密码，也不会读取环境变量或已保存设备的密码。仅运行 AppImage 或独立二进制时，系统可能没有注册 `ferryvnc://`，可将完整链接作为程序的唯一参数传入。
+安装后可打开 `ferryvnc://alice@192.0.2.10:5900` 或 `ferryvnc://192.0.2.10:5900?username=alice`。用户名只写一次。TCP 链接只接受临时地址、端口和可选用户名，禁止携带密码，也不会读取环境变量或已保存设备的密码。仅运行 AppImage 或独立二进制时，系统可能没有注册 `ferryvnc://`，可将完整链接作为程序的唯一参数传入。
 
 ## 远程桌面
 

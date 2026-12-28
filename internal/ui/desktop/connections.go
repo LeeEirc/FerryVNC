@@ -8,7 +8,7 @@ import (
 
 func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	name := field("name", "可选", c.name)
-	host, port := field("host", "主机名或 IP 地址", c.host), field("port", "5900", c.port)
+	host, port := field("host", "主机名、IP 或 WebSocket 地址", c.host), field("port", "", c.port)
 	user, pass := field("user", "", c.user), field("password", "", c.password)
 	user.PlaceholderFunc = func() string {
 		if auth := c.auth.Get(); auth == rfb.AuthApple || auth == rfb.AuthMSLogon || auth == rfb.AuthTLSPlain {
@@ -29,6 +29,7 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	host.AutoFocus = edit || c.editing.GetUntracked() == nil
 	pass.AutoFocus = !host.AutoFocus
 	c.loginFields(&name, &host, &port, &user, &pass)
+	c.addressInputs(&host, &port)
 	portField := labeled("端口", port)
 	portField.Style.FlexBasis, portField.Style.FlexGrow = core.Pt(80), 0
 
@@ -87,7 +88,8 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	form := core.View{TestID: "connection-form", Class: glassSurface, Style: core.Style{
 		Gap: 14, Padding: core.All(24), MinHeight: core.Pct(100),
 	}, Children: []core.Node{
-		title, row(0, labeled("名称", name)), row(12, labeled("主机", host), portField),
+		title, row(12, labeled("名称", name), c.transportPicker()), row(12, labeled("主机", host), portField),
+		core.Show{When: func() bool { return c.transport.Get() != "" }, Then: c.webPathField},
 		c.credentialFields(cx, labeled("用户名", user), labeled("密码", pass)),
 		core.Dynamic(c.rememberOption),
 		core.View{Style: core.Style{Gap: 4}, Children: []core.Node{

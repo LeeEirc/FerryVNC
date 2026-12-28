@@ -78,6 +78,61 @@ func TestLaunchPasswords(t *testing.T) {
 	}
 }
 
+func TestWebSocketCommand(t *testing.T) {
+	const query = "token=a%2Fb%3D%3D&route=one+two&route=three"
+	for _, tc := range []struct {
+		args []string
+		want app.Profile
+	}{
+		{[]string{"ws://gateway"}, app.Profile{Host: "gateway", Port: "80", Transport: "ws", WebPath: "/"}},
+		{[]string{"wss://example.org/vnc%2F1?" + query, "--username", "alice"},
+			app.Profile{Host: "example.org", Port: "443", User: "alice", Transport: "wss", WebPath: "/vnc%2F1", WebQuery: query}},
+		{[]string{"--host", "ws://[::1]:6080/websockify"}, app.Profile{Host: "::1", Port: "6080", Transport: "ws", WebPath: "/websockify"}},
+		{[]string{"--username=bob", "--host=WSS://gateway:8443/desktop%20one"},
+			app.Profile{Host: "gateway", Port: "8443", User: "bob", Transport: "wss", WebPath: "/desktop%20one"}},
+	} {
+		tc.want.Files = true
+		r, err := Parse(tc.args, func(key string) (string, bool) {
+			return "env", key == "FERRYVNC_PASSWORD"
+		})
+		if err != nil || r != (Request{Profile: tc.want, HasPassword: true, Password: "env"}) {
+			t.Fatalf("WebSocket target or password changed: %v", err)
+		}
+		if p, err := r.Resolve(nil); err != nil || p != tc.want {
+			t.Fatalf("WebSocket address lost when resolving the request: %v", err)
+		}
+	}
+	r, err := Parse([]string{"wss://gateway/vnc", "--accept-tlsvnc", "--password=override"}, func(string) (string, bool) {
+		t.Fatal("explicit override should skip the environment")
+		return "", false
+	})
+	if err != nil || !r.AcceptTLSVNC || !r.HasPassword || r.Password != "override" {
+		t.Fatal("missing WebSocket CLI options", err)
+	}
+}
+
+func TestWebSocketLinks(t *testing.T) {
+	never := func(string) (string, bool) {
+		t.Fatal("external links must not inherit credentials")
+		return "", false
+	}
+	for _, tc := range []struct {
+		link string
+		want app.Profile
+	}{
+		{"ferryvnc://gateway?transport=ws", app.Profile{Host: "gateway", Port: "80", Transport: "ws", WebPath: "/"}},
+		{"ferryvnc://alice@gateway/websockify?transport=wss", app.Profile{Host: "gateway", Port: "443", User: "alice", Transport: "wss", WebPath: "/websockify"}},
+		{"ferryvnc://[::1]:6080/a%2fb?username=alice%40lab&transport=ws",
+			app.Profile{Host: "::1", Port: "6080", User: "alice@lab", Transport: "ws", WebPath: "/a%2fb"}},
+	} {
+		tc.want.Files = true
+		r, err := Parse([]string{tc.link}, never)
+		if err != nil || r != (Request{Profile: tc.want}) {
+			t.Errorf("%s: expected an independent temporary WebSocket connection: %v", tc.link, err)
+		}
+	}
+}
+
 func TestAcceptTLSVNC(t *testing.T) {
 	for _, args := range [][]string{
 		{"--accept-tlsvnc", "host:5900"},
@@ -169,6 +224,17 @@ func TestInvalidRequests(t *testing.T) {
 		{"ferryvnc://host?username=%0Asecret"}, {"ferryvnc://host?username=%zzsecret"},
 		{"ferryvnc://host?username=secret;password=value"}, {"ferryvnc://host/secret"},
 		{"ferryvnc://host#secret"}, {"ferryvnc://::1"}, {"ferryvnc://[::1]:65536"},
+		{"ws://"}, {"wss:///path"}, {"ws://::1"}, {"wss://[host]/path"}, {"wss://gateway:"},
+		{"ws://gateway/path", "--port", "9000"}, {"--host=wss://gateway:443/path", "--port=443"},
+		{"wss://alice:secret@gateway/path"}, {"ws://alice@gateway/path"}, {"ws://gateway/path#secret"},
+		{"wss://gateway/%zzsecret"}, {"ws://gateway/path?token=%zzsecret"}, {"wss://gateway?Password=secret"},
+		{"wss://gateway/websockify", "--device=other"}, {"--host", "ferryvnc://gateway?transport=ws"},
+		{"ferryvnc://gateway?transport=ws", "--password=secret"}, {"ferryvnc://gateway?transport="},
+		{"ferryvnc://gateway?transport=wss&transport=ws"}, {"ferryvnc://gateway?transport=http"},
+		{"ferryvnc://gateway?transport=wss&password=secret"}, {"ferryvnc://gateway?transport=wss&token=secret"},
+		{"ferryvnc://gateway?transport=ws&accept-tlsvnc=true"}, {"ferryvnc://gateway?transport=ws&username="},
+		{"ferryvnc://alice@gateway/websockify?username=bob&transport=ws"},
+		{"ferryvnc://alice:secret@gateway?transport=wss"}, {"ferryvnc://gateway/path?transport=ws#secret"},
 	} {
 		r, err := Parse(args, never)
 		if err == nil || strings.Contains(err.Error(), "secret") || r != (Request{}) {

@@ -96,6 +96,17 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 }
 
 func connectionSecurity(s *session.Session, matched bool) string {
+	inner := rfbSecurity(s, matched)
+	switch s.Transport() {
+	case "wss":
+		return "网关 WSS · VNC " + inner
+	case "ws":
+		return "网关 WS · VNC " + inner
+	}
+	return inner
+}
+
+func rfbSecurity(s *session.Session, matched bool) string {
 	trust := "（仅本次信任）"
 	if matched {
 		trust = "（已核对指纹）"

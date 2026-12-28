@@ -3,6 +3,8 @@ package session
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -101,6 +103,16 @@ func TestVNCServerMatrix(t *testing.T) {
 		}
 	}
 	opt := Options{ViewOnly: true, User: os.Getenv("FERRY_MATRIX_USER"), Auth: rfb.AuthMode(os.Getenv("FERRY_MATRIX_AUTH"))}
+	opt.Web.Transport = os.Getenv("FERRY_MATRIX_TRANSPORT")
+	opt.Web.Path = os.Getenv("FERRY_MATRIX_WEB_PATH")
+	if path := os.Getenv("FERRY_MATRIX_CA_FILE"); path != "" {
+		pem, err := os.ReadFile(path)
+		roots := x509.NewCertPool()
+		if err != nil || !roots.AppendCertsFromPEM(pem) {
+			t.Fatal("cannot load test CA")
+		}
+		opt.TLS = &tls.Config{RootCAs: roots}
+	}
 	if path := os.Getenv("FERRY_MATRIX_PASSWORD_FILE"); path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {

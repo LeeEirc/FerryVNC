@@ -84,8 +84,12 @@ func (c *deviceCenter) authOptions(cx *core.Scope) core.Node {
 	})
 	return core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
 		row(8, text("认证方式", 13, muted), core.View{Style: grow}, picker),
-		tls, c.authHintText(cx), core.Show{When: c.tls.Get, Then: c.caOption},
+		tls, c.authHintText(cx), core.Show{When: c.canImportCA, Then: c.caOption},
 	}}
+}
+
+func (c *deviceCenter) canImportCA() bool {
+	return c.tls.Get() || c.transport.Get() == "wss"
 }
 
 func (c *deviceCenter) caOption(cx *core.Scope) core.Node {

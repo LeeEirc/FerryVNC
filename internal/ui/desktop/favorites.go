@@ -16,7 +16,12 @@ func (c *deviceCenter) saveDeviceButton(*core.Scope) core.Node {
 	if previous != nil {
 		label = "更新设备"
 	}
-	save := toolbarButton("favorite", label, lucide.Save(), func() { c.saveDevice(previous, &p) })
+	save := toolbarButton("favorite", label, lucide.Save(), func() {
+		if c.splitWebAddress() {
+			next := c.profile()
+			c.saveDevice(previous, &next)
+		}
+	})
 	save.Disabled = func() bool { return c.busy.Get() || previous != nil && *previous == p }
 	save.Class = "text-accent hover:bg-secondary"
 	return save
