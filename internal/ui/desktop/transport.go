@@ -4,11 +4,14 @@ import (
 	"strings"
 
 	"github.com/LeeEirc/FerryVNC/internal/launch"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
+
+func (c *deviceCenter) isKasmVNC() bool { return c.transport.Get() == webvnc.KasmVNC }
 
 func (c *deviceCenter) addressInputs(host, port *core.Input) {
 	port.PlaceholderFunc = func() string { return webvnc.DefaultPort(c.transport.Get()) }
@@ -35,7 +38,14 @@ func (c *deviceCenter) setTransport(mode string) {
 		c.port.Set(webvnc.DefaultPort(mode))
 	}
 	c.transport.Set(mode)
-	if mode == "" {
+	if mode == webvnc.KasmVNC {
+		c.webPath.Set((webvnc.Endpoint{Transport: mode}).EscapedPath())
+		c.auth.Set(rfb.AuthAuto)
+		c.tls.Set(false)
+		c.files.Set(false)
+		c.separateDownloads.Set(false)
+		c.retryWithoutFiles.Set(false)
+	} else if previous == webvnc.KasmVNC || mode == "" {
 		c.webPath.Set("")
 	}
 	if !c.canImportCA() {
@@ -48,13 +58,18 @@ func (c *deviceCenter) setTransport(mode string) {
 // Submit and save can run before a native input loses focus.
 func (c *deviceCenter) splitWebAddress() bool {
 	raw := strings.TrimSpace(c.host.Get())
-	if !strings.Contains(raw, "://") {
+	scheme, _, isURL := strings.Cut(raw, "://")
+	if !isURL {
 		return true
 	}
-	req, err := launch.Parse([]string{raw}, nil)
+	args := []string{raw}
+	if strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, webvnc.KasmVNC) {
+		args = []string{"--protocol", webvnc.KasmVNC, raw}
+	}
+	req, err := launch.Parse(args, nil)
 	p := req.Profile
-	if err != nil || (p.Transport != "ws" && p.Transport != "wss") || strings.ContainsAny(raw, "?#") {
-		c.msg.Set("请填写 WS 或 WSS 地址，不要包含用户名、密码、查询参数或片段。")
+	if err != nil || (p.Transport != "ws" && p.Transport != "wss" && p.Transport != webvnc.KasmVNC) || strings.ContainsAny(raw, "?#") {
+		c.msg.Set("请填写 WS、WSS 或 KasmVNC 地址，不要包含用户名、密码、查询参数或片段。")
 		return false
 	}
 	c.setTransport(p.Transport)
@@ -67,8 +82,11 @@ func (c *deviceCenter) splitWebAddress() bool {
 }
 
 func transportName(mode string) string {
-	if mode == "" {
+	switch mode {
+	case "":
 		return "TCP"
+	case webvnc.KasmVNC:
+		return "KasmVNC"
 	}
 	return strings.ToUpper(mode)
 }
@@ -81,7 +99,10 @@ func (c *deviceCenter) transportPicker() core.View {
 		TestID: "transport", LabelFunc: func() string { return "传输协议，" + current() },
 		Disabled: c.busy.Get, Value: func() *string { s := c.transport.Get(); return &s },
 		Items: func() []base.SelectItem {
-			return []base.SelectItem{{Value: "", Title: "TCP"}, {Value: "ws", Title: "WS"}, {Value: "wss", Title: "WSS"}}
+			return []base.SelectItem{
+				{Value: "", Title: "TCP"}, {Value: "ws", Title: "WS"},
+				{Value: "wss", Title: "WSS"}, {Value: webvnc.KasmVNC, Title: "KasmVNC"},
+			}
 		},
 		OnChange: func(value *string) {
 			if value != nil {
@@ -96,18 +117,27 @@ func (c *deviceCenter) transportPicker() core.View {
 			return core.Group{text(entry.Title, 13, ink), menuCheck(func() bool { return c.transport.Get() == entry.Value })}
 		},
 	}
-	return core.View{Style: core.Style{Gap: 5, Width: core.Pt(108)}, Children: []core.Node{
+	return core.View{Style: core.Style{Gap: 5, Width: core.Pt(118)}, Children: []core.Node{
 		core.Text{Content: "传输协议", Class: detailLabel, Style: fieldLabelType}, picker,
 	}}
 }
 
 func (c *deviceCenter) webPathField(*core.Scope) core.Node {
-	path := field("web-path", "/ 或 /websockify", c.webPath)
+	path := field("web-path", "", c.webPath)
+	path.PlaceholderFunc = func() string {
+		if c.isKasmVNC() {
+			return (webvnc.Endpoint{Transport: webvnc.KasmVNC}).EscapedPath()
+		}
+		return "/ 或 /websockify"
+	}
 	c.loginFields(&path)
 	return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 		row(0, labeled("WebSocket 路径", path)),
 		core.Text{TestID: "transport-hint", Class: muted, Style: hintType, ContentFunc: func() string {
-			if c.transport.Get() == "wss" {
+			switch c.transport.Get() {
+			case webvnc.KasmVNC:
+				return "通过 WSS 直连 KasmVNC 并验证证书。默认路径为 /websockify。"
+			case "wss":
 				return "WSS 加密到网关并验证证书。高级选项中的 TLS 用于网关后的 VNC 服务。"
 			}
 			return "WS 不加密到网关的连接。仅在可信网络或加密隧道中使用。"

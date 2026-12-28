@@ -71,12 +71,14 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 		protocol += fmt.Sprintf("（服务端 %d.%d）", n.AdvertisedMajor, n.AdvertisedMinor)
 	}
 	switch {
+	case n.KasmVNC:
+		extension = "KasmVNC"
 	case n.UltraVNC || n.MSLogon():
 		extension = "UltraVNC"
 	case n.AdvertisedMinor == 889 || n.SecurityType == 30:
 		extension = "Apple"
 	}
-	auth = rfb.SecurityName(n.SecurityType)
+	auth = n.Authentication()
 	switch n.RA2Subtype {
 	case 1:
 		auth += " · 用户名和密码"
@@ -96,6 +98,9 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 }
 
 func connectionSecurity(s *session.Session, matched bool) string {
+	if s.Negotiated().KasmVNC {
+		return "WSS（已验证证书）"
+	}
 	inner := rfbSecurity(s, matched)
 	switch s.Transport() {
 	case "wss":
@@ -233,7 +238,7 @@ func negotiationRows(s *session.Session, matched bool) core.Group {
 	if extension != "" {
 		protocol += " · " + extension
 	}
-	auth := rfb.SecurityName(n.SecurityType)
+	auth := n.Authentication()
 	switch {
 	case n.Tight:
 		auth = "Tight · " + auth

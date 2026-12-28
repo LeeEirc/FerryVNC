@@ -37,8 +37,9 @@ func invalid(format string, args ...any) error {
 type JPEGDecoder func([]byte) (image.Image, error)
 
 type Config struct {
-	Auth AuthMode
-	User string
+	KasmVNC bool // HTTPS Basic login was completed by the transport.
+	Auth    AuthMode
+	User    string
 	// PromptUsername supplies a missing username only if the negotiated
 	// login needs one, after any required server identity checks.
 	PromptUsername func(context.Context) (string, error)
@@ -120,6 +121,7 @@ type BellEvent struct{}
 // Negotiation keeps the original greeting separate from the selected
 // protocol. SecurityType is the final method (or VeNCrypt subtype).
 type Negotiation struct {
+	KasmVNC                bool
 	AdvertisedMajor        int
 	AdvertisedMinor, Minor int
 	SecurityType           uint32

@@ -31,6 +31,8 @@ func TestWebVNCWindow(t *testing.T) {
 		name, addr string
 		prompt     bool
 	}{
+		{"KasmCLI", "kasmvnc://127.0.0.1:18444", false},
+		{"KasmLink", "ferryvnc://ferry@127.0.0.1:18444?transport=kasmvnc", true},
 		{"CLI", "ws://127.0.0.1:18480/websockify", false},
 		{"Link", "ferryvnc://127.0.0.1:18443/websockify?transport=wss", true},
 	} {
@@ -39,11 +41,16 @@ func TestWebVNCWindow(t *testing.T) {
 			if err != nil || r.HasPassword == tc.prompt {
 				t.Fatal("launch", err)
 			}
-			if r.Profile.Transport == "wss" {
+			if r.Profile.Transport != "ws" {
 				r.Profile.CAPEM = ca
 			}
 			r.Profile.ViewOnly = true
 			a, w := directTestWindow(t, r)
+			if tc.name == "KasmCLI" {
+				w.WaitFor("id:user", 5*time.Second)
+				w.Type("id:user", "ferry")
+				w.Press("id:connect")
+			}
 			if tc.prompt {
 				w.WaitFor("id:password", 5*time.Second)
 				w.Type("id:password", password)

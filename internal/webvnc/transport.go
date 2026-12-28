@@ -20,6 +20,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const KasmVNC = "kasmvnc"
+
 type Endpoint struct {
 	Transport string
 	Path      string // Escaped path, not a URL.
@@ -27,6 +29,7 @@ type Endpoint struct {
 }
 
 var (
+	ErrLogin       = errors.New("KasmVNC 登录失败，请检查用户名、密码和访问权限")
 	ErrCertificate = errors.New("WSS 网关证书验证失败，请核对主机名或导入受信任的 CA")
 	ErrHandshake   = errors.New("WebSocket 握手失败，请检查网关地址和路径")
 	ErrBinary      = errors.New("网关必须支持二进制 WebSocket 数据")
@@ -36,7 +39,7 @@ func DefaultPort(transport string) string {
 	switch transport {
 	case "ws":
 		return "80"
-	case "wss":
+	case "wss", KasmVNC:
 		return "443"
 	default:
 		return "5900"
@@ -44,6 +47,9 @@ func DefaultPort(transport string) string {
 }
 
 func (e Endpoint) EscapedPath() string {
+	if e.Transport == KasmVNC && (e.Path == "" || e.Path == "/") {
+		return "/websockify"
+	}
 	if e.Path == "" {
 		return "/"
 	}
@@ -57,6 +63,10 @@ func (e Endpoint) Validate() error {
 			return nil
 		}
 		return errors.New("TCP 直连不能设置 WebSocket 路径")
+	case KasmVNC:
+		if e.Query != "" {
+			return errors.New("KasmVNC 地址不支持查询参数")
+		}
 	case "ws", "wss":
 	default:
 		return errors.New("不支持的连接协议")
@@ -103,6 +113,15 @@ func (e Endpoint) Dial(ctx context.Context, address string, dial DialFunc, confi
 			return c, err
 		},
 	}
+	if e.Transport == KasmVNC {
+		e.Path = e.EscapedPath()
+		e.Transport = "wss"
+		if header.Get("Authorization") == "" {
+			return nil, ErrLogin
+		}
+		header = header.Clone()
+		header.Set("Origin", (&url.URL{Scheme: "https", Host: address}).String())
+	}
 	ws, resp, err := d.DialContext(ctx, e.URL(address), header)
 	if stop != nil {
 		stop()
@@ -117,6 +136,9 @@ func (e Endpoint) Dial(ctx context.Context, address string, dial DialFunc, confi
 		}
 		if resp != nil {
 			resp.Body.Close()
+			if header.Get("Authorization") != "" && (resp.StatusCode == 401 || resp.StatusCode == 403) {
+				return nil, ErrLogin
+			}
 			return nil, fmt.Errorf("%w（HTTP %d）", ErrHandshake, resp.StatusCode)
 		}
 		var op *net.OpError

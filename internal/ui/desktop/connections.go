@@ -8,9 +8,12 @@ import (
 
 func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	name := field("name", "可选", c.name)
-	host, port := field("host", "主机名、IP 或 WebSocket 地址", c.host), field("port", "", c.port)
+	host, port := field("host", "主机名、IP 或服务地址", c.host), field("port", "", c.port)
 	user, pass := field("user", "", c.user), field("password", "", c.password)
 	user.PlaceholderFunc = func() string {
+		if c.isKasmVNC() {
+			return "可在连接时填写"
+		}
 		if auth := c.auth.Get(); auth == rfb.AuthApple || auth == rfb.AuthMSLogon || auth == rfb.AuthTLSPlain {
 			return "必填"
 		}
@@ -150,28 +153,32 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 func (c *deviceCenter) advancedOptions(cx *core.Scope) core.Node {
 	return core.View{Style: core.Style{Gap: 10, Margin: core.Edges{Bottom: 8}}, Children: []core.Node{
 		core.Dynamic(c.proxyOptions),
-		c.authOptions(cx),
+		core.Show{When: c.isKasmVNC, Then: c.kasmAuthOptions, Else: c.authOptions},
 		core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
 			row(22, toggle("view-only", "只读查看", c.viewOnly, c.busy.Get), toggle("auto-reconnect", "自动重连", c.autoReconnect, c.busy.Get)),
 			core.Show{When: c.autoReconnect.Get, Then: func(*core.Scope) core.Node {
 				return text("本次会话保留凭据。断线后每 2 秒重试，最多 3 次。临时信任时需手动重连，文件任务不会自动恢复。", 12, muted)
 			}},
 		}},
-		core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				if c.viewOnly.Get() {
-					return toggle("enable-files", "只读查看已停用文件传输", core.NewSignal(cx, false), func() bool { return true })
-				}
-				return toggle("enable-files", "UltraVNC 文件传输", c.files, c.busy.Get)
-			}),
-			core.Show{When: func() bool { return c.files.Get() && !c.viewOnly.Get() }, Then: func(*core.Scope) core.Node {
-				return core.View{Style: core.Style{Margin: core.Edges{Left: 22}, Gap: 4}, Children: []core.Node{
-					toggle("separate-downloads", "独立下载连接（需允许多连接）", c.separateDownloads, c.busy.Get),
-					core.Show{When: c.separateDownloads.Get, Then: func(*core.Scope) core.Node {
-						return text("使用相同凭据再次连接，减少下载时的画面延迟。若服务器不允许共享，可能断开桌面连接。", 12, muted)
-					}},
-				}}
-			}},
+		core.Show{When: func() bool { return !c.isKasmVNC() }, Then: c.fileOptions},
+	}}
+}
+
+func (c *deviceCenter) fileOptions(*core.Scope) core.Node {
+	return core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			if c.viewOnly.Get() {
+				return toggle("enable-files", "只读查看已停用文件传输", core.NewSignal(cx, false), func() bool { return true })
+			}
+			return toggle("enable-files", "UltraVNC 文件传输", c.files, c.busy.Get)
+		}),
+		core.Show{When: func() bool { return c.files.Get() && !c.viewOnly.Get() }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Margin: core.Edges{Left: 22}, Gap: 4}, Children: []core.Node{
+				toggle("separate-downloads", "独立下载连接（需允许多连接）", c.separateDownloads, c.busy.Get),
+				core.Show{When: c.separateDownloads.Get, Then: func(*core.Scope) core.Node {
+					return text("使用相同凭据再次连接，减少下载时的画面延迟。若服务器不允许共享，可能断开桌面连接。", 12, muted)
+				}},
+			}}
 		}},
 	}}
 }

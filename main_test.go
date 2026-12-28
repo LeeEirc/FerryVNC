@@ -35,6 +35,13 @@ func TestStartupRequestLinks(t *testing.T) {
 			t.Fatal("expected a WebSocket profile without credentials", err)
 		}
 	}
+	const kasmLink = "ferryvnc://alice@studio.local?transport=kasmvnc"
+	kasmWant := launch.Request{Profile: app.Profile{
+		Host: "studio.local", Port: "443", User: "alice", Transport: "kasmvnc", WebPath: "/websockify",
+	}}
+	if r, err := startupRequest([]string{"--", kasmLink}, never); err != nil || r != kasmWant {
+		t.Fatal("expected a KasmVNC profile without credentials", err)
+	}
 	for i, args := range [][]string{
 		{"--"}, {"--", "studio.local"}, {"--", "--device=studio"},
 		{"--", link, "--password=secret"}, {"--", link, "--device", "studio"},
@@ -42,6 +49,7 @@ func TestStartupRequestLinks(t *testing.T) {
 		{"--", "ferryvnc://alice:secret@studio.local"}, {"--", "ferryvnc://host?password=secret"},
 		{"--", "wss://studio.local/websockify"}, {"--", wsLink + "&token=secret"},
 		{"--", wsLink, "--password=secret"}, {"--", wsLink, "--accept-tlsvnc"},
+		{"--", "kasmvnc://studio.local"}, {"--", kasmLink + "&password=secret"},
 	} {
 		r, err := startupRequest(args, never)
 		if err == nil || strings.Contains(err.Error(), "secret") || r != (launch.Request{}) {
@@ -60,7 +68,8 @@ func TestStartupRequestSavedDevice(t *testing.T) {
 		RememberPassword: true, TLS: true, ViewOnly: true, LastConnected: 1,
 	}
 	web := app.Profile{ID: "web-id", Name: "Web", Host: "studio.local", Port: "443", Transport: "wss", WebPath: "/desk%2F1"}
-	if err := app.SaveProfiles([]app.Profile{saved, web}); err != nil {
+	kasm := app.Profile{ID: "kasm-id", Host: "studio.local", Port: "6901", Transport: "kasmvnc", WebPath: "/websockify"}
+	if err := app.SaveProfiles([]app.Profile{saved, web, kasm}); err != nil {
 		t.Fatal(err)
 	}
 	path, err := config.Path(app.FavoritesFile)
@@ -76,6 +85,12 @@ func TestStartupRequestSavedDevice(t *testing.T) {
 	}
 	if r, err := startupRequest([]string{"--device", web.ID}, nil); err != nil || r != (launch.Request{Profile: web}) {
 		t.Fatal("saved WebSocket transport or path changed", err)
+	}
+	if r, err := startupRequest([]string{"--device", kasm.ID}, nil); err != nil || r != (launch.Request{Profile: kasm}) {
+		t.Fatal("saved KasmVNC profile changed", err)
+	}
+	if r, err := startupRequest([]string{"--device", kasm.ID, "--accept-tlsvnc"}, nil); err == nil || r != (launch.Request{}) {
+		t.Fatal("KasmVNC must not accept TLSVNC consent")
 	}
 	if r, err := startupRequest([]string{"--device", saved.ID, "--accept-tlsvnc"}, nil); err != nil ||
 		r != (launch.Request{Profile: saved, AcceptTLSVNC: true}) {

@@ -270,7 +270,7 @@ func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
 		if wide {
 			title.Style.FlexGrow, title.Style.FlexBasis = 1, core.Pt(0)
 			detail.Style.FlexGrow, detail.Style.FlexBasis = 1, core.Pt(0)
-			auth := deviceLine(authName(p.Auth), fieldLabelType, muted)
+			auth := deviceLine(profileAuthName(p), fieldLabelType, muted)
 			auth.Style.Width, auth.Style.TextAlign = core.Pt(110), core.TextAlignRight
 			identity = row(12, title, detail, auth)
 			identity.Style.FlexGrow, identity.Style.FlexBasis = 1, core.Pt(0)

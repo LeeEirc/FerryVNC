@@ -228,7 +228,7 @@ func TestVNCServerMatrix(t *testing.T) {
 		"server": name, "version": os.Getenv("FERRY_MATRIX_VERSION"), "platform": runtime.GOOS + "/" + runtime.GOARCH,
 		"mode": mode, "samples": count, "region_probe": region, "width": w, "height": h,
 		"banner": fmt.Sprintf("%d.%d", n.AdvertisedMajor, n.AdvertisedMinor),
-		"rfb":    fmt.Sprintf("3.%d", n.Minor), "auth": rfb.SecurityName(n.SecurityType),
+		"rfb":    fmt.Sprintf("3.%d", n.Minor), "auth": n.Authentication(),
 		"tight_security": n.Tight, "ultra": n.UltraVNC, "vencrypt": n.VeNCrypt,
 		"handshake_ms": ms(handshake), "first_pixel_ms": ms(first), "first_change_ms": ms(firstChange),
 		"initial_preference": hello.Preferred, "initial_encoding": initial, "encoding": primary,

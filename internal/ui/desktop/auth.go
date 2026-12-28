@@ -13,6 +13,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -44,6 +45,17 @@ func authName(mode rfb.AuthMode) string {
 		}
 	}
 	return "未知认证方式"
+}
+
+func profileAuthName(p app.Profile) string {
+	if p.Transport == webvnc.KasmVNC {
+		return "HTTPS Basic"
+	}
+	return authName(p.Auth)
+}
+
+func (c *deviceCenter) kasmAuthOptions(cx *core.Scope) core.Node {
+	return core.View{Style: core.Style{Gap: 3}, Children: []core.Node{c.authHintText(cx), c.caOption(cx)}}
 }
 
 func (c *deviceCenter) authOptions(cx *core.Scope) core.Node {
@@ -89,7 +101,7 @@ func (c *deviceCenter) authOptions(cx *core.Scope) core.Node {
 }
 
 func (c *deviceCenter) canImportCA() bool {
-	return c.tls.Get() || c.transport.Get() == "wss"
+	return c.tls.Get() || c.transport.Get() == "wss" || c.isKasmVNC()
 }
 
 func (c *deviceCenter) caOption(cx *core.Scope) core.Node {
@@ -151,6 +163,9 @@ func (c *deviceCenter) authHintText(*core.Scope) core.Node {
 }
 
 func (c *deviceCenter) authHint() string {
+	if c.isKasmVNC() {
+		return "使用 HTTPS Basic 认证，用户名和密码可在连接时补填。"
+	}
 	mode := c.auth.Get()
 	switch mode {
 	case rfb.AuthApple:
@@ -239,6 +254,8 @@ func loginError(err error, mode rfb.AuthMode) string {
 	switch {
 	case errors.Is(err, session.ErrSeparateDownloads):
 		return session.ErrSeparateDownloads.Error()
+	case errors.Is(err, webvnc.ErrLogin):
+		return webvnc.ErrLogin.Error()
 	case errors.Is(err, rfb.ErrUsernameRequired):
 		return "服务器要求用户名，请填写用户名后重试。"
 	case errors.Is(err, rfb.ErrAuth):

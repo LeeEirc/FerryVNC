@@ -86,3 +86,9 @@ FERRY_WEB_LAB="$lab" go test -count=1 -run '^TestWebVNCWindow$' ./internal/ui/de
 ```
 
 WS 使用 18480 端口及 `FERRY_MATRIX_TRANSPORT=ws`。窗口测试用模拟 UI 驱动连接真实服务端，覆盖 CLI 密码、链接手动登录、会话首帧和关闭。私有 CA 仅注入测试连接，系统链接本身不能指定受信任的 CA。
+
+KasmVNC 1.5.2 使用 18444 端口、`FERRY_MATRIX_TRANSPORT=kasmvnc` 和 `FERRY_MATRIX_USER=ferry`。仅在独立测试容器有焦点的 xterm 中，显式开启交互测试，向虚拟桌面发送测试按键和鼠标位置，核对画面发生变化。
+
+```sh
+FERRY_WEB_LAB="$lab" FERRY_WEB_INTERACTIVE=1 go test -count=1 -v -run '^TestKasmInputLab$' ./internal/session
+```

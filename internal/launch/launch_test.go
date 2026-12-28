@@ -133,6 +133,56 @@ func TestWebSocketLinks(t *testing.T) {
 	}
 }
 
+func TestKasmVNCCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args                   []string
+		host, port, user, path string
+	}{
+		{[]string{"--protocol", "kasmvnc", "https://desktop.example.com", "--username", "alice"},
+			"desktop.example.com", "443", "alice", "/websockify"},
+		{[]string{"--host=https://desktop:8443/", "--protocol=kasmvnc"},
+			"desktop", "8443", "", "/websockify"},
+		{[]string{"wss://[::1]:8443/proxy/a%2Fb/websockify", "--protocol=kasmvnc"},
+			"::1", "8443", "", "/proxy/a%2Fb/websockify"},
+		{[]string{"kasmvnc://desktop:6901/websockify"}, "desktop", "6901", "", "/websockify"},
+		{[]string{"kasmvnc://desktop"}, "desktop", "443", "", "/websockify"},
+	} {
+		want := app.Profile{Transport: "kasmvnc", Host: tc.host, Port: tc.port, WebPath: tc.path, User: tc.user}
+		r, err := Parse(tc.args, func(key string) (string, bool) {
+			return "test", key == "FERRYVNC_PASSWORD"
+		})
+		if err != nil || r != (Request{Profile: want, Password: "test", HasPassword: true}) {
+			t.Errorf("incorrect KasmVNC endpoint or launch options for %q: %v", tc.args, err)
+		}
+	}
+	r, err := Parse([]string{"--protocol=kasmvnc", "https://desktop", "--password=test"}, func(string) (string, bool) {
+		t.Fatal("explicit KasmVNC password should override the environment")
+		return "", false
+	})
+	if err != nil || !r.HasPassword || r.Password != "test" {
+		t.Fatal("explicit KasmVNC password was lost", err)
+	}
+}
+
+func TestKasmVNCLinks(t *testing.T) {
+	for _, tc := range []struct {
+		link       string
+		port, path string
+	}{
+		{"ferryvnc://alice@desktop?transport=kasmvnc", "443", "/websockify"},
+		{"ferryvnc://desktop:6901/proxy%2F1/websockify?transport=kasmvnc&username=alice", "6901", "/proxy%2F1/websockify"},
+	} {
+		r, err := Parse([]string{tc.link}, func(string) (string, bool) {
+			t.Fatal("external KasmVNC launch read the environment")
+			return "", false
+		})
+		want := app.Profile{Transport: "kasmvnc", Host: "desktop", Port: tc.port, WebPath: tc.path, User: "alice"}
+		if err != nil || r != (Request{Profile: want}) {
+			t.Errorf("incorrect KasmVNC link handling for %s: %v", tc.link, err)
+		}
+	}
+}
+
 func TestAcceptTLSVNC(t *testing.T) {
 	for _, args := range [][]string{
 		{"--accept-tlsvnc", "host:5900"},
@@ -235,6 +285,16 @@ func TestInvalidRequests(t *testing.T) {
 		{"ferryvnc://gateway?transport=ws&accept-tlsvnc=true"}, {"ferryvnc://gateway?transport=ws&username="},
 		{"ferryvnc://alice@gateway/websockify?username=bob&transport=ws"},
 		{"ferryvnc://alice:secret@gateway?transport=wss"}, {"ferryvnc://gateway/path?transport=ws#secret"},
+		{"--protocol"}, {"--protocol=", "https://desktop"}, {"--protocol=unsupported", "wss://gateway"},
+		{"--protocol=kasmvnc", "--device=id"}, {"--protocol=kasmvnc", "--protocol=kasmvnc", "https://desktop"},
+		{"https://desktop"}, {"--protocol=kasmvnc", "http://desktop"}, {"--protocol=kasmvnc", "ws://desktop"},
+		{"--protocol=kasmvnc", "ferryvnc://desktop?transport=kasmvnc"}, {"--protocol=kasmvnc", "desktop"},
+		{"--protocol=kasmvnc", "https://desktop/?token=secret"}, {"--protocol=kasmvnc", "https://user:secret@desktop"},
+		{"kasmvnc://user:secret@desktop"}, {"kasmvnc://desktop?token=secret"}, {"kasmvnc://desktop#secret"},
+		{"kasmvnc://desktop", "--username=alice:secret"}, {"ferryvnc://alice%3Asecret@desktop?transport=kasmvnc"},
+		{"kasmvnc://desktop", "--accept-tlsvnc"}, {"--accept-tlsvnc", "--protocol=kasmvnc", "wss://desktop"},
+		{"ferryvnc://desktop?transport=kasmvnc&token=secret"}, {"ferryvnc://user:secret@desktop?transport=kasmvnc"},
+		{"ferryvnc://desktop?transport=kasmvnc", "--password=secret"},
 	} {
 		r, err := Parse(args, never)
 		if err == nil || strings.Contains(err.Error(), "secret") || r != (Request{}) {

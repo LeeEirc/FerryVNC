@@ -8,6 +8,7 @@ FerryVNC is a cross-platform VNC client for macOS (Apple silicon), Linux (x64 an
 
 Ferry means to carry across, reflecting FerryVNC’s focus on remote desktop access and file transfer.
 
+- **[KasmVNC](docs/GUIDE.md#kasmvnc)** — Connect directly to standalone KasmVNC 1.5.2 desktops over WSS with HTTPS Basic authentication. Use `ferryvnc --protocol kasmvnc https://desktop.example.com --username alice`.
 - **[WebSocket gateways](docs/GUIDE.md#websocket-网关)** — Use a native session window with a binary RFB endpoint such as `wss://gateway.example.com/websockify`. Supports WS and WSS, SSH and SOCKS5 routing, and custom gateway CAs.
 - **[Device center](docs/GUIDE.md#连接管理)** — Search saved devices, star favorites and revisit recent connections in card or list view. Each remote desktop opens in its own window.
 - **[Command line and links](docs/GUIDE.md#命令行与连接链接)** — Open a session directly with `ferryvnc 192.0.2.10:5900` or `ferryvnc --device "Lab PC"` on Linux. Scripts can set `FERRYVNC_PASSWORD` for one launch. On all three platforms, `ferryvnc://alice@192.0.2.10:5900` opens a temporary connection. Links reject embedded passwords and never use passwords from the environment or credential store.

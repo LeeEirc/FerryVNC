@@ -9,6 +9,8 @@ import (
 	"image"
 	"io"
 	"net"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,12 +126,6 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		TLS:     opt.TLS,
 		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
 	}
-	if opt.Web.Transport != "" {
-		endpoint, dialTCP, tlsConfig := opt.Web, opt.Dial, opt.TLS
-		cfg.Dial = func(ctx context.Context, _, address string) (net.Conn, error) {
-			return endpoint.Dial(ctx, address, dialTCP, tlsConfig, nil)
-		}
-	}
 	// Keep the exact socket while the user reviews the prompt. Only
 	// the network timeout pauses. Caller cancellation still applies.
 	paused := func(confirm func() error) error {
@@ -188,6 +184,48 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	if opt.ConfirmUnverified != nil {
 		cfg.ConfirmUnverified = func(ctx context.Context, n rfb.Negotiation) error {
 			return paused(func() error { return opt.ConfirmUnverified(ctx, n) })
+		}
+	}
+	if opt.Web.Transport != "" {
+		endpoint, dialTCP, tlsConfig := opt.Web, opt.Dial, opt.TLS
+		var header http.Header
+		if endpoint.Transport == webvnc.KasmVNC {
+			if opt.Auth != rfb.AuthAuto || opt.RequireTLS || opt.CertificatePin != nil || opt.AcceptTLSVNC {
+				return nil, rfb.ErrSecurity
+			}
+			if opt.Progress != nil {
+				opt.Progress("正在登录 KasmVNC…")
+			}
+			if strings.TrimSpace(opt.User) == "" && cfg.PromptUsername != nil {
+				if _, err := cfg.PromptUsername(dial); err != nil {
+					return nil, err
+				}
+			}
+			if strings.TrimSpace(opt.User) == "" || strings.ContainsAny(opt.User, ":\r\n") {
+				return nil, rfb.ErrUsernameRequired
+			}
+			password, err := cfg.Password(rfb.Negotiation{SecurityType: 2, KasmVNC: true})
+			if err != nil {
+				return nil, err
+			}
+			if password == "" {
+				return nil, rfb.ErrAuth
+			}
+			request := http.Request{Header: make(http.Header)}
+			request.SetBasicAuth(opt.User, password)
+			header = request.Header
+			cfg.KasmVNC = true
+			// KasmVNC 1.5.2's web client uses an empty value for the
+			// legacy RFB challenge after the actual HTTPS login.
+			cfg.Password = func(rfb.Negotiation) (string, error) { return "", nil }
+			opt.Files = false
+		}
+		cfg.Dial = func(ctx context.Context, _, address string) (net.Conn, error) {
+			conn, err := endpoint.Dial(ctx, address, dialTCP, tlsConfig, header)
+			if errors.Is(err, webvnc.ErrLogin) {
+				return nil, fmt.Errorf("%w: %w", rfb.ErrAuth, err)
+			}
+			return conn, err
 		}
 	}
 	if opt.Files {

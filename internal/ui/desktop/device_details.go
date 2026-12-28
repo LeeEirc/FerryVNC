@@ -114,7 +114,7 @@ func deviceSettingsSummary(p app.Profile) core.Node {
 	if p.LastConnected > 0 {
 		last = time.Unix(p.LastConnected, 0).Format("2006-01-02 15:04")
 	}
-	auth := authName(p.Auth)
+	auth := profileAuthName(p)
 	if p.TLS {
 		auth += " · 严格 TLS"
 	}

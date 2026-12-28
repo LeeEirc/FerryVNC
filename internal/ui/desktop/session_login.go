@@ -7,6 +7,7 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
+	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -153,11 +154,14 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 		return labeled(label, f)
 	}
 	title := "输入 VNC 密码"
+	if p.Transport == webvnc.KasmVNC {
+		title = "登录 KasmVNC"
+	}
 	if gatewayOnly {
 		title = "输入代理密码"
 	} else if prompt == nil {
 		title = "重新连接"
-	} else if needUser {
+	} else if needUser && p.Transport != webvnc.KasmVNC {
 		title = "输入 VNC 登录信息"
 	}
 	if p.Name != "" {

@@ -108,7 +108,11 @@ func (c *Conn) Key(keysym uint32, down bool) error {
 }
 
 func (c *Conn) Pointer(x, y int, buttons uint8) error {
-	return c.send(pair([]byte{5, buttons}, min(65535, max(0, x)), min(65535, max(0, y))))
+	x, y = min(65535, max(0, x)), min(65535, max(0, y))
+	if c.negotiated.KasmVNC {
+		return c.send(kasmPointer(x, y, buttons))
+	}
+	return c.send(pair([]byte{5, buttons}, x, y))
 }
 
 // SetSize requests a new resolution for a single-screen desktop. SetDesktopSize
@@ -131,4 +135,20 @@ func (c *Conn) SetSize(w, h int) error {
 	b = pair(b, 0, 0)
 	b = pair(b, w, h)
 	return c.sendLocked(binary.BigEndian.AppendUint32(b, screen.Flags))
+}
+
+// KasmVNC carries the persistent buttons in a 16-bit mask, then the mouse
+// position and signed pixel deltas. The UI emits one press per wheel notch.
+func kasmPointer(x, y int, buttons byte) []byte {
+	delta := func(mask byte) int {
+		switch buttons & mask {
+		case 8, 32:
+			return -100
+		case 16, 64:
+			return 100
+		}
+		return 0
+	}
+	b := pair([]byte{5, 0, buttons &^ (8 | 16 | 32 | 64)}, x, y)
+	return pair(b, delta(32|64), delta(8|16))
 }

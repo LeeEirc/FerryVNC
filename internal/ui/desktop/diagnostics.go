@@ -79,7 +79,9 @@ func formatDiagnostic(reports []rfb.Diagnostics, mode rfb.AuthMode, strict bool)
 			}
 			lines = append(lines, version)
 		}
-		if len(d.Offered) > 0 {
+		if n.KasmVNC {
+			lines = append(lines, "KasmVNC · WSS")
+		} else if len(d.Offered) > 0 {
 			lines = append(lines, "服务端  "+offerNames(d.Offered, false))
 		}
 		if len(d.Continue) > 0 {

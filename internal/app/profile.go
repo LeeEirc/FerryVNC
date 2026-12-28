@@ -38,6 +38,14 @@ func (p Profile) webEndpoint() webvnc.Endpoint {
 }
 
 func (p Profile) Address() (string, error) {
+	if p.Transport == webvnc.KasmVNC {
+		if p.Auth != rfb.AuthAuto || p.TLS {
+			return "", errors.New("KasmVNC 使用 WSS 和 HTTPS Basic 登录，请勿指定内层 VNC 认证")
+		}
+		if strings.Contains(p.User, ":") {
+			return "", errors.New("KasmVNC 用户名不能包含冒号")
+		}
+	}
 	if err := p.webEndpoint().Validate(); err != nil {
 		return "", err
 	}
@@ -90,7 +98,7 @@ func (p Profile) Normalized() Profile {
 	if p.Transport != "" {
 		p.WebPath = p.webEndpoint().EscapedPath()
 	}
-	p.Files = p.Files && !p.ViewOnly
+	p.Files = p.Files && !p.ViewOnly && p.Transport != webvnc.KasmVNC
 	p.SeparateDownloads = p.SeparateDownloads && p.Files
 	return p
 }

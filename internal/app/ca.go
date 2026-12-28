@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"os"
+
+	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 )
 
 const maxCABytes = 256 << 10
@@ -55,7 +57,7 @@ func (p Profile) customCA() (*x509.Certificate, error) {
 	if p.CAPEM == "" {
 		return nil, nil
 	}
-	if !p.TLS && p.Transport != "wss" {
+	if !p.TLS && p.Transport != "wss" && p.Transport != webvnc.KasmVNC {
 		return nil, errors.New("使用自定义 CA 时必须启用严格 TLS")
 	}
 	return parseCA([]byte(p.CAPEM))

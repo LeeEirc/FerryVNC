@@ -89,11 +89,16 @@ func (h *handshake) verifyRA2(method uint32, serverKeyWire []byte) error {
 // RFC 6143 §§7.1–7.2. Only the original None handshake skips
 // SecurityResult in RFB 3.3 and 3.7.
 func (h *handshake) authenticate() error {
-	h.negotiated = Negotiation{AdvertisedMajor: h.major, AdvertisedMinor: h.minor, Minor: h.version, UltraVNC: h.major == 3 && h.minor == 6}
+	h.negotiated = Negotiation{KasmVNC: h.cfg.KasmVNC, AdvertisedMajor: h.major, AdvertisedMinor: h.minor, Minor: h.version, UltraVNC: h.major == 3 && h.minor == 6}
 	h.diag.Stage = "认证方式协商"
 	method, err := h.securityType()
 	if err != nil {
 		return err
+	}
+	// The KasmVNC web client signs in at the HTTPS layer. Never reuse
+	// its Basic password for a second, unrelated RFB login.
+	if h.cfg.KasmVNC && (h.version != 8 || method != secVNC || h.cfg.tlsOnly()) {
+		return ErrSecurity
 	}
 	// Type 17 identifies an UltraVNC viewer. WinVNC sends AuthContinue
 	// followed by a fresh list on this stream. It is not a login method.
@@ -230,6 +235,13 @@ func (h *handshake) securityType() (uint32, error) {
 		h.diag.Offered = list
 	}
 
+	if h.cfg.KasmVNC {
+		if h.version != 8 || !slices.Contains(offered, secVNC) {
+			return 0, ErrSecurity
+		}
+		_, err := h.conn.Write([]byte{secVNC})
+		return secVNC, err
+	}
 	// A username supplied on the desktop can change the ranking of the
 	// same offers. Prefer the desktop's outer method on the file channel,
 	// after any required Type 17 marker. Normal policy and Match still apply.

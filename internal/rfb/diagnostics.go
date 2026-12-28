@@ -141,3 +141,12 @@ func SecurityName(code uint32) string {
 	}
 	return fmt.Sprintf("类型 %d", code)
 }
+
+// Authentication names the user-facing login, independently of any inner
+// RFB compatibility handshake.
+func (n Negotiation) Authentication() string {
+	if n.KasmVNC {
+		return "HTTPS Basic"
+	}
+	return SecurityName(n.SecurityType)
+}

@@ -1,6 +1,9 @@
 package desktop
 
 import (
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +120,91 @@ func TestWebSocketDevice(t *testing.T) {
 	a.Press("id:favorite")
 	if len(saved) != 2 || saved[1].Transport != "ws" || saved[1].Port != "80" || saved[1].WebPath != "/websockify" {
 		t.Fatal("saving a typed gateway address did not split the URL")
+	}
+}
+
+func TestKasmVNCForm(t *testing.T) {
+	a := startUI(t, newConnectionRoot)
+	a.Type("id:host", "kasm.test")
+	a.Press("id:advanced")
+	chooseAuth(t, a, "VNC 密码")
+	a.Press("id:tls")
+	a.Press("id:separate-downloads")
+	a.Type("id:password", "temporary")
+	chooseTransport(t, a, "KasmVNC")
+	if nsgotest.Target() == "" {
+		a.Resize(320, 700)
+		if a.Find("id:connection-form").Frame.Size.Width > 320 || a.Find("id:transport-current").Frame.Size.Width < 50 {
+			t.Fatal("KasmVNC transport does not fit the narrow connection form")
+		}
+	}
+	if a.Find("id:port").Text != "443" || a.Find("id:web-path").Text != "/websockify" || a.Find("id:password").Text != "" {
+		t.Fatal("KasmVNC must use gateway defaults and clear a previous VNC password")
+	}
+	if !strings.Contains(a.Find("id:auth-hint").Text, "HTTPS Basic") || !strings.Contains(a.Find("id:transport-hint").Text, "WSS") {
+		t.Fatal("missing secure login and transport hints")
+	}
+	for _, id := range []string{"auth-mode", "tls", "enable-files", "separate-downloads"} {
+		if a.Exists("id:" + id) {
+			t.Fatal("inapplicable KasmVNC setting", id)
+		}
+	}
+	for _, id := range []string{"import-ca", "proxy-ssh", "view-only", "auto-reconnect"} {
+		if !a.Exists("id:"+id) || a.Find("id:"+id).Props.Disabled {
+			t.Fatal("unavailable KasmVNC setting", id)
+		}
+	}
+	a.Press("id:auto-reconnect")
+	chooseTransport(t, a, "WS")
+	if a.Find("id:port").Text != "80" || a.Find("id:web-path").Text != "" || a.Find("id:auth-current").Text != "自动协商" ||
+		a.Find("id:tls").Props.Checked || a.Find("id:enable-files").Props.Checked || !a.Find("id:auto-reconnect").Props.Checked {
+		t.Fatal("switching back to WS lost shared settings or restored obsolete options")
+	}
+}
+
+func TestKasmVNCDevice(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated paste and in-memory device store")
+	}
+	var saved []app.Profile
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		c := newDeviceCenter(cx, nil, nil)
+		c.save = func(next []app.Profile) error { saved = next; return nil }
+		return c.view()
+	})
+	a.Press("id:add-device")
+	a.Type("id:name", "Kasm")
+	a.Paste("id:host", core.PasteEvent{Text: "https://kasm.test:8443/"})
+	if a.Find("id:transport-current").Text != "KasmVNC" || a.Find("id:port").Text != "8443" || a.Find("id:web-path").Text != "/websockify" {
+		t.Fatal("KasmVNC HTTPS address was not split")
+	}
+	fixture := httptest.NewTLSServer(nil)
+	defer fixture.Close()
+	ca := filepath.Join(t.TempDir(), "gateway.crt")
+	if err := os.WriteFile(ca, fixture.Certificate().Raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: ca}} }
+	a.Press("id:advanced")
+	a.Press("id:import-ca")
+	a.WaitFor("id:ca-name", time.Second)
+	a.Press("id:update-favorite")
+	if len(saved) != 1 || saved[0].Transport != "kasmvnc" || saved[0].Files || saved[0].TLS || saved[0].User != "" || saved[0].CAPEM == "" {
+		t.Fatal("KasmVNC did not allow saving a device for deferred login")
+	}
+	a.Press("role:button Kasm")
+	if !a.Exists("text:HTTPS Basic") || !a.Exists("text:KasmVNC") {
+		t.Fatal("device details omitted login method or transport")
+	}
+	a.Press("id:detail-edit")
+	if a.Find("id:web-path").Text != "/websockify" || a.Exists("id:auth-mode") || !a.Exists("id:ca-name") {
+		t.Fatal("missing KasmVNC device settings")
+	}
+	a.Clear("id:host")
+	a.Paste("id:host", core.PasteEvent{Text: "kasmvnc://kasm.test/user%2F1/ws"})
+	a.Type("id:user", "demo")
+	a.Press("id:update-favorite")
+	if len(saved) != 1 || saved[0].WebPath != "/user%2F1/ws" || saved[0].Port != "443" || saved[0].User != "demo" {
+		t.Fatal("failed to save custom KasmVNC path")
 	}
 }

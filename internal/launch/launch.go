@@ -21,13 +21,17 @@ const Usage = `用法：
   FerryVNC 主机[:端口] [--username 用户名] [--password 密码] [--accept-tlsvnc]
   FerryVNC --host 主机 [--port 端口] [--username 用户名] [--password 密码] [--accept-tlsvnc]
   FerryVNC wss://主机[:端口]/websockify [--username 用户名] [--password 密码]
+  FerryVNC --protocol kasmvnc https://主机[:端口] [--username 用户名] [--password 密码]
+  FerryVNC kasmvnc://主机[:端口]/websockify [--username 用户名] [--password 密码]
   FerryVNC --device 设备名称或ID [--password 密码] [--accept-tlsvnc]
   FerryVNC ferryvnc://[用户名@]主机[:端口]
   FerryVNC ferryvnc://[用户名@]主机[:端口]/websockify?transport=wss
+  FerryVNC ferryvnc://[用户名@]主机[:端口]?transport=kasmvnc
 
 不带参数时打开设备中心。默认端口为 5900，IPv6 地址带端口时请加方括号。
 WebSocket 使用网关实际路径，ws 默认端口 80，wss 默认端口 443。请优先使用 wss。
-直接传入 ws 或 wss 地址时可带临时网关查询参数。ferryvnc 链接只接受 transport 和 username。
+标准 WebSocket 地址可带临时网关查询参数。ferryvnc 链接只接受 transport 和 username。
+KasmVNC 仅使用 WSS，默认端口 443，默认路径 /websockify。可在 --protocol kasmvnc 后使用 https 或 wss 地址。
 命令行直连或连接已保存设备时，可用环境变量 FERRYVNC_PASSWORD 传入本次密码。
 --password 优先，但可能留在命令历史和进程列表中。链接不接受密码，也不读取环境密码。
 --accept-tlsvnc 仅在本次连接协商到 TLSVNC 时，提前确认无法验证服务器身份的风险。
@@ -46,6 +50,8 @@ var (
 	errArguments = errors.New("启动参数无效，请使用 --help 查看用法")
 	errAddress   = errors.New("请提供有效的主机名或 IP 地址，端口只能指定一次")
 	errURL       = errors.New("连接链接无效，请检查 ferryvnc 地址和传输方式，不要在链接中包含密码")
+	errKasmURL   = errors.New("KasmVNC 请使用 kasmvnc:// 地址，或指定 --protocol kasmvnc 和 https 或 wss 地址，不能带查询参数")
+	errKasmTLS   = errors.New("KasmVNC 不支持 --accept-tlsvnc")
 )
 
 // Parse takes arguments without the executable name. Only ferryvnc links
@@ -75,7 +81,7 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 			}
 			r.AcceptTLSVNC = true
 			continue
-		case "--host", "--port", "--username", "--device", "--password":
+		case "--host", "--port", "--username", "--device", "--password", "--protocol":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
 					return Request{}, errArguments
@@ -96,14 +102,17 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 
 	r.Device = values["--device"]
 	if r.Device != "" {
-		if values["--host"] != "" || values["--port"] != "" || values["--username"] != "" {
-			return Request{}, errors.New("--device 不能与主机、端口或用户名同时使用")
+		if values["--host"] != "" || values["--port"] != "" || values["--username"] != "" || values["--protocol"] != "" {
+			return Request{}, errors.New("--device 不能与主机、端口、用户名或协议同时使用")
 		}
 	} else {
 		var err error
-		r.Profile, err = commandEndpoint(values["--host"], values["--port"], values["--username"])
+		r.Profile, err = commandEndpoint(values["--host"], values["--port"], values["--username"], values["--protocol"])
 		if err != nil {
 			return Request{}, err
+		}
+		if r.AcceptTLSVNC && r.Profile.Transport == webvnc.KasmVNC {
+			return Request{}, errKasmTLS
 		}
 	}
 	r.Password, r.HasPassword = values["--password"]
@@ -124,24 +133,41 @@ func parseEndpointURL(raw string) (*url.URL, error) {
 
 // A WebSocket CLI address is a gateway endpoint. Preserve escaped paths and
 // signed queries verbatim. Credentials for the VNC desktop use CLI options.
-func commandEndpoint(host, port, user string) (app.Profile, error) {
+func commandEndpoint(host, port, user, protocol string) (app.Profile, error) {
 	p := app.Profile{Host: host, Port: port, User: user}
-	if strings.Contains(host, "://") {
-		u, err := parseEndpointURL(host)
-		if err != nil || u.Scheme != "ws" && u.Scheme != "wss" || port != "" || u.User != nil {
-			return app.Profile{}, errAddress
-		}
-		query, err := url.ParseQuery(u.RawQuery)
-		if err != nil {
-			return app.Profile{}, errAddress
-		}
-		for name := range query {
-			if strings.EqualFold(name, "password") {
-				return app.Profile{}, errAddress
-			}
-		}
-		p.Host, p.Transport, p.WebPath, p.WebQuery = u.Host, u.Scheme, u.EscapedPath(), u.RawQuery
+	if protocol != "" && protocol != webvnc.KasmVNC {
+		return app.Profile{}, errArguments
 	}
+	if protocol == "" && !strings.Contains(host, "://") {
+		return direct(p)
+	}
+	u, err := parseEndpointURL(host)
+	if err != nil || port != "" || u.User != nil {
+		return app.Profile{}, errAddress
+	}
+	p.Host, p.Transport, p.WebPath = u.Host, u.Scheme, u.EscapedPath()
+	// KasmVNC sends credentials during the HTTP upgrade. Never infer it
+	// from a port, a gateway path or a generic HTTPS/WSS address.
+	if protocol == webvnc.KasmVNC || u.Scheme == webvnc.KasmVNC {
+		if (u.Scheme != "https" && u.Scheme != "wss" && u.Scheme != webvnc.KasmVNC) || u.RawQuery != "" || u.ForceQuery {
+			return app.Profile{}, errKasmURL
+		}
+		p.Transport = webvnc.KasmVNC
+		return direct(p)
+	}
+	if u.Scheme != "ws" && u.Scheme != "wss" {
+		return app.Profile{}, errAddress
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return app.Profile{}, errAddress
+	}
+	for name := range query {
+		if strings.EqualFold(name, "password") {
+			return app.Profile{}, errAddress
+		}
+	}
+	p.WebQuery = u.RawQuery
 	return direct(p)
 }
 
@@ -171,7 +197,7 @@ func ParseURL(raw string) (Request, error) {
 			}
 			user = values[0]
 		case "transport":
-			if values[0] != "ws" && values[0] != "wss" {
+			if values[0] != "ws" && values[0] != "wss" && values[0] != webvnc.KasmVNC {
 				return Request{}, errURL
 			}
 		default:
@@ -250,6 +276,9 @@ func (r Request) Resolve(profiles []app.Profile) (app.Profile, error) {
 	}
 	if r.HasPassword {
 		p.RememberPassword, p.PasswordPending = false, false
+	}
+	if r.AcceptTLSVNC && p.Transport == webvnc.KasmVNC {
+		return app.Profile{}, errKasmTLS
 	}
 	return p, p.Validate()
 }

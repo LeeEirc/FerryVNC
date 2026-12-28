@@ -146,6 +146,18 @@ ferryvnc 'ferryvnc://alice@gateway.example.com/websockify?transport=wss'
 
 直接在命令行传入 WS/WSS 地址时可以携带临时网关查询参数。参数不会写入设备或显示在连接详情里，但可能出现在命令历史和进程列表中。不要把密码写在地址内。已保存的设备仅保存网关路径。`ferryvnc://` 链接只接受传输类型和用户名，始终不会读取环境密码或保存的密码。
 
+### KasmVNC
+
+独立 KasmVNC 服务请选择「KasmVNC」，默认使用 WSS、443 端口和 `/websockify` 路径。服务端若使用其他端口或反向代理，请填写实际端口和 WebSocket 路径。选择私有 CA 后可通过已保存的设备连接。支持 HTTPS Basic 登录，账号或密码可在会话内补填。此模式不使用普通 VNC 的文件传输和认证选项。
+
+```sh
+ferryvnc --protocol kasmvnc https://desktop.example.com:8444 --username alice
+ferryvnc kasmvnc://desktop.example.com:8444/websockify --username alice
+ferryvnc 'ferryvnc://alice@desktop.example.com:8444?transport=kasmvnc'
+```
+
+`kasmvnc://` 是命令行的地址写法。操作系统只注册 `ferryvnc://` 链接。直接传入 `wss://` 默认连接标准网关。KasmVNC 仅接受加密端点，不支持网页表单、SSO、Kasm Workspaces 会话分配或带查询参数的地址。
+
 ### 在脚本中传入密码
 
 假设测试脚本已将密码读入 `TEST_VNC_PASSWORD`，可在 Bash 或 Zsh 中仅为本次启动设置 `FERRYVNC_PASSWORD`。在 macOS 上直接执行应用包里的程序，确保进程能收到脚本传入的环境变量。
