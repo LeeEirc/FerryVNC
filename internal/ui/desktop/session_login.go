@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"net"
 	"strings"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
@@ -22,6 +23,19 @@ func (v *viewer) dialProfile(p app.Profile, password string, supplied bool, gate
 	if err != nil {
 		v.msg.Set(err.Error())
 		return
+	}
+	if v.gatewayLogin != nil && opt.Dial != nil {
+		// Proxy authentication can fail several times before VNC starts.
+		// Once connected, only the session's own retry policy may reuse it.
+		v.gatewayLogin.askPassword = false
+		dial := opt.Dial
+		opt.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err == nil {
+				v.cx.Post(func() { v.gatewayLogin = nil })
+			}
+			return conn, err
+		}
 	}
 	opt.AcceptTLSVNC = acceptTLSVNC
 	v.beginSession(p, address, opt, supplied)
@@ -86,10 +100,16 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 	password := core.NewSignal(cx, "")
 	gateway := core.NewSignal(cx, "")
 	needUser := prompt != nil && prompt.username
-	missingUser := func() bool { return needUser && strings.TrimSpace(user.Get()) == "" }
+	gatewayOnly := v.gatewayLogin != nil && v.gatewayLogin.askPassword
+	missingInput := func() bool {
+		return needUser && strings.TrimSpace(user.Get()) == "" || gatewayOnly && gateway.Get() == ""
+	}
 	submit := func() {
+		if missingInput() {
+			return
+		}
 		if prompt != nil {
-			if v.prompt.Get() == prompt && !missingUser() {
+			if v.prompt.Get() == prompt {
 				v.prompt.Set(nil)
 				prompt.reply <- loginReply{user.Get(), password.Get()}
 				password.Set("")
@@ -99,12 +119,18 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 		if v.busy.Get() {
 			return
 		}
+		secret, supplied, acceptTLSVNC := password.Get(), password.Get() != "", false
+		if p.User != user.Get() || supplied {
+			v.gatewayLogin = nil
+		} else if g := v.gatewayLogin; g != nil {
+			secret, supplied, acceptTLSVNC = g.password, g.supplied, g.acceptTLSVNC
+		}
 		if p.User != user.Get() {
 			// Changing the username is a one-off login, not a device edit.
 			p.User = user.Get()
 			p.RememberPassword, p.PasswordPending = false, false
 		}
-		v.dialProfile(p, password.Get(), password.Get() != "", gateway.Get(), false)
+		v.dialProfile(p, secret, supplied, gateway.Get(), acceptTLSVNC)
 		password.Set("")
 		gateway.Set("")
 	}
@@ -112,13 +138,14 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 	input := func(id, label string, value *core.Signal[string], masked bool) core.View {
 		f := field(id, "", value)
 		f.Masked = masked
-		f.AutoFocus = (needUser && id == "user") || (!needUser && id == "password")
+		f.AutoFocus = needUser && id == "user" || gatewayOnly && id == "proxy-password" ||
+			!needUser && !gatewayOnly && id == "password"
 		f.OnSubmit = func(string) { submit() }
 		if id == "password" {
 			f.Ref = &passwordField
 		} else if id == "user" && needUser && prompt.password {
 			f.OnSubmit = func(string) {
-				if !missingUser() {
+				if !missingInput() {
 					passwordField.Focus()
 				}
 			}
@@ -126,7 +153,9 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 		return labeled(label, f)
 	}
 	title := "输入 VNC 密码"
-	if prompt == nil {
+	if gatewayOnly {
+		title = "输入代理密码"
+	} else if prompt == nil {
 		title = "重新连接"
 	} else if needUser {
 		title = "输入 VNC 登录信息"
@@ -142,8 +171,15 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 		text(p.DisplayAddress(), 14, ink),
 	}}
 	if prompt == nil {
-		card.Children = append(card.Children, core.Text{TestID: "error", Class: danger, ContentFunc: v.msg.Get, Style: hintType})
-		card.Children = append(card.Children, input("user", "用户名", user, false))
+		if !gatewayOnly || v.msg.Get() != "" {
+			card.Children = append(card.Children, core.Text{TestID: "error", Class: danger, ContentFunc: v.msg.Get, Style: hintType})
+		}
+		if gatewayOnly {
+			address, _ := p.Proxy.Gateway()
+			card.Children = append(card.Children, text("代理账号  "+p.Proxy.User+"@"+address, 13, muted))
+		} else {
+			card.Children = append(card.Children, input("user", "用户名", user, false))
+		}
 		if p.Proxy.Kind != "" {
 			label := "代理密码"
 			if p.Proxy.Kind == proxy.SSH {
@@ -160,8 +196,11 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 	if prompt != nil && prompt.lookupErr != nil {
 		card.Children = append(card.Children, core.Text{TestID: "password-notice", Class: danger, Content: prompt.lookupErr.Error(), Style: hintType})
 	}
-	if prompt == nil || prompt.password {
+	if !gatewayOnly && (prompt == nil || prompt.password) {
 		card.Children = append(card.Children, input("password", "密码", password, true))
+		if v.gatewayLogin != nil && v.gatewayLogin.supplied {
+			card.Children = append(card.Children, text("VNC 密码留空时使用启动时提供的密码。更换用户名后需重新输入。", 13, muted))
+		}
 	}
 	if !needUser && p.RememberPassword && !v.external {
 		card.Children = append(card.Children, core.Text{TestID: "password-hint", Class: muted, Style: hintType, ContentFunc: func() string {
@@ -187,7 +226,7 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 	}
 	action := "继续连接"
 	var actions []core.Node
-	if prompt == nil {
+	if prompt == nil && !gatewayOnly {
 		action = "重新连接"
 		if !v.external {
 			edit := button("edit-connection", "修改连接", nil, v.editConnection)
@@ -196,7 +235,7 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 		}
 	}
 	connect := primary(button("connect", action, nil, submit))
-	connect.Disabled = missingUser
+	connect.Disabled = missingInput
 	actions = append(actions, core.View{Style: grow}, button("cancel", "取消", nil, v.cancelDial), connect)
 	card.Children = append(card.Children, row(8, actions...))
 	return core.Scroll{Style: grow, Children: []core.Node{core.View{

@@ -205,6 +205,16 @@ go test -count=1 -run '^Test(LayoutLabels|LinuxLayoutChangeKeepsDesktop|NativeMo
 go tool nsgo test -target macos -run '^Test(UnavailableSavedPassword|SessionWindowRetryAndCancel|DesktopShortcutsAndRefresh|ClipboardAcrossSessionWindows|PhysicalModifierReleaseOnDesktop)$' ./internal/ui/desktop
 ```
 
+### 重连、代理补录和跨进程剪贴板
+
+- 在首帧前断开回环 VNC 会话，等自动重连显示首帧后检查内存凭据库。第二次断线重连不能覆盖其他会话更新的密码。
+- 用本机 SOCKS5 代理模拟需要补录网关密码的设备，核对命令行、环境变量和显式空密码。代理拒绝后可重试，改用另一个用户名或 VNC 认证被拒后需重新输入。SSH 用例覆盖无密钥和 Agent 时的提示与取消。
+- 用独立测试进程共享临时缓存，在模拟会话中验证窗口可见、最小化、短暂恢复、进程退出和显式重新开启同步。用例使用模拟剪贴板，不读写系统剪贴板。
+
+```sh
+go test -race -count=1 -run '^Test(ReconnectBeforeFirstFrame.*|DirectGateway.*|ClipboardAcrossProcesses|ClipboardPeerCancelsDelayedReceive|VisibilityLifetime|UnavailableDirectory)$' ./internal/clipguard ./internal/ui/desktop
+```
+
 ## 加密会话与显示器
 
 2026-12-27，在本机隔离的 Ubuntu arm64 容器中启动 TigerVNC 1.15.0，分别只提供 VncAuth、RA2、RA2_256、RA2ne、RA2ne_256。五种模式都完成首帧、手动刷新、键鼠发送和分辨率往返（640 × 480 → 1024 × 768 → 853 × 537 → 640 × 480）。RSA-AES 连接均核对了测试公钥。RA2_256 会话还验证了服务端从单屏变为两块并排的 640 × 480 屏幕，再恢复单屏。多屏期间客户端拒绝发送单屏调整请求。

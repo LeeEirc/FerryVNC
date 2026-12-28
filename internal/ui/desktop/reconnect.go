@@ -74,7 +74,9 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options,
 	return s, reports, err
 }
 
-func (v *viewer) startSession(p app.Profile, address string, opt session.Options, retry app.Retry) {
+// A login can span several attempts. Only its first displayed desktop can
+// save the entered password, even if the retry counter resets later.
+func (v *viewer) startSession(p app.Profile, address string, opt session.Options, retry app.Retry, remember bool) {
 	ctx, cancel := context.WithCancel(v.life)
 	v.cancel = cancel
 	v.target = p
@@ -112,7 +114,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		var pending *pendingLogin
 		if err == nil {
 			pending = &pendingLogin{
-				options: opt, device: device, remember: retry == 0 && p.RememberPassword && opt.Password != "",
+				options: opt, device: device, remember: remember && p.RememberPassword && opt.Password != "",
 				unencryptedFallback: unencryptedFallback(reports),
 			}
 			opt, auto = p.ReconnectOptions(s, opt)
@@ -130,7 +132,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			if err != nil {
 				cancel()
 				if next := retry.AfterFailure(err); next != 0 {
-					v.startSession(p, address, opt, next)
+					v.startSession(p, address, opt, next, remember)
 					return
 				}
 				v.busy.Set(false)
@@ -171,11 +173,11 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			v.finishFiles(p)
 			if v.retryRequested && restart != nil {
 				v.retryRequested = false
-				v.startSession(p, address, restart.options, 0)
+				v.startSession(p, address, restart.options, 0, remember)
 				return
 			}
 			if next := retry.AfterDisconnect(s.Err(), time.Since(started)); auto && !v.disconnecting && next != 0 {
-				v.startSession(p, address, opt, next)
+				v.startSession(p, address, opt, next, remember && !ready)
 				return
 			}
 			// A failed connection keeps its own window and diagnostics. Close

@@ -12,7 +12,8 @@ import (
 )
 
 func (v *viewer) multipleSessions() bool {
-	return v.center != nil && len(v.center.windows.Get()) > 1
+	return v.center != nil && (len(v.center.windows.Get()) > 1 ||
+		(v.center.clipboardPeers.open != nil && v.center.clipboardPeers.open.Get()))
 }
 
 func (c *deviceCenter) launch(p app.Profile, address string, opt session.Options) bool {

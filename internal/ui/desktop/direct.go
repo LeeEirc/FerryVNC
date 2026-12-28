@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/launch"
+	"github.com/LeeEirc/FerryVNC/internal/proxy"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
@@ -69,6 +70,14 @@ func (c *deviceCenter) listenForLinks() {
 	})
 }
 
+// Only keep the original launch options until the proxy opens the tunnel.
+// An explicitly empty VNC password still overrides the saved device password.
+type gatewayLogin struct {
+	password               string
+	supplied, acceptTLSVNC bool
+	askPassword            bool
+}
+
 func (c *deviceCenter) openDirect(req launch.Request) {
 	p := req.Profile
 	if !c.openSession(p, func(v *viewer) {
@@ -77,6 +86,23 @@ func (c *deviceCenter) openDirect(req launch.Request) {
 		// Only a saved profile has an ID. URLs and direct addresses do not.
 		if p.ID != "" {
 			v.deviceOrigin = &p
+			g := p.Proxy
+			needsPassword := g.Kind == proxy.SOCKS5 && g.User != "" ||
+				g.Kind == proxy.SSH && g.KeyFile == "" && os.Getenv("SSH_AUTH_SOCK") == ""
+			// Give an SSH key or agent a chance before asking. A locked
+			// key or an unavailable agent can still require a password.
+			if needsPassword || g.Kind == proxy.SSH && (req.HasPassword || req.AcceptTLSVNC) {
+				v.gatewayLogin = &gatewayLogin{
+					password: req.Password, supplied: req.HasPassword,
+					acceptTLSVNC: req.AcceptTLSVNC, askPassword: needsPassword,
+				}
+				v.cx.Cleanup(func() { v.gatewayLogin = nil })
+			}
+			if needsPassword {
+				v.target = p
+				req = launch.Request{}
+				return
+			}
 		}
 		v.dialProfile(p, req.Password, req.HasPassword, "", req.AcceptTLSVNC)
 		req = launch.Request{}

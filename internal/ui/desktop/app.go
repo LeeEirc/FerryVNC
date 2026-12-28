@@ -47,8 +47,9 @@ type viewer struct {
 	active            *core.Signal[activeDesktop]
 	warning           *core.Signal[*identityWarning]
 	target            app.Profile
-	deviceOrigin      *app.Profile // Original login for --device or a session-only username.
-	external          bool         // CLI and URL launches never update saved devices.
+	deviceOrigin      *app.Profile  // Original login for --device or a session-only username.
+	external          bool          // CLI and URL launches never update saved devices.
+	gatewayLogin      *gatewayLogin // Launch options waiting for the proxy to open a VNC connection.
 	pending           *pendingLogin
 	retryRequested    bool
 	cancel            context.CancelFunc
@@ -261,7 +262,7 @@ func (v *viewer) beginSession(p app.Profile, address string, opt session.Options
 		p.RememberPassword, p.PasswordPending = false, false
 	}
 	v.retryWithoutFiles.Set(false)
-	v.startSession(p, address, opt, 0)
+	v.startSession(p, address, opt, 0, p.RememberPassword)
 }
 
 func (c *deviceCenter) loginFields(fields ...*core.Input) {

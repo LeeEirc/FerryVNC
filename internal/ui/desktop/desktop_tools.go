@@ -33,10 +33,14 @@ type desktopClipboard struct {
 }
 
 const clipboardWindowHint = "多窗口请手动收发文本，最小化其他会话后可重新开启自动同步"
+const clipboardUnavailable = "无法确认其他会话窗口状态，请手动收发文本"
 
 // NSGo's lifecycle is shared by visible windows. Canvas focus can also
 // survive a native window switch, so it cannot identify the active session.
 func (v *viewer) clipboardConflict() bool {
+	if status := v.peerStatus(); status.visible || status.unavailable {
+		return true
+	}
 	if v.center != nil {
 		for _, other := range v.center.windows.Get() {
 			if other != v && other.window.Visible() && !other.cx.Env().Minimized() {
@@ -80,6 +84,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 	// ReadClipboard answers asynchronously, even if the menu or the window
 	// that requested the text has gone away by then.
 	var generation int
+	var epoch string
 	cx.Effect(func() {
 		active()
 		formOpen()
@@ -130,6 +135,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 			cancel()
 			return
 		}
+		v.refreshPeers()
 		value, revision := s.ClipboardSnapshot()
 		switch {
 		case value != "":
@@ -137,9 +143,10 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		case revision == 0 && s.MayDelayClipboard() && cx.Now().Before(deadline):
 			if enabled() {
 				feedback.Set("自动同步已开启，首次接收可能需要约 15 秒")
-			} else if v.multipleSessions() {
+			} else if v.multipleSessions() || conflict() {
 				feedback.Set("尚未收到远端文本，请稍后在此窗口手动接收")
 			} else {
+				epoch = v.peerStatus().epoch
 				waiting.Set(true)
 			}
 		default:
@@ -148,13 +155,17 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 	}
 	toggle := func() {
 		waiting.Set(false)
+		v.refreshPeers()
 		switch {
 		case enabled():
 			owner.Set(nil)
 			feedback.Set("已关闭自动同步")
+		case v.peerStatus().unavailable:
+			feedback.Set(clipboardUnavailable)
 		case conflict():
 			feedback.Set(clipboardWindowHint)
 		case active():
+			epoch = v.peerStatus().epoch
 			owner.Set(v)
 			if v.multipleSessions() {
 				feedback.Set("仅同步此窗口的新文本，其他会话窗口出现时自动关闭")
@@ -168,14 +179,19 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		if !enabled() && !waiting.Get() {
 			return
 		}
-		if waiting.Get() && v.multipleSessions() {
+		status := v.peerStatus()
+		if waiting.Get() && (v.multipleSessions() || status.unavailable || status.epoch != epoch) {
 			cancel()
 			return
 		}
-		if conflict() {
+		if conflict() || status.epoch != epoch {
 			// Never silently resume after another desktop has been visible.
 			owner.Set(nil)
-			feedback.Set(clipboardWindowHint)
+			if status.unavailable {
+				feedback.Set(clipboardUnavailable)
+			} else {
+				feedback.Set(clipboardWindowHint)
+			}
 			return
 		}
 		if paused() {
@@ -193,10 +209,23 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		// the effect restarts, so check the original lifetime as well.
 		ctx := cx.Context()
 		current := func() bool { return ctx.Err() == nil && !paused() && !conflict() }
+		// Other processes can change between the timer and a native
+		// clipboard callback. Recheck immediately before moving any text.
+		permitted := func() bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			v.refreshPeers()
+			status := v.peerStatus()
+			return current() && !status.visible && !status.unavailable && status.epoch == epoch
+		}
 		if waiting.Get() {
 			waitForClipboard(cx, s, deadline, func() bool {
 				return current() && waiting.Get() && !v.multipleSessions()
 			}, func(value, message string) {
+				if !permitted() || v.multipleSessions() {
+					return
+				}
 				waiting.Set(false)
 				if value != "" {
 					copyRemote(value)
@@ -207,7 +236,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		} else {
 			// Start fresh after activation and every explicit transfer.
 			manualCopies.Get()
-			syncClipboard(cx, s, feedback, func() bool { return current() && enabled() })
+			syncClipboard(cx, s, feedback, func() bool { return current() && enabled() }, permitted)
 		}
 	})
 	return desktopClipboard{
@@ -255,7 +284,7 @@ func waitForClipboard(cx *core.Scope, s *session.Session, deadline time.Time, ac
 
 // Establish both baselines on opt-in. Poll serially so a slow native clipboard
 // never queues up reads. Local changes win if both sides copy at once.
-func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[string], active func() bool) {
+func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[string], active, permitted func() bool) {
 	var local string
 	var sequence int64
 	var remoteRevision uint64
@@ -275,6 +304,9 @@ func syncClipboard(cx *core.Scope, s *session.Session, feedback *core.Signal[str
 		remote, revision := s.ClipboardSnapshot()
 		localChanged := value != local || (n >= 0 && sequence >= 0 && n != sequence)
 		remoteChanged := revision != remoteRevision
+		if ready && (remoteChanged || localChanged) && !permitted() {
+			return
+		}
 		local, remoteRevision = value, revision
 		switch {
 		case !ready:

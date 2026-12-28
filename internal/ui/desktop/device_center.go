@@ -24,6 +24,7 @@ type deviceCenter struct {
 	list           *core.Signal[bool]
 	windows        *core.Signal[map[string]*viewer]
 	clipboardOwner *core.Signal[*viewer]
+	clipboardPeers clipboardPeers
 	save           func([]app.Profile) error
 	saveView       func(bool) error
 }
@@ -59,6 +60,7 @@ func newDeviceCenter(cx *core.Scope, profiles []app.Profile, err error) *deviceC
 		// Keep quick connect available without overwriting unreadable data.
 		c.save = func([]app.Profile) error { return err }
 	}
+	c.watchClipboardPeers()
 	if c.main != nil {
 		c.toolsLeft = core.NewSignal(cx, core.Points(0))
 		c.main.OnClosing(cx, func(e *core.WindowClosing) {
