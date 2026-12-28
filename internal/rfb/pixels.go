@@ -13,12 +13,14 @@ import (
 // pixelDecoder belongs to the connection reader. The negotiated pixel
 // format is little-endian true colour with the high byte unused.
 type pixelDecoder struct {
-	pixels  []byte
-	palette [256][4]byte
-	zlib    zStream
-	tight   [4]zStream
-	zrle    zStream
-	inflate blockInflater
+	kasm        bool
+	kasmPayload []byte
+	pixels      []byte
+	palette     [256][4]byte
+	zlib        zStream
+	tight       [4]zStream
+	zrle        zStream
+	inflate     blockInflater
 }
 
 // recycle exchanges a completed full-screen rectangle for the previous frame.
@@ -358,6 +360,14 @@ func tightLength(r *bufio.Reader) (int, error) {
 	}
 }
 
+const tightJPEG = 9
+
+// Called after a successful decode, before reusing the Tight payload.
+// VP8L tiles are lossless and need no later repair.
+func (d *pixelDecoder) tightLossy(mode byte) bool {
+	return mode == tightJPEG || mode == tightWebP && string(d.kasmPayload[12:16]) == "VP8 "
+}
+
 func (d *pixelDecoder) decodeTight(r *bufio.Reader, p pixelRect, decodeJPEG JPEGDecoder) error {
 	// x11vnc can send a solid fill wider than the usual 2048-pixel
 	// Tight tile. The caller has already checked the framebuffer bounds.
@@ -375,12 +385,25 @@ func (d *pixelDecoder) decodeTight(r *bufio.Reader, p pixelRect, decodeJPEG JPEG
 		}
 		p.fill(color[0])
 		return nil
-	case 9:
+	case tightJPEG:
 		data, err := readJPEG(r, nil, p.w, p.h)
 		if err != nil {
 			return err
 		}
 		return p.jpeg(data, decodeJPEG)
+	case tightWebP, tightQOI:
+		if !d.kasm {
+			return invalid("unexpected KasmVNC Tight mode %d", mode)
+		}
+		n, err := tightLength(r)
+		if err != nil {
+			return err
+		}
+		d.kasmPayload = resizeBytes(d.kasmPayload, n)
+		if _, err := io.ReadFull(r, d.kasmPayload); err != nil {
+			return err
+		}
+		return p.decodeKasmImage(mode, d.kasmPayload)
 	}
 	if mode > 7 {
 		return invalid("unsupported Tight mode %d", mode)
@@ -471,10 +494,14 @@ func (p pixelRect) jpeg(data []byte, decode JPEGDecoder) error {
 	if img == nil || img.Bounds().Size() != image.Pt(p.w, p.h) {
 		return invalid("wrong decoded JPEG dimensions")
 	}
+	p.convertImage(img)
+	return nil
+}
+
+func (p pixelRect) convertImage(img image.Image) {
 	dst := &image.RGBA{Pix: p.data, Stride: p.stride, Rect: image.Rect(0, 0, p.w, p.h)}
 	draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
 	for i := 0; i < len(p.data); i += 4 {
 		p.data[i], p.data[i+2], p.data[i+3] = p.data[i+2], p.data[i], 0
 	}
-	return nil
 }

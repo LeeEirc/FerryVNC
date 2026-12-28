@@ -101,9 +101,11 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 	password := core.NewSignal(cx, "")
 	gateway := core.NewSignal(cx, "")
 	needUser := prompt != nil && prompt.username
+	needKasmPassword := p.Transport == webvnc.KasmVNC && prompt != nil && prompt.password
 	gatewayOnly := v.gatewayLogin != nil && v.gatewayLogin.askPassword
 	missingInput := func() bool {
-		return needUser && strings.TrimSpace(user.Get()) == "" || gatewayOnly && gateway.Get() == ""
+		return needUser && strings.TrimSpace(user.Get()) == "" ||
+			needKasmPassword && password.Get() == "" || gatewayOnly && gateway.Get() == ""
 	}
 	submit := func() {
 		if missingInput() {
@@ -146,7 +148,7 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 			f.Ref = &passwordField
 		} else if id == "user" && needUser && prompt.password {
 			f.OnSubmit = func(string) {
-				if !missingInput() {
+				if strings.TrimSpace(user.Get()) != "" {
 					passwordField.Focus()
 				}
 			}

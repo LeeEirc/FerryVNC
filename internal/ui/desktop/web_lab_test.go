@@ -33,15 +33,21 @@ func TestWebVNCWindow(t *testing.T) {
 	}{
 		{"KasmCLI", "kasmvnc://127.0.0.1:18444", false},
 		{"KasmLink", "ferryvnc://ferry@127.0.0.1:18444?transport=kasmvnc", true},
+		{"WSSCLI", "wss://127.0.0.1:18443/websockify", false},
 		{"CLI", "ws://127.0.0.1:18480/websockify", false},
 		{"Link", "ferryvnc://127.0.0.1:18443/websockify?transport=wss", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := launch.Parse([]string{tc.addr}, func(string) (string, bool) { return password, true })
+			args := []string{tc.addr}
+			if !tc.prompt && !strings.HasPrefix(tc.addr, "ws://") {
+				args = append(args, "--ca-file", filepath.Join(dir, "lab-ca.pem"))
+			}
+			r, err := launch.Parse(args, func(string) (string, bool) { return password, true })
 			if err != nil || r.HasPassword == tc.prompt {
 				t.Fatal("launch", err)
 			}
-			if r.Profile.Transport != "ws" {
+			if tc.prompt {
+				// Simulate a trusted system root for external link tests only.
 				r.Profile.CAPEM = ca
 			}
 			r.Profile.ViewOnly = true

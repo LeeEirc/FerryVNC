@@ -253,6 +253,7 @@ func (b videoBatch) send(c *rfb.Conn) error {
 }
 
 type VideoStatus struct {
+	KasmVNC bool
 	rfb.FrameStats
 	Region                                        image.Rectangle
 	RegionFallback                                bool
@@ -266,7 +267,7 @@ type VideoStatus struct {
 }
 
 func (s *Session) VideoStatus() VideoStatus {
-	status := VideoStatus{FrameStats: s.conn.FrameStats()}
+	status := VideoStatus{FrameStats: s.conn.FrameStats(), KasmVNC: s.conn.Negotiated().KasmVNC}
 	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()
 	status.Started = s.conn.UpdatesStarted()
 	status.PendingJPEG = s.conn.PendingJPEG()

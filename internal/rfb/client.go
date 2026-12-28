@@ -91,7 +91,7 @@ func (cfg *Config) progress(message string) {
 type Event any
 type UpdateEvent struct {
 	Rects []image.Rectangle
-	Lossy image.Rectangle // Bounds of JPEG pixels remaining after this entire update.
+	Lossy image.Rectangle // Bounds of lossy pixels remaining after this entire update.
 }
 type ResizeEvent struct{ Width, Height int }
 
@@ -435,6 +435,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
 		allowCopy: h.cfg.AllowCopyRect,
 	}
+	c.decoder.kasm = c.negotiated.KasmVNC
 	c.input.Reader = src
 	c.r = bufio.NewReaderSize(&c.input, 64<<10)
 	// Some servers start with no active screen and announce its size later.

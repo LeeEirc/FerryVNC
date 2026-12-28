@@ -51,8 +51,17 @@ var pixelCodes = [...]int32{video.Tight: 7, video.ZRLE: 16, video.Zlib: 6, video
 // SetEncodings replaces the complete preference list, including extensions.
 // Keep the same pixel format and all decoder histories across changes.
 func (c *Conn) appendEncodings(dst []byte, q EncodingQuality) []byte {
+	extension := int32(-1063131698) // ExtendedClipboard
+	if c.negotiated.KasmVNC {
+		// Kasm uses MIME clipboard messages. Advertise just one image
+		// extension at a time so the server can switch back to lossless.
+		extension = encodingQOI
+		if q.JPEG >= 0 {
+			extension = encodingWebP
+		}
+	}
 	// Tight, ZRLE, Zlib, Hextile, CopyRect, RRE, Raw.
-	prefs := []int32{7, 16, 6, 5, 1, 2, 0, -239, -223, -308, -1063131698, -224,
+	prefs := []int32{7, 16, 6, 5, 1, 2, 0, -239, -223, -308, extension, -224,
 		-312, -313, int32(-256 + q.Compression)}
 	// Promote a single codec without removing fallbacks or moving CopyRect
 	// ahead of pixel encodings. Do not send a second SetPixelFormat.
@@ -121,11 +130,11 @@ func (r *videoReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-var encodingNames = [...]string{"Raw", "CopyRect", "RRE", "Hextile", "Zlib", "Tight", "Tight JPEG", "ZRLE"}
+var encodingNames = [...]string{"Raw", "CopyRect", "RRE", "Hextile", "Zlib", "Tight", "Tight JPEG", "ZRLE", "Tight WebP", "Tight QOI"}
 
 type pixelCounts [len(encodingNames)]uint64
 
-func (a *pixelCounts) add(code int32, jpeg bool, pixels int) {
+func (a *pixelCounts) add(code int32, mode byte, pixels int) {
 	var index int
 	switch code {
 	case 0, 1, 2:
@@ -135,9 +144,15 @@ func (a *pixelCounts) add(code int32, jpeg bool, pixels int) {
 	case 6:
 		index = 4
 	case 7:
-		index = 5
-		if jpeg {
+		switch mode {
+		case tightJPEG:
 			index = 6
+		case tightWebP:
+			index = 8
+		case tightQOI:
+			index = 9
+		default:
+			index = 5
 		}
 	case 16:
 		index = 7
@@ -164,7 +179,7 @@ func (s FrameStats) AddAreas(a *video.Areas) {
 	a[video.RRE] += s.latest[2]
 	a[video.Hextile] += s.latest[3]
 	a[video.Zlib] += s.latest[4]
-	a[video.Tight] += s.latest[5] + s.latest[6]
+	a[video.Tight] += s.latest[5] + s.latest[6] + s.latest[8] + s.latest[9]
 	a[video.ZRLE] += s.latest[7]
 }
 

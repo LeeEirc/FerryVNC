@@ -138,11 +138,14 @@ ferryvnc --device "测试机"
 
 ```sh
 ferryvnc 'wss://gateway.example.com/websockify' --username alice
+ferryvnc 'wss://gateway.example.com/websockify' --ca-file /path/to/gateway-ca.pem
 ferryvnc 'ws://127.0.0.1:6080/websockify'
 ferryvnc 'ferryvnc://alice@gateway.example.com/websockify?transport=wss'
 ```
 
 推荐 WSS。客户端验证网关证书和主机名，私有 CA 可在设备高级选项导入。WS 本身不加密，建议仅在本机或可信隧道内使用。「严格 TLS」单独约束网关后的 VNC 协商。网关需接受二进制 WebSocket 升级，客户端不跟随 HTTP 跳转，也不会代办网页登录。
+
+命令行直连 WSS 或 KasmVNC 时，`--ca-file` 可为本次连接添加一张 PEM 或 DER 格式的私有 CA 证书。该选项不修改系统信任库，不能与 `--device` 或 `ferryvnc://` 链接一起使用。`--accept-tlsvnc` 无法跳过 WSS 证书验证。
 
 直接在命令行传入 WS/WSS 地址时可以携带临时网关查询参数。参数不会写入设备或显示在连接详情里，但可能出现在命令历史和进程列表中。不要把密码写在地址内。已保存的设备仅保存网关路径。`ferryvnc://` 链接只接受传输类型和用户名，始终不会读取环境密码或保存的密码。
 
@@ -153,10 +156,15 @@ ferryvnc 'ferryvnc://alice@gateway.example.com/websockify?transport=wss'
 ```sh
 ferryvnc --protocol kasmvnc https://desktop.example.com:8444 --username alice
 ferryvnc kasmvnc://desktop.example.com:8444/websockify --username alice
+FERRYVNC_PASSWORD="$TEST_VNC_PASSWORD" ferryvnc kasmvnc://127.0.0.1:18444 --username ferry --ca-file "$lab/lab-ca.pem"
 ferryvnc 'ferryvnc://alice@desktop.example.com:8444?transport=kasmvnc'
 ```
 
-`kasmvnc://` 是命令行的地址写法。操作系统只注册 `ferryvnc://` 链接。直接传入 `wss://` 默认连接标准网关。KasmVNC 仅接受加密端点，不支持网页表单、SSO、Kasm Workspaces 会话分配或带查询参数的地址。
+`kasmvnc://` 是命令行的地址写法。操作系统只注册 `ferryvnc://` 链接。直接传入 `wss://` 默认连接标准网关。上面的本机示例使用[实验环境](../scripts/webvnc-lab/)的临时目录 `$lab` 和脚本传入的测试密码。
+
+在独立 KasmVNC 1.5.2 上可使用键盘、鼠标和滚轮，双向同步 UTF-8 纯文本，并在服务端允许时调整单屏桌面分辨率。其他客户端加入或离开同一桌面时，当前窗口可继续操作。无损画质会向服务端请求 QOI，允许有损压缩时会请求 WebP。服务端也可能选用普通 Tight 等编码，可在连接详情中查看实际编码。
+
+KasmVNC 仅接受加密端点。当前不支持图片剪贴板、文件传输、网页表单、SSO、Kasm Workspaces 会话分配、WebRTC 或带查询参数的 KasmVNC 地址。
 
 ### 在脚本中传入密码
 

@@ -1,8 +1,13 @@
 package launch
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -183,6 +188,66 @@ func TestKasmVNCLinks(t *testing.T) {
 	}
 }
 
+func TestWebCAFile(t *testing.T) {
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	leaf := server.Certificate()
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
+	file := filepath.Join(t.TempDir(), "test CA.pem")
+	if err := os.WriteFile(file, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"--device=id", "desktop", "ws://desktop", "ferryvnc://desktop?transport=wss"} {
+		if r, err := Parse([]string{target, "--ca-file", file}, nil); err == nil || r != (Request{}) {
+			t.Errorf("unexpected CA override on %s", target)
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		data []byte
+	}{
+		{[]string{"wss://127.0.0.1/websockify", "--ca-file", file}, cert},
+		{[]string{"--ca-file=" + file, "--protocol", "kasmvnc", "https://127.0.0.1"}, leaf.Raw},
+		{[]string{"kasmvnc://127.0.0.1", "--ca-file", file}, cert},
+	} {
+		if err := os.WriteFile(file, tc.data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Parse(tc.args, nil)
+		if err != nil || r.Profile.CAPEM != string(cert) || r.Profile.TLS || r.Profile.ID != "" {
+			t.Fatal("expected an in-memory gateway CA with no inner RFB TLS requirement", err)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		_, opt, err := r.Profile.Connection("", "")
+		if err != nil || opt.TLS == nil || opt.TLS.RootCAs == nil || opt.TLS.InsecureSkipVerify {
+			t.Fatal("gateway certificate verification is not configured", err)
+		}
+		if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "127.0.0.1", Roots: opt.TLS.RootCAs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWebCAFileRejected(t *testing.T) {
+	never := func(string) (string, bool) {
+		t.Fatal("invalid CA options must not trigger a credential lookup")
+		return "", false
+	}
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "secret.pem")
+	if err := os.WriteFile(bad, []byte("secret test data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "secret-missing.pem"), bad} {
+		r, err := Parse([]string{"wss://gateway", "--ca-file", path}, never)
+		if err == nil || strings.Contains(err.Error(), "secret") || r != (Request{}) {
+			t.Error("missing or malformed CA accepted or path disclosed")
+		}
+	}
+}
+
 func TestAcceptTLSVNC(t *testing.T) {
 	for _, args := range [][]string{
 		{"--accept-tlsvnc", "host:5900"},
@@ -295,6 +360,9 @@ func TestInvalidRequests(t *testing.T) {
 		{"kasmvnc://desktop", "--accept-tlsvnc"}, {"--accept-tlsvnc", "--protocol=kasmvnc", "wss://desktop"},
 		{"ferryvnc://desktop?transport=kasmvnc&token=secret"}, {"ferryvnc://user:secret@desktop?transport=kasmvnc"},
 		{"ferryvnc://desktop?transport=kasmvnc", "--password=secret"},
+		{"wss://gateway", "--ca-file"}, {"wss://gateway", "--ca-file="}, {"wss://gateway", "--ca-file=a", "--ca-file=b"},
+		{"ferryvnc://gateway?transport=wss", "--ca-file", "secret"}, {"ferryvnc://gateway?transport=wss&ca-file=secret"},
+		{"ferryvnc://desktop?transport=kasmvnc&ca-file=secret"},
 	} {
 		r, err := Parse(args, never)
 		if err == nil || strings.Contains(err.Error(), "secret") || r != (Request{}) {

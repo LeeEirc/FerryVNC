@@ -37,12 +37,18 @@ type clipboard struct {
 }
 
 func (c *Conn) UTF8Clipboard() bool {
+	if c.negotiated.KasmVNC {
+		return true
+	}
 	c.clip.Lock()
 	defer c.clip.Unlock()
 	return c.clip.utf8
 }
 
 func (c *Conn) ClipboardFits(text string) bool {
+	if c.negotiated.KasmVNC {
+		return len(text) <= maxText && utf8.ValidString(text)
+	}
 	c.clip.Lock()
 	defer c.clip.Unlock()
 	return c.clip.fits(text)
@@ -61,6 +67,9 @@ func (clip *clipboard) fits(text string) bool {
 }
 
 func (c *Conn) SetClipboard(text string) error {
+	if c.negotiated.KasmVNC {
+		return c.sendKasmClipboard(text)
+	}
 	c.clip.order.Lock()
 	c.clip.Lock()
 	if !c.clip.fits(text) {

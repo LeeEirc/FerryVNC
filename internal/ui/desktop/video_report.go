@@ -58,8 +58,15 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 			quality += fmt.Sprintf(" · Q%d %s", status.Requested.Fine, status.Requested.Chroma)
 		}
 	}
+	if status.KasmVNC {
+		if status.Requested.JPEG < 0 {
+			quality = "无损 · QOI"
+		} else {
+			quality = "WebP / " + quality
+		}
+	}
 	lines = append(lines, fmt.Sprintf("请求  24 位 · 压缩 %d/9 · %s", status.Requested.Compression, quality))
-	if status.Preferred != "" && status.Preferred != strings.TrimSuffix(primary, " JPEG") {
+	if status.Preferred != "" && status.Preferred != strings.SplitN(primary, " ", 2)[0] {
 		lines = append(lines, "首选编码  "+status.Preferred)
 	}
 	if status.RegionFallback {

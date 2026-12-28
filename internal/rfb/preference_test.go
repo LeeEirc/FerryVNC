@@ -89,10 +89,12 @@ func TestEncodingPreferenceList(t *testing.T) {
 
 func TestEncodingAreas(t *testing.T) {
 	var stats FrameStats
-	stats.latest.add(7, true, 120)
-	stats.latest.add(7, false, 80)
-	stats.latest.add(1, false, 100000)
-	stats.latest.add(16, false, 190)
+	stats.latest.add(7, tightJPEG, 50)
+	stats.latest.add(7, tightWebP, 40)
+	stats.latest.add(7, tightQOI, 30)
+	stats.latest.add(7, 0, 80)
+	stats.latest.add(1, 0, 100000)
+	stats.latest.add(16, 0, 190)
 	var a video.Areas
 	stats.AddAreas(&a)
 	stats.AddAreas(&a)

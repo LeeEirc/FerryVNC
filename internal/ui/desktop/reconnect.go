@@ -12,6 +12,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -41,6 +42,11 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options,
 	}
 	if strings.TrimSpace(opt.User) == "" {
 		attempt.PromptUsername = func(ctx context.Context) (string, error) {
+			// KasmVNC collects its login before the proxy dial. Approving an
+			// SSH host key restarts that dial within the same login attempt.
+			if opt.Web.Transport == webvnc.KasmVNC && strings.TrimSpace(opt.User) != "" {
+				return opt.User, nil
+			}
 			needPassword := opt.PromptPassword != nil
 			login, err := v.promptLogin(ctx, true, needPassword, nil)
 			if err != nil {

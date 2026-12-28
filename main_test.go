@@ -50,6 +50,7 @@ func TestStartupRequestLinks(t *testing.T) {
 		{"--", "wss://studio.local/websockify"}, {"--", wsLink + "&token=secret"},
 		{"--", wsLink, "--password=secret"}, {"--", wsLink, "--accept-tlsvnc"},
 		{"--", "kasmvnc://studio.local"}, {"--", kasmLink + "&password=secret"},
+		{"--", kasmLink + "&ca-file=secret.pem"}, {"--", wsLink, "--ca-file=secret.pem"},
 	} {
 		r, err := startupRequest(args, never)
 		if err == nil || strings.Contains(err.Error(), "secret") || r != (launch.Request{}) {

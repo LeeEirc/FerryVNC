@@ -20,9 +20,9 @@ const Usage = `用法：
   FerryVNC
   FerryVNC 主机[:端口] [--username 用户名] [--password 密码] [--accept-tlsvnc]
   FerryVNC --host 主机 [--port 端口] [--username 用户名] [--password 密码] [--accept-tlsvnc]
-  FerryVNC wss://主机[:端口]/websockify [--username 用户名] [--password 密码]
-  FerryVNC --protocol kasmvnc https://主机[:端口] [--username 用户名] [--password 密码]
-  FerryVNC kasmvnc://主机[:端口]/websockify [--username 用户名] [--password 密码]
+  FerryVNC wss://主机[:端口]/websockify [--username 用户名] [--password 密码] [--ca-file 文件]
+  FerryVNC --protocol kasmvnc https://主机[:端口] [--username 用户名] [--password 密码] [--ca-file 文件]
+  FerryVNC kasmvnc://主机[:端口]/websockify [--username 用户名] [--password 密码] [--ca-file 文件]
   FerryVNC --device 设备名称或ID [--password 密码] [--accept-tlsvnc]
   FerryVNC ferryvnc://[用户名@]主机[:端口]
   FerryVNC ferryvnc://[用户名@]主机[:端口]/websockify?transport=wss
@@ -32,6 +32,7 @@ const Usage = `用法：
 WebSocket 使用网关实际路径，ws 默认端口 80，wss 默认端口 443。请优先使用 wss。
 标准 WebSocket 地址可带临时网关查询参数。ferryvnc 链接只接受 transport 和 username。
 KasmVNC 仅使用 WSS，默认端口 443，默认路径 /websockify。可在 --protocol kasmvnc 后使用 https 或 wss 地址。
+--ca-file 仅供命令行直连 WSS 或 KasmVNC，为本次连接添加一张受信任的 PEM 或 DER 格式 CA 证书。
 命令行直连或连接已保存设备时，可用环境变量 FERRYVNC_PASSWORD 传入本次密码。
 --password 优先，但可能留在命令历史和进程列表中。链接不接受密码，也不读取环境密码。
 --accept-tlsvnc 仅在本次连接协商到 TLSVNC 时，提前确认无法验证服务器身份的风险。
@@ -81,7 +82,7 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 			}
 			r.AcceptTLSVNC = true
 			continue
-		case "--host", "--port", "--username", "--device", "--password", "--protocol":
+		case "--host", "--port", "--username", "--device", "--password", "--protocol", "--ca-file":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
 					return Request{}, errArguments
@@ -114,6 +115,16 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 		if r.AcceptTLSVNC && r.Profile.Transport == webvnc.KasmVNC {
 			return Request{}, errKasmTLS
 		}
+	}
+	if path := values["--ca-file"]; path != "" {
+		if r.Device != "" || (r.Profile.Transport != "wss" && r.Profile.Transport != webvnc.KasmVNC) {
+			return Request{}, errors.New("--ca-file 仅支持命令行直连 WSS 或 KasmVNC")
+		}
+		cert, err := app.ImportCA(path)
+		if err != nil {
+			return Request{}, err
+		}
+		r.Profile.CAPEM = cert
 	}
 	r.Password, r.HasPassword = values["--password"]
 	if !r.HasPassword && lookupEnv != nil {

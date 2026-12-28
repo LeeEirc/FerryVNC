@@ -58,6 +58,29 @@ func (c *Conn) Receive() (Event, error) {
 			}
 			fallthrough
 		default:
+			if c.negotiated.KasmVNC && (kind == 253 || kind == 254) {
+				// A shared desktop sends a length-prefixed user joined/left
+				// notice to the other viewers. Never retain the remote username.
+				var b [4]byte
+				if _, err := io.ReadFull(c.r, b[:]); err != nil {
+					return nil, err
+				}
+				n := binary.BigEndian.Uint32(b[:])
+				if n > 1<<20 {
+					return nil, invalid("oversized KasmVNC membership notice")
+				}
+				if _, err := c.r.Discard(int(n)); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if kind == msgKasmClipboard && c.negotiated.KasmVNC {
+				event, err := c.readKasmClipboard()
+				if event != nil || err != nil {
+					return event, err
+				}
+				continue
+			}
 			if kind == monitorInfo && c.ultraMonitorPeer() {
 				return c.readMonitorInfo()
 			}
@@ -231,16 +254,16 @@ func (c *Conn) update() error {
 				c.queueUpdate(false)
 				pipelined = true
 			}
-			var jpeg bool
+			var mode byte
 			if code == 7 {
 				control, err := c.r.Peek(1)
 				if err != nil {
 					return err
 				}
-				jpeg = control[0]>>4 == 9
+				mode = control[0] >> 4
 			}
 			switch {
-			case jpeg && c.jpeg == nil:
+			case mode == tightJPEG && c.jpeg == nil:
 				if err := c.queueJPEG(rect); err != nil {
 					return err
 				}
@@ -254,7 +277,7 @@ func (c *Conn) update() error {
 				if err != nil {
 					return err
 				}
-				if jpeg {
+				if mode == tightJPEG {
 					c.batch.backend = "Custom"
 				}
 				c.paint(pix, x, y, w, h)
@@ -264,12 +287,12 @@ func (c *Conn) update() error {
 			}
 			// Track in wire order. Publish only after every queued JPEG
 			// has decoded successfully, including overlapping rectangles.
-			if jpeg {
+			if c.decoder.tightLossy(mode) {
 				c.lossy.add(rect)
 			} else if code != 1 {
 				c.lossy.erase(rect)
 			}
-			pixels.add(code, jpeg, w*h)
+			pixels.add(code, mode, w*h)
 			damage = append(damage, rect)
 		}
 	}

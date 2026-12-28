@@ -47,4 +47,41 @@ docker exec ferryvnc-web-lab-kasm xdotool getmouselocation
 docker exec ferryvnc-web-lab-kasm xdotool getwindowfocus getwindowname
 ```
 
+## 命令行直连
+
+在本机另开一个终端，设置 `lab` 为上面的本机临时目录。将 `ferryvnc` 替换为当前分支构建的可执行文件。以下命令把密码限定在单次启动中。
+
+```bash
+lab=/tmp/replace-with-local-lab-path
+FERRYVNC_PASSWORD="$(cat "$lab/password")" ferryvnc ws://127.0.0.1:18480/websockify
+FERRYVNC_PASSWORD="$(cat "$lab/password")" ferryvnc wss://127.0.0.1:18443/websockify --ca-file "$lab/lab-ca.pem"
+FERRYVNC_PASSWORD="$(cat "$lab/password")" ferryvnc kasmvnc://127.0.0.1:18444 --username ferry --ca-file "$lab/lab-ca.pem"
+```
+
+## 剪贴板与彩色图案测试
+
+在本机仓库根目录执行。确认 `host` 和 `remote` 指向运行容器的主机及其临时目录，`lab` 指向本机临时目录。关闭其他连接同一桌面的客户端，按顺序运行测试。剪贴板响应脚本只操作 KasmVNC 容器内的 X 剪贴板，会覆盖其中的文本。
+
+```bash
+host=lab-host
+remote=/tmp/replace-with-remote-lab-path
+ssh "$host" "$remote/clipboard-test.sh" &
+responder=$!
+sleep 1
+FERRY_WEB_LAB="$lab" FERRY_WEB_INTERACTIVE=1 FERRY_WEB_CLIP=1 \
+    go test -count=1 -v -run '^TestKasmClipboardLab$' ./internal/session
+wait "$responder"
+```
+
+可选的颜色测试需要 Docker 主机安装 C 编译器及 X11 开发库（Ubuntu 上的 `gcc` 和 `libx11-dev`）。脚本在主机上编译辅助程序，在容器的 1024 × 768 桌面右下角绘制 400 × 336 的 RGB 图案，90 秒后自动退出。测试切换高清、流畅、高清三档，检查真实编码和每个通道的像素值。
+
+```bash
+ssh "$host" "$remote/pattern.sh on" &&
+    FERRY_WEB_LAB="$lab" FERRY_WEB_INTERACTIVE=1 FERRY_WEB_PATTERN=1 \
+    go test -count=1 -v -run '^TestKasmColorsLab$' ./internal/session
+ssh "$host" "$remote/pattern.sh off"
+```
+
+## 清理
+
 完成后退出 SSH 隧道，在 Docker 主机的实验目录执行 `./lab.sh stop`。该命令只停止带实验标签的两个容器，Docker 随后自动删除容器。确认不再需要实验环境后，可删除两侧的临时目录，以及 Docker 镜像 `ferryvnc-web-lab:ws` 和 `ferryvnc-web-lab:kasm`。

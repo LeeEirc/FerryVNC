@@ -74,21 +74,31 @@ sed -n 's/^.*VNC_MATRIX //p' matrix.log > matrix.jsonl
 
 ## WebSocket 互通
 
-可在独立的 Linux Docker 测试机上准备 [websockify 实验环境](../scripts/webvnc-lab/)，通过 SSH 转发到本机回环端口。以下示例假设临时目录中有测试用的 `lab-ca.pem` 和 `password`，只用于该环境。
+可在独立的 Linux Docker 测试机上准备 [websockify 与 KasmVNC 实验环境](../scripts/webvnc-lab/)，通过 SSH 转发到本机回环端口。在仓库根目录执行以下命令，将 `lab` 换成本机保存测试用 `lab-ca.pem` 和 `password` 的临时目录。
 
 ```sh
-lab=/tmp/ferryvnc-web-lab
-FERRY_MATRIX_ADDR=127.0.0.1:18443 FERRY_MATRIX_SERVER=websockify \
-FERRY_MATRIX_TRANSPORT=wss FERRY_MATRIX_WEB_PATH=/websockify \
-FERRY_MATRIX_PASSWORD_FILE="$lab/password" FERRY_MATRIX_CA_FILE="$lab/lab-ca.pem" \
-go test -count=1 -v -run '^TestVNCServerMatrix$' ./internal/session
+lab=/tmp/replace-with-local-lab-path
+for mode in ws wss kasmvnc; do
+    user=
+    case "$mode" in
+        ws) port=18480 ;;
+        wss) port=18443 ;;
+        kasmvnc) port=18444; user=ferry ;;
+    esac
+    FERRY_MATRIX_ADDR="127.0.0.1:$port" FERRY_MATRIX_SERVER="$mode" FERRY_MATRIX_SAMPLES=12 \
+    FERRY_MATRIX_TRANSPORT="$mode" FERRY_MATRIX_WEB_PATH=/websockify FERRY_MATRIX_USER="$user" \
+    FERRY_MATRIX_PASSWORD_FILE="$lab/password" FERRY_MATRIX_CA_FILE="$lab/lab-ca.pem" \
+    go test -count=1 -v -run '^TestVNCServerMatrix$' ./internal/session || break
+done
+FERRY_WEB_LAB="$lab" go test -count=1 -run '^TestWebGatewayReconnectLab$' ./internal/app
 FERRY_WEB_LAB="$lab" go test -count=1 -run '^TestWebVNCWindow$' ./internal/ui/desktop
 ```
 
-WS 使用 18480 端口及 `FERRY_MATRIX_TRANSPORT=ws`。窗口测试用模拟 UI 驱动连接真实服务端，覆盖 CLI 密码、链接手动登录、会话首帧和关闭。私有 CA 仅注入测试连接，系统链接本身不能指定受信任的 CA。
+重连测试在三种连接收到首帧后分别关闭底层连接，检查重试策略并重新拨号读取画面。窗口测试用模拟 UI 驱动连接真实服务端，覆盖 CLI 密码、链接手动登录、会话首帧和关闭。测试对系统链接单独注入实验 CA 来模拟系统信任，链接本身不能指定 CA。
 
-KasmVNC 1.5.2 使用 18444 端口、`FERRY_MATRIX_TRANSPORT=kasmvnc` 和 `FERRY_MATRIX_USER=ferry`。仅在独立测试容器有焦点的 xterm 中，显式开启交互测试，向虚拟桌面发送测试按键和鼠标位置，核对画面发生变化。
+仅在专用容器中开启交互测试。请保持虚拟桌面上的 xterm 获得焦点。下面的用例会发送测试按键和鼠标位置、调整并恢复桌面分辨率，以及让第二个客户端加入和离开同一桌面。另见[剪贴板与彩色图案测试](../scripts/webvnc-lab/README.md#剪贴板与彩色图案测试)。
 
 ```sh
-FERRY_WEB_LAB="$lab" FERRY_WEB_INTERACTIVE=1 go test -count=1 -v -run '^TestKasmInputLab$' ./internal/session
+FERRY_WEB_LAB="$lab" FERRY_WEB_INTERACTIVE=1 \
+    go test -count=1 -v -run '^TestKasm(Input|Resize|Shared)Lab$' ./internal/session
 ```
