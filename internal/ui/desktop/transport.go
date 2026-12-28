@@ -39,13 +39,18 @@ func (c *deviceCenter) setTransport(mode string) {
 	}
 	c.transport.Set(mode)
 	if mode == webvnc.KasmVNC {
-		c.webPath.Set((webvnc.Endpoint{Transport: mode}).EscapedPath())
+		// WSS and KasmVNC can use the same reverse-proxy route.
+		endpoint := webvnc.Endpoint{Transport: mode}
+		if previous == "wss" {
+			endpoint.Path = c.webPath.Get()
+		}
+		c.webPath.Set(endpoint.EscapedPath())
 		c.auth.Set(rfb.AuthAuto)
 		c.tls.Set(false)
 		c.files.Set(false)
 		c.separateDownloads.Set(false)
 		c.retryWithoutFiles.Set(false)
-	} else if previous == webvnc.KasmVNC || mode == "" {
+	} else if mode == "" || (previous == webvnc.KasmVNC && mode != "wss") {
 		c.webPath.Set("")
 	}
 	if !c.canImportCA() {
@@ -63,7 +68,8 @@ func (c *deviceCenter) splitWebAddress() bool {
 		return true
 	}
 	args := []string{raw}
-	if strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, webvnc.KasmVNC) {
+	// A WSS URL alone does not specify whether the gateway uses KasmVNC.
+	if strings.EqualFold(scheme, "https") || (c.isKasmVNC() && strings.EqualFold(scheme, "wss")) {
 		args = []string{"--protocol", webvnc.KasmVNC, raw}
 	}
 	req, err := launch.Parse(args, nil)

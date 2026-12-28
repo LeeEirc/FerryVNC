@@ -151,7 +151,9 @@ ferryvnc 'ferryvnc://alice@gateway.example.com/websockify?transport=wss'
 
 ### KasmVNC
 
-独立 KasmVNC 服务请选择「KasmVNC」，默认使用 WSS、443 端口和 `/websockify` 路径。服务端若使用其他端口或反向代理，请填写实际端口和 WebSocket 路径。选择私有 CA 后可通过已保存的设备连接。支持 HTTPS Basic 登录，账号或密码可在会话内补填。此模式不使用普通 VNC 的文件传输和认证选项。
+独立 KasmVNC 服务请选择「KasmVNC」，默认使用 WSS、443 端口和 `/websockify` 路径。可在主机栏粘贴完整地址，例如 `wss://gateway.example.com:8443/tenant/websockify`。先选「KasmVNC」或先粘贴地址再从「WSS」切换到「KasmVNC」，都会保留自定义端口和路径。
+
+选择私有 CA 后可通过已保存的设备连接。支持 HTTPS Basic 登录，账号或密码可在会话内补填。此模式不使用普通 VNC 的文件传输和认证选项。
 
 ```sh
 ferryvnc --protocol kasmvnc https://desktop.example.com:8444 --username alice

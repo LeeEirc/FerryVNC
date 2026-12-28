@@ -162,6 +162,35 @@ func TestKasmVNCForm(t *testing.T) {
 	}
 }
 
+func TestKasmVNCWSSPath(t *testing.T) {
+	a := startUI(t, newConnectionRoot)
+	const path = "/tenant%2Fblue/websockify"
+	a.Type("id:host", "wss://gateway.test:8443"+path)
+	a.Press("id:name")
+	if a.Find("id:transport-current").Text != "WSS" || a.Find("id:web-path").Text != path {
+		t.Fatal("a WSS address must default to a standard gateway")
+	}
+	for _, mode := range []string{"KasmVNC", "WSS"} {
+		chooseTransport(t, a, mode)
+		if a.Find("id:web-path").Text != path || a.Find("id:port").Text != "8443" {
+			t.Fatalf("switching to %s lost the gateway path or port", mode)
+		}
+	}
+	a.Clear("id:web-path")
+	a.Type("id:web-path", "/")
+	chooseTransport(t, a, "KasmVNC")
+	if a.Find("id:web-path").Text != "/websockify" {
+		t.Fatal("the gateway root should use the default KasmVNC path")
+	}
+	a.Clear("id:host")
+	a.Type("id:host", "wss://other.test:9443"+path)
+	a.Press("id:name")
+	if a.Find("id:transport-current").Text != "KasmVNC" || a.Find("id:host").Text != "other.test" ||
+		a.Find("id:port").Text != "9443" || a.Find("id:web-path").Text != path {
+		t.Fatal("a typed WSS address must respect the selected KasmVNC mode")
+	}
+}
+
 func TestKasmVNCDevice(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("simulated paste and in-memory device store")
@@ -200,6 +229,18 @@ func TestKasmVNCDevice(t *testing.T) {
 	if a.Find("id:web-path").Text != "/websockify" || a.Exists("id:auth-mode") || !a.Exists("id:ca-name") {
 		t.Fatal("missing KasmVNC device settings")
 	}
+	a.Clear("id:host")
+	a.Paste("id:host", core.PasteEvent{Text: "wss://gateway.test:9443/tenant%2Fblue/websockify"})
+	if a.Find("id:transport-current").Text != "KasmVNC" || a.Find("id:web-path").Text != "/tenant%2Fblue/websockify" {
+		t.Fatal("pasting a WSS address lost the selected KasmVNC mode or path")
+	}
+	a.Press("id:update-favorite")
+	if len(saved) != 1 || saved[0].Transport != "kasmvnc" || saved[0].Host != "gateway.test" ||
+		saved[0].Port != "9443" || saved[0].WebPath != "/tenant%2Fblue/websockify" || saved[0].CAPEM == "" {
+		t.Fatal("failed to save the KasmVNC gateway settings")
+	}
+	a.Press("role:button Kasm")
+	a.Press("id:detail-edit")
 	a.Clear("id:host")
 	a.Paste("id:host", core.PasteEvent{Text: "kasmvnc://kasm.test/user%2F1/ws"})
 	a.Type("id:user", "demo")
