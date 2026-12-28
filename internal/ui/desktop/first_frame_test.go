@@ -121,3 +121,39 @@ func TestFirstFramePasswordConsent(t *testing.T) {
 		t.Fatal("a pending login ignored the current password preference")
 	}
 }
+
+func TestFirstFrameDuringDeviceEdit(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("in-memory device and credential stores")
+	}
+	const timeout = 3 * time.Second
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:remember-password")
+	a.Type("id:password", "temporary")
+	a.Press("id:connect")
+	peer := passwordChallenge(t, ln, 2)
+	peer.ReadN(16)
+	acceptPassword(peer)
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:first-frame", timeout)
+
+	// Open the draft before the first frame, then save it after the
+	// asynchronous credential write has updated the device.
+	a.Press("id:device-info-a")
+	a.Press("id:detail-edit")
+	a.Clear("id:name")
+	a.Type("id:name", "新名称")
+	a.WaitFor("text:下次登录成功后记住密码", timeout)
+	desktopFrame(peer)
+	a.WaitForGone("text:下次登录成功后记住密码", timeout)
+	a.Press("id:update-favorite")
+	w.Close()
+	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
+	a.Press("id:device-connect-a")
+	if a.Exists("id:password") || len(a.Secrets.Items()) != 1 {
+		t.Fatal("saving the draft lost the newly confirmed login")
+	}
+	passwordLogin(t, ln, true, 2)
+	a.Surface("title:新名称").WaitFor("id:more-menu", timeout)
+}

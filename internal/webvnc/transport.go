@@ -29,10 +29,12 @@ type Endpoint struct {
 }
 
 var (
-	ErrLogin       = errors.New("KasmVNC 登录失败，请检查用户名、密码和访问权限")
-	ErrCertificate = errors.New("WSS 网关证书验证失败，请核对主机名或导入受信任的 CA")
-	ErrHandshake   = errors.New("WebSocket 握手失败，请检查网关地址和路径")
-	ErrBinary      = errors.New("网关必须支持二进制 WebSocket 数据")
+	ErrLogin              = errors.New("KasmVNC 登录失败，请检查用户名、密码和访问权限")
+	ErrCertificate        = errors.New("WSS 网关证书验证失败，请核对主机名或导入受信任的 CA")
+	ErrHandshake          = errors.New("WebSocket 握手失败")
+	ErrGatewayUnavailable = fmt.Errorf("%w，网关暂时不可用", ErrHandshake)
+	errInvalidUpgrade     = fmt.Errorf("%w，请检查网关地址和路径", ErrHandshake)
+	ErrBinary             = errors.New("网关必须支持二进制 WebSocket 数据")
 )
 
 func DefaultPort(transport string) string {
@@ -136,16 +138,24 @@ func (e Endpoint) Dial(ctx context.Context, address string, dial DialFunc, confi
 		}
 		if resp != nil {
 			resp.Body.Close()
-			if header.Get("Authorization") != "" && (resp.StatusCode == 401 || resp.StatusCode == 403) {
-				return nil, ErrLogin
+			reason := errInvalidUpgrade
+			switch resp.StatusCode {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				if header.Get("Authorization") != "" {
+					return nil, ErrLogin
+				}
+			case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				reason = ErrGatewayUnavailable
 			}
-			return nil, fmt.Errorf("%w（HTTP %d）", ErrHandshake, resp.StatusCode)
+			return nil, fmt.Errorf("%w（HTTP %d）", reason, resp.StatusCode)
 		}
+		// A gateway can drop the connection before writing the upgrade
+		// response. Preserve that transport failure for the retry policy.
 		var op *net.OpError
-		if errors.As(err, &op) || stop == nil {
+		if errors.As(err, &op) || stop == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, err
 		}
-		return nil, ErrHandshake
+		return nil, errInvalidUpgrade
 	}
 	if ws.Subprotocol() != "" && ws.Subprotocol() != "binary" {
 		ws.Close()

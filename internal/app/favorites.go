@@ -116,6 +116,11 @@ func ChangeFavorite(profiles []Profile, previous, next *Profile) ([]Profile, err
 	old := profiles[i]
 	if old.SameLogin(p) {
 		p.Identity = old.Identity
+		// The first frame can finish a credential write while the editor
+		// is open. Only an explicit preference change comes from the draft.
+		if p.RememberPassword == previous.RememberPassword {
+			p.RememberPassword, p.PasswordPending = old.RememberPassword, old.PasswordPending
+		}
 	}
 	p.ID, p.Starred, p.LastConnected = old.ID, old.Starred, old.LastConnected
 	out[i] = p

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 )
 
 const MaxReconnects = 3
@@ -66,7 +67,8 @@ func networkFailure(err error) bool {
 	if errors.As(err, &op) && op.Op == "socks connect" {
 		err = op.Err
 	}
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+	return errors.Is(err, webvnc.ErrGatewayUnavailable) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) ||
 		errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.As(err, &op) && (op.Op == "dial" || op.Op == "read" || op.Op == "write")

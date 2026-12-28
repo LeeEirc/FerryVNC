@@ -194,6 +194,14 @@ func (c *deviceCenter) updateDevice(id string, change func(*app.Profile)) {
 			return
 		}
 		c.devices.Set(list)
+		// A login form or editor may still be open when the first frame
+		// arrives. Refresh the saved status without resetting form inputs.
+		if saved := c.editing.Get(); saved != nil && saved.ID == id &&
+			saved.PasswordPending != list[i].PasswordPending && saved.SameLogin(list[i]) {
+			next := *saved
+			next.PasswordPending = list[i].PasswordPending
+			c.editing.Set(&next)
+		}
 		return
 	}
 }
@@ -209,10 +217,4 @@ func (c *deviceCenter) connected(p app.Profile, device *deviceApproval) {
 			}
 		}
 	})
-	// The single-surface viewer keeps its login form across disconnects.
-	if saved := c.editing.Get(); c.main == nil && saved != nil && saved.ID == p.ID && saved.SameLogin(p) {
-		next := *saved
-		next.PasswordPending = p.PasswordPending
-		c.editing.Set(&next)
-	}
 }

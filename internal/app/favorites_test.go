@@ -28,3 +28,36 @@ func TestChangeFavorite(t *testing.T) {
 		t.Fatal(after, changed, err)
 	}
 }
+
+func TestChangeFavoritePasswordState(t *testing.T) {
+	off := Profile{ID: "a", Host: "studio.local", Port: "5900"}
+	pending := off
+	pending.RememberPassword, pending.PasswordPending = true, true
+	saved := pending
+	saved.PasswordPending = false
+	other := off
+	other.User = "other"
+	for _, tc := range []struct {
+		name                           string
+		previous, current, draft, want Profile
+	}{
+		{"write succeeded", pending, saved, pending, saved},
+		{"write failed", saved, pending, saved, pending},
+		{"revoked while editing", pending, off, pending, off},
+		{"disable after write", pending, saved, off, off},
+		{"enable", off, off, pending, pending},
+		{"change login", off, saved, other, other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.draft.Name, tc.want.Name = "renamed", "renamed"
+			list, err := ChangeFavorite([]Profile{tc.current}, &tc.previous, &tc.draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list[0] != tc.want {
+				t.Fatalf("remember=%v pending=%v, want remember=%v pending=%v", list[0].RememberPassword,
+					list[0].PasswordPending, tc.want.RememberPassword, tc.want.PasswordPending)
+			}
+		})
+	}
+}
