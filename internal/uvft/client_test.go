@@ -10,6 +10,12 @@ import (
 )
 
 func TestDirectoryLimit(t *testing.T) {
+	// The complete reply is queued before List starts. A busy runner can
+	// pause between NewTimer and select for longer than the mock timeout.
+	synctest.Test(t, checkDirectoryLimit)
+}
+
+func checkDirectoryLimit(t *testing.T) {
 	const limit = 100_000
 	c := mockClient(t, func(m Message) error {
 		if m.Kind != DirectoryRequest {
