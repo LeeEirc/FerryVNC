@@ -226,7 +226,7 @@ func inputActions(input *controls, clip desktopClipboard, readOnly bool, ready f
 		return items
 	}
 	sync := core.Dynamic(func(*core.Scope) core.Node {
-		label, hint := "自动同步文本", "仅本次连接，自动同步 32 KiB 以内的新复制文本"
+		label, hint := "自动同步文本", "仅本次连接且此窗口获得焦点时同步，限 32 KiB"
 		switch {
 		case clip.conflict():
 			label, hint = "自动同步已暂停", clipboardWindowHint

@@ -39,6 +39,7 @@ func (c *deviceCenter) openSession(p app.Profile, start func(*viewer)) bool {
 		Constraints: core.WindowConstraints{MinWidth: 500, MinHeight: 360},
 	}, func(cx *core.Scope) core.Node {
 		v := newViewer(cx)
+		v.openedAs = p
 		v.window, v.center, v.reviews = desktop.CurrentWindow(cx), c, c.reviews
 		open := maps.Clone(c.windows.GetUntracked())
 		open[key] = v

@@ -114,6 +114,34 @@ func TestDeviceIdentity(t *testing.T) {
 	}
 }
 
+func TestDeviceRecentLogin(t *testing.T) {
+	saved := Profile{ID: "studio", Starred: true, Host: "studio", Port: "5900", LastConnected: 123}
+	for _, tc := range []struct {
+		name string
+		edit func(*Profile)
+		want int64
+	}{
+		{"rename", func(p *Profile) { p.Name = "work" }, 123},
+		{"preferences", func(p *Profile) { p.ViewOnly = true }, 123},
+		{"host", func(p *Profile) { p.Host = "build" }, 0},
+		{"port", func(p *Profile) { p.Port = "5901" }, 0},
+		{"account", func(p *Profile) { p.User = "viewer" }, 0},
+		{"transport", func(p *Profile) { p.Transport = "wss" }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := saved
+			tc.edit(&draft)
+			list, err := ChangeFavorite([]Profile{saved}, &saved, &draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := list[0]; got.LastConnected != tc.want || got.ID != saved.ID || !got.Starred {
+				t.Fatalf("unexpected device metadata after edit: %+v", got)
+			}
+		})
+	}
+}
+
 func TestDevices(t *testing.T) {
 	a := Profile{Name: "工作室", Host: "studio", Port: "5900", Starred: true, LastConnected: 1}
 	b := Profile{Name: "Test", Host: "::1", Port: "5901", User: "Alice", LastConnected: 3}

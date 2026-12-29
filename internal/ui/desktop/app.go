@@ -50,6 +50,7 @@ type viewer struct {
 	active            *core.Signal[activeDesktop]
 	warning           *core.Signal[*identityWarning]
 	target            app.Profile
+	openedAs          app.Profile   // Device settings at window creation, before any session-only username.
 	deviceOrigin      *app.Profile  // Original login for --device or a session-only username.
 	external          bool          // CLI and URL launches never update saved devices.
 	gatewayLogin      *gatewayLogin // Launch options waiting for the proxy to open a VNC connection.
@@ -131,6 +132,7 @@ func (c *deviceCenter) profile() app.Profile {
 	if saved := c.editing.Get(); saved != nil {
 		p.ID, p.Starred, p.LastConnected = saved.ID, saved.Starred, saved.LastConnected
 		if !saved.SameLogin(p) {
+			p.LastConnected = 0
 			p.RememberPassword, p.PasswordPending = false, false
 		} else if saved.RememberPassword && p.RememberPassword {
 			p.PasswordPending = saved.PasswordPending
@@ -222,7 +224,7 @@ func (c *deviceCenter) submit() {
 	if c.busy.Get() || c.active.Get().session != nil {
 		return
 	}
-	if !c.splitWebAddress() {
+	if !c.splitAddress() {
 		return
 	}
 	p := c.profile()

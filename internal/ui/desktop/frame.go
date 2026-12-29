@@ -69,11 +69,11 @@ type renderSettings struct {
 
 // A visible but unfocused window may still be used for monitoring. A
 // minimized or background surface only needs an occasional fresh snapshot.
-func backgroundInterval(life core.Lifecycle, minimized bool) time.Duration {
+func backgroundInterval(life core.Lifecycle, minimized, focused bool) time.Duration {
 	switch {
 	case minimized || life == core.LifecycleBackground:
 		return time.Second / 2
-	case life == core.LifecycleInactive:
+	case life == core.LifecycleInactive || !focused:
 		return time.Second / 10
 	}
 	return 0

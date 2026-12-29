@@ -65,7 +65,8 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	core.Watch(cx, func() renderSettings {
 		view := viewportState()
 		view.ScrollX, view.ScrollY = float32(scrollX.Get()), float32(scrollY.Get())
-		return renderSettings{view: view, mode: v.frameMode.Get(), floor: backgroundInterval(cx.Env().Lifecycle(), cx.Env().Minimized())}
+		env := cx.Env()
+		return renderSettings{view: view, mode: v.frameMode.Get(), floor: backgroundInterval(env.Lifecycle(), env.Minimized(), env.WindowFocused())}
 	}, func(next renderSettings) {
 		select {
 		case <-settings:

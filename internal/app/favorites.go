@@ -114,7 +114,12 @@ func ChangeFavorite(profiles []Profile, previous, next *Profile) ([]Profile, err
 		return append(out, p), nil
 	}
 	old := profiles[i]
+	p.ID, p.Starred = old.ID, old.Starred
+	// A successful login belongs to its endpoint and account, not just the
+	// device ID. A draft can still carry the old timestamp.
+	p.LastConnected = 0
 	if old.SameLogin(p) {
+		p.LastConnected = old.LastConnected
 		p.Identity = old.Identity
 		// The first frame can finish a credential write while the editor
 		// is open. Only an explicit preference change comes from the draft.
@@ -122,7 +127,6 @@ func ChangeFavorite(profiles []Profile, previous, next *Profile) ([]Profile, err
 			p.RememberPassword, p.PasswordPending = old.RememberPassword, old.PasswordPending
 		}
 	}
-	p.ID, p.Starred, p.LastConnected = old.ID, old.Starred, old.LastConnected
 	out[i] = p
 	return out, nil
 }

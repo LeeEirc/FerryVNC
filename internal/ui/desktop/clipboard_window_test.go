@@ -21,6 +21,9 @@ func openClipboardWindow(t *testing.T, a *nsgotest.App, ln net.Listener, id, nam
 	a.Type("id:password", "test")
 	a.Press("id:connect")
 	p := testpeer.Accept(t, ln, 6)
+	// This socket spans many UI actions and a second window. Its handshake
+	// deadline is too short for the whole scenario under the race detector.
+	p.SetDeadline(time.Now().Add(20 * time.Second))
 	w := a.Surface("title:" + name)
 	w.WaitFor("id:more-menu", 4*time.Second)
 	return w, p
@@ -66,6 +69,8 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 	if a.Clipboard != "form" {
 		t.Fatal("active device form did not isolate clipboard changes")
 	}
+	first.FocusWindow()
+	a.Advance(time.Second)
 	clipboardText(p, "resumed")
 	a.Advance(time.Second)
 	if a.Clipboard != "resumed" {
@@ -163,6 +168,49 @@ func TestClipboardAcrossSessionWindows(t *testing.T) {
 	}
 }
 
+func TestClipboardDeviceSearchFocus(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("requires simulated clipboard and window focus")
+	}
+	a, ln := windowTestCenter(t)
+	w, p := openClipboardWindow(t, a, ln, "a", "工作室")
+	w.Press("id:more-menu")
+	w.Press("id:receive-text")
+	w.WaitFor("id:cancel-receive", time.Second)
+	a.Type("id:device-search", "work")
+	w.WaitForGone("id:cancel-receive", time.Second)
+	w.Press("id:more-menu")
+	w.Press("id:auto-clipboard")
+	a.Advance(time.Second)
+	clipboardText(p, "before")
+	a.Advance(time.Second)
+	if a.Clipboard != "before" {
+		t.Fatal("focused viewer did not start syncing")
+	}
+
+	a.Clear("id:device-search")
+	a.Type("id:device-search", "build")
+	clipboardText(p, "unfocused")
+	a.Advance(time.Second)
+	if a.Clipboard != "before" {
+		t.Fatal("device search did not pause incoming text")
+	}
+	a.Clipboard = "search"
+	a.ClipboardChangeCount++
+	a.Advance(time.Second)
+	w.FocusWindow()
+	a.Advance(time.Second)
+	desktopFrame(p) // No local text sent during the pause or on reactivation.
+	if a.Clipboard != "search" {
+		t.Fatal("window reactivation replayed old text")
+	}
+	clipboardText(p, "after")
+	a.Advance(time.Second)
+	if a.Clipboard != "after" {
+		t.Fatal("returning to the viewer did not resume new transfers")
+	}
+}
+
 func TestClipboardCenterVisibility(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("requires simulated clipboard and window lifecycle")
@@ -176,6 +224,8 @@ func TestClipboardCenterVisibility(t *testing.T) {
 			w.Press("id:auto-clipboard")
 			a.Press("id:device-info-b")
 			a.Press("id:detail-edit")
+			// A visible editor pauses sync even if the viewer regains focus.
+			w.FocusWindow()
 			a.Clipboard = "draft"
 			a.ClipboardChangeCount++
 			clipboardText(peer, "while editing")
@@ -201,6 +251,7 @@ func TestClipboardCenterVisibility(t *testing.T) {
 				a.SetWindowEnvironment("", func(e *core.Environment) { e.Minimized = false })
 			}
 			center.WaitFor("id:cancel-edit", time.Second)
+			w.FocusWindow()
 			clipboardText(peer, "editing again")
 			a.Advance(time.Second)
 			if a.Clipboard != "after" {

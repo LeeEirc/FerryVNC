@@ -362,6 +362,66 @@ func TestSessionWindows(t *testing.T) {
 	}
 }
 
+func TestSessionWindowDeviceEdit(t *testing.T) {
+	const timeout = 4 * time.Second
+	a, original := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, original, 6)
+	p.SetDeadline(time.Now().Add(30 * time.Second))
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:more-menu", timeout)
+	desktopFrame(p)
+	a.WaitFor("id:device-live-a", timeout)
+	edit := func(field, value string) {
+		t.Helper()
+		a.Press("id:device-info-a")
+		a.Press("id:detail-edit")
+		a.Clear("id:" + field)
+		a.Type("id:"+field, value)
+		a.Press("id:update-favorite")
+		a.WaitForGone("id:device-drawer", timeout)
+	}
+	edit("name", "Studio")
+	a.WaitFor("id:device-live-a", timeout)
+	next := windowTestListener(t)
+	_, port, _ := net.SplitHostPort(next.Addr().String())
+	edit("port", port)
+	a.WaitFor("text:"+next.Addr().String(), timeout)
+	if a.Exists("id:device-live-a") || a.Find("id:device-connect-a").Props.Label != "查看原窗口" {
+		t.Fatal("the new endpoint is being presented as the live desktop")
+	}
+	a.Press("id:view-list")
+	if a.Find("id:device-connect-a").Props.Label != "查看原窗口" {
+		t.Fatal("list view did not identify the old window")
+	}
+	a.Press("id:device-info-a")
+	a.WaitFor("text:尚未连接", timeout)
+	if !strings.Contains(a.Find("id:original-window").Text, original.Addr().String()) ||
+		a.Find("id:detail-connect").Props.Label != "查看原窗口" || !a.Find("id:detail-remove").Props.Disabled {
+		t.Fatal("details did not distinguish the open and saved endpoints")
+	}
+	a.Press("id:detail-connect")
+	a.WaitForGone("id:device-drawer", timeout)
+	desktopFrame(p)
+	if len(a.Surfaces()) != 2 || a.Exists("id:password") {
+		t.Fatal("showing the old window should leave its session intact")
+	}
+	w.Close()
+	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
+	a.Press("id:devices-recent")
+	if a.Exists("id:device-a") {
+		t.Fatal("the new endpoint was never connected")
+	}
+	a.Press("id:devices-all")
+	a.Press("id:view-grid")
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	q := testpeer.Accept(t, next, 6)
+	desktopFrame(q)
+	a.WaitFor("id:device-live-a", timeout)
+}
+
 func TestSessionWindowFailureKeepsDraft(t *testing.T) {
 	a, ln := windowTestCenter(t)
 	a.Press("id:device-connect-a")

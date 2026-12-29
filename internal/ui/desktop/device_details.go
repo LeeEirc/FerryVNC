@@ -69,9 +69,17 @@ func (c *deviceCenter) deviceDetails(cx *core.Scope, p app.Profile, remove bool)
 		return core.Text{TestID: "detail-error", Class: danger, ContentFunc: c.msg.Get, Style: core.Style{FontSize: 13}}
 	}}
 	actions := core.Dynamic(func(*core.Scope) core.Node {
-		open := c.deviceOpen(p)
+		window := c.windows.Get()[p.ID]
+		open := window != nil
+		label := "连接"
 		footer := core.View{Style: core.Style{Gap: 12}}
-		if open {
+		if open && !window.openedAs.SameLogin(p) {
+			label = "查看原窗口"
+			note := text("原窗口仍使用 "+window.openedAs.DisplayAddress()+" 的原登录设置。关闭原窗口后重新连接，新设置才会生效。", 13, muted)
+			note.TestID = "original-window"
+			footer.Children = append(footer.Children, note)
+		} else if open {
+			label = "显示窗口"
 			footer.Children = append(footer.Children, text("编辑将在下次连接时生效。请先关闭设备窗口再删除。", 13, muted))
 		}
 		if remove {
@@ -87,10 +95,6 @@ func (c *deviceCenter) deviceDetails(cx *core.Scope, p app.Profile, remove bool)
 		trash := toolbarButton("detail-remove", "删除设备", lucide.Trash(), func() { c.confirmRemoval(p) })
 		trash.Class = "text-danger hover:bg-danger/10"
 		trash.Disabled = func() bool { return c.deviceOpen(p) }
-		label := "连接"
-		if open {
-			label = "显示窗口"
-		}
 		connect := primary(button("detail-connect", label, lucide.ArrowUpRight(), func() { c.connectDevice(p) }))
 		footer.Children = append(footer.Children, row(6, edit, copyDevice, trash, core.View{Style: grow}, connect))
 		return footer

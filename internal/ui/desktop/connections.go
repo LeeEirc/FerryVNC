@@ -8,7 +8,7 @@ import (
 
 func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	name := field("name", "可选", c.name)
-	host, port := field("host", "主机名、IP 或服务地址", c.host), field("port", "", c.port)
+	host, port := field("host", "主机、主机:端口或服务地址", c.host), field("port", "", c.port)
 	user, pass := field("user", "", c.user), field("password", "", c.password)
 	user.PlaceholderFunc = func() string {
 		if c.isKasmVNC() {

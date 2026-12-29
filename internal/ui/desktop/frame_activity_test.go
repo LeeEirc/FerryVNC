@@ -26,7 +26,7 @@ func TestBackgroundVideo(t *testing.T) {
 		{"minimized", core.LifecycleActive, true, time.Second / 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if backgroundInterval(tc.life, tc.minimized) != tc.interval || backgroundInterval(core.LifecycleActive, false) != 0 {
+			if backgroundInterval(tc.life, tc.minimized, false) != tc.interval || backgroundInterval(core.LifecycleActive, false, true) != 0 {
 				t.Fatal("wrong frame interval")
 			}
 			a, p := mockDesktop(t)
@@ -44,6 +44,47 @@ func TestBackgroundVideo(t *testing.T) {
 			p.Want(enable)
 		})
 	}
+}
+
+func TestSessionWindowVideoFocus(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("requires simulated window focus")
+	}
+	if backgroundInterval(core.LifecycleActive, false, false) != time.Second/10 {
+		t.Fatal("unfocused window should be limited to 10 FPS while the app is active")
+	}
+	a, ln := windowTestCenter(t)
+	push := []byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2}
+	open := func(id, title string) (*nsgotest.Surface, testpeer.Peer) {
+		t.Helper()
+		a.Press("id:device-connect-" + id)
+		a.Press("id:connect")
+		p := testpeer.Accept(t, ln, 6)
+		w := a.Surface("title:" + title)
+		w.WaitFor("id:more-menu", 3*time.Second)
+		w.FocusWindow()
+		desktopFrame(p)
+		w.WaitForGone("id:first-frame", 3*time.Second)
+		p.Send([]byte{150})
+		p.Want(push)
+		return w, p
+	}
+	wantPull := func(p testpeer.Peer) {
+		t.Helper()
+		p.Want([]byte{150, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+		p.Send([]byte{150})
+		p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+	}
+	first, p := open("a", "工作室")
+	second, q := open("b", "测试机")
+	wantPull(p)
+	first.FocusWindow()
+	wantPull(q)
+	p.Want(push)
+	a.FocusWindow()
+	wantPull(p)
+	second.FocusWindow()
+	q.Want(push)
 }
 
 // After advertising ContinuousUpdates and sending pixels, expect either a

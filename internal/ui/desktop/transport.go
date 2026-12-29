@@ -15,18 +15,18 @@ func (c *deviceCenter) isKasmVNC() bool { return c.transport.Get() == webvnc.Kas
 
 func (c *deviceCenter) addressInputs(host, port *core.Input) {
 	port.PlaceholderFunc = func() string { return webvnc.DefaultPort(c.transport.Get()) }
-	// Split complete pasted URLs immediately, without rewriting a hostname
-	// while the user is still typing it.
-	var pastedURL bool
-	host.OnPaste = func(e core.PasteEvent) { pastedURL = strings.Contains(e.Text, "://") }
+	// Split pasted endpoints immediately. Let typed ports finish before
+	// splitting them on blur, save or submit.
+	var pasted bool
+	host.OnPaste = func(e core.PasteEvent) { pasted = strings.Contains(e.Text, ":") }
 	host.OnChange = func(value string) {
 		c.host.Set(value)
-		if pastedURL {
-			pastedURL = false
-			c.splitWebAddress()
+		if pasted {
+			pasted = false
+			c.splitAddress()
 		}
 	}
-	host.OnBlur = func() { c.splitWebAddress() }
+	host.OnBlur = func() { c.splitAddress() }
 }
 
 func (c *deviceCenter) setTransport(mode string) {
@@ -61,27 +61,34 @@ func (c *deviceCenter) setTransport(mode string) {
 }
 
 // Submit and save can run before a native input loses focus.
-func (c *deviceCenter) splitWebAddress() bool {
+func (c *deviceCenter) splitAddress() bool {
 	raw := strings.TrimSpace(c.host.Get())
 	scheme, _, isURL := strings.Cut(raw, "://")
-	if !isURL {
+	// A bare IPv6 address has no port. Keep the separate port field for it
+	// and for all other hosts without an explicit port.
+	if !isURL && strings.Count(raw, ":") != 1 && !strings.Contains(raw, "]:") {
 		return true
 	}
-	args := []string{raw}
+	args := []string{"--host", raw}
 	// A WSS URL alone does not specify whether the gateway uses KasmVNC.
-	if strings.EqualFold(scheme, "https") || (c.isKasmVNC() && strings.EqualFold(scheme, "wss")) {
-		args = []string{"--protocol", webvnc.KasmVNC, raw}
+	if isURL && (strings.EqualFold(scheme, "https") || (c.isKasmVNC() && strings.EqualFold(scheme, "wss"))) {
+		args = append(args, "--protocol", webvnc.KasmVNC)
 	}
 	req, err := launch.Parse(args, nil)
 	p := req.Profile
-	if err != nil || (p.Transport != "ws" && p.Transport != "wss" && p.Transport != webvnc.KasmVNC) || strings.ContainsAny(raw, "?#") {
-		c.msg.Set("请填写 WS、WSS 或 KasmVNC 地址，不要包含用户名、密码、查询参数或片段。")
+	if isURL {
+		if err != nil || strings.ContainsAny(raw, "?#") {
+			c.msg.Set("请填写 WS、WSS 或 KasmVNC 地址，不要包含用户名、密码、查询参数或片段。")
+			return false
+		}
+		c.setTransport(p.Transport)
+		c.webPath.Set(p.WebPath)
+	} else if err != nil {
+		c.msg.Set("请填写有效的主机和端口，例如 host:5900 或 [::1]:5900。")
 		return false
 	}
-	c.setTransport(p.Transport)
 	c.host.Set(p.Host)
 	c.port.Set(p.Port)
-	c.webPath.Set(p.WebPath)
 	c.password.Set("")
 	c.msg.Set("")
 	return true

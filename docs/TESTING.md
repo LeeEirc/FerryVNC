@@ -1,6 +1,20 @@
 # FerryVNC 测试与验收
 
-本文记录 2026-12-25 至 29 日的验收结果。近期改动见[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+本文记录 2026-12-25 至 29 日的验收结果。近期改动见[设备编辑、快速连接与窗口焦点](#设备编辑快速连接与窗口焦点)、[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+
+## 设备编辑、快速连接与窗口焦点
+
+2026-12-29，在 macOS arm64 上使用 NSGo v0.8.0 和本机回环 VNC 对端验证。
+
+- 原生窗口中，将已连接设备改名后仍显示「已连接」。改为另一个端口后，卡片、列表和详情显示「查看原窗口」，原连接继续接收画面。关闭原窗口后，新地址首次连接成功才出现在「最近」中。
+- 原生窗口中，快速连接支持输入主机和端口后直接回车。另测带端口和不带端口的 IPv6 地址、超范围端口。模拟粘贴覆盖端口拆分、IPv6 区域标识和保留 WSS 路径。
+- 原生窗口中，上传两个文件时将已有文件重命名为上传的文件名。冲突后目录刷新一次，显示三项，保留原选择和冲突提示。
+- 在模拟窗口中轮流聚焦两个会话和设备中心，核对连续推送的停用和恢复。使用模拟剪贴板验证搜索期间暂停双向同步、取消延迟接收、恢复时不补发旧文本。未操作系统剪贴板。
+
+```sh
+go test -race -count=1 -run '^Test(DeviceRecentLogin|QuickConnectHostPort|PasteHostPort|SessionWindowDeviceEdit|UploadRefreshesDirectory|ClipboardDeviceSearchFocus|ClipboardAcrossSessionWindows|SessionWindowVideoFocus|BackgroundVideo)$' ./internal/app ./internal/ui/desktop
+go tool nsgo test -target macos -count=1 -run '^Test(QuickConnectHostPort|SessionWindowDeviceEdit|UploadRefreshesDirectory|ClipboardAcrossSessionWindows|WebSocketForm|KasmVNCWSSPath|SessionWindows|FirstFrameDuringDeviceDetails|ConnectionLibrary|DeviceCenterViews|SessionTitleBar|ReconnectDisplayPreferences|DesktopHorizontalWheel|InterruptedDownloadReminder)$' ./internal/ui/desktop
+```
 
 ## 会话重连与文件面板
 

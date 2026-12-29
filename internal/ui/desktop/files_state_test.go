@@ -142,7 +142,7 @@ func TestFilePanelUnsupportedNames(t *testing.T) {
 
 func TestUploadRefreshesDirectory(t *testing.T) {
 	requireDesktopPicker(t)
-	for _, state := range []string{"visible", "hidden", "editing", "navigate", "rename", "changed", "failed"} {
+	for _, state := range []string{"visible", "hidden", "editing", "navigate", "rename", "conflict", "changed", "failed"} {
 		t.Run(state, func(t *testing.T) {
 			const timeout = 3 * time.Second
 			a, p := selectReport(t)
@@ -175,10 +175,10 @@ func TestUploadRefreshesDirectory(t *testing.T) {
 				a.Press("id:location")
 				a.Clear("id:path")
 				a.Type("id:path", "/other")
-			case "rename":
+			case "rename", "conflict":
 				a.Press("id:rename")
 				a.Clear("id:child")
-				a.Type("id:child", "draft")
+				a.Type("id:child", "first")
 			}
 			names := []string{"report"}
 			for _, f := range files {
@@ -209,11 +209,17 @@ func TestUploadRefreshesDirectory(t *testing.T) {
 				a.Press("id:refresh")
 				emptyDirectory(t, p, "C:\\other")
 				return
-			case "rename":
-				if a.Find("id:child").Text != "draft" {
+			case "rename", "conflict":
+				if a.Find("id:child").Text != "first" {
 					t.Fatal("refresh interrupted a rename")
 				}
-				a.Press("id:cancel-edit")
+				if state == "conflict" {
+					a.Press("id:confirm-rename")
+					list(names...) // The rename checks for conflicts before making any change.
+					a.WaitFor("id:file-error", timeout)
+				} else {
+					a.Press("id:cancel-edit")
+				}
 			case "changed":
 				listReport(p, 3)
 				a.WaitUntil(timeout, func() bool { return a.Find("id:count").Text == "1 项" })
@@ -237,6 +243,9 @@ func TestUploadRefreshesDirectory(t *testing.T) {
 			a.WaitFor("role:button second", timeout)
 			if got := a.Find("id:count").Text; got != "3 项 · 已选 1" {
 				t.Fatal("refresh lost the existing selection", got)
+			}
+			if state == "conflict" && !strings.Contains(a.Find("id:file-error").Text, "同名") {
+				t.Fatal("refresh hid the rename failure")
 			}
 			desktopFrame(p) // No further directory request for this batch.
 		})

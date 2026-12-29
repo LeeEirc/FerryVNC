@@ -166,7 +166,8 @@ func (p *filePanel) readDirectory(dir string, change func() error, afterUpload b
 	if p.busy.Get() {
 		return
 	}
-	if dir == p.refreshDir {
+	pendingRefresh := dir == p.refreshDir && p.refreshDir != ""
+	if pendingRefresh {
 		p.refreshDir = ""
 	}
 	p.busy.Set(true)
@@ -196,6 +197,13 @@ func (p *filePanel) readDirectory(dir string, change func() error, afterUpload b
 					msg = "操作已完成，目录刷新失败，请重新刷新。\n" + msg
 				}
 				p.problem.Set(msg)
+				// A rejected edit skipped List. Put the deferred upload refresh
+				// back through the normal batch, visibility and draft guards.
+				// An attempted automatic refresh must never retry itself.
+				if pendingRefresh && !applied {
+					p.refreshDir = dir
+					p.changed()
+				}
 				if !applied && !errors.Is(err, uvft.ErrEntryChanged) {
 					return
 				}

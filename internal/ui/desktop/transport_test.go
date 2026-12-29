@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -20,6 +21,64 @@ func chooseTransport(t *testing.T, a *nsgotest.App, label string) {
 	a.WaitForGone("role:option "+label, time.Second)
 	if got := a.Find("id:transport-current").Text; got != label {
 		t.Fatalf("selected %q, got %q", label, got)
+	}
+}
+
+func TestQuickConnectHostPort(t *testing.T) {
+	a := startUI(t, newConnectionRoot)
+	a.Type("id:host", "[2001:db8::5]:5901")
+	a.Press("id:name")
+	if a.Find("id:host").Text != "2001:db8::5" || a.Find("id:port").Text != "5901" {
+		t.Fatal("bracketed IPv6 endpoint was not split on blur")
+	}
+	a.Clear("id:host")
+	a.Type("id:host", "2001:db8::5902")
+	a.Press("id:name")
+	if a.Find("id:host").Text != "2001:db8::5902" || a.Find("id:port").Text != "5901" {
+		t.Fatal("bare IPv6 address changed the separate port")
+	}
+	a.Clear("id:host")
+	a.Type("id:host", "localhost:65536")
+	a.Submit("id:host")
+	a.WaitFor("id:error", time.Second)
+	if a.Find("id:port").Text != "5901" {
+		t.Fatal("invalid endpoint replaced the port")
+	}
+	ln := windowTestListener(t)
+	a.Clear("id:host")
+	a.Type("id:host", ln.Addr().String())
+	a.Submit("id:host")
+	p := testpeer.Accept(t, ln, 6)
+	desktopFrame(p)
+	a.WaitFor("id:more-menu", 3*time.Second)
+}
+
+func TestPasteHostPort(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated paste and in-memory devices")
+	}
+	var saved []app.Profile
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		c := newDeviceCenter(cx, nil, nil)
+		c.save = func(next []app.Profile) error { saved = next; return nil }
+		return c.view()
+	})
+	a.Press("id:quick-connect")
+	a.Paste("id:host", core.PasteEvent{Text: " studio.test:5999 "})
+	if a.Find("id:host").Text != "studio.test" || a.Find("id:port").Text != "5999" {
+		t.Fatal("pasted endpoint was not split immediately")
+	}
+	a.Press("id:favorite")
+	if len(saved) != 1 || saved[0].Host != "studio.test" || saved[0].Port != "5999" {
+		t.Fatal("quick connect did not save the split address")
+	}
+	a.Press("id:new")
+	chooseTransport(t, a, "WSS")
+	a.Type("id:web-path", "/route")
+	a.Paste("id:host", core.PasteEvent{Text: "[fe80::1%en0]:8443"})
+	if a.Find("id:host").Text != "fe80::1%en0" || a.Find("id:port").Text != "8443" ||
+		a.Find("id:transport-current").Text != "WSS" || a.Find("id:web-path").Text != "/route" {
+		t.Fatal("host:port lost the IPv6 zone or changed gateway settings")
 	}
 }
 

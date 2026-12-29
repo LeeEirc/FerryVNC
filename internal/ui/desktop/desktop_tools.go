@@ -35,8 +35,8 @@ type desktopClipboard struct {
 const clipboardWindowHint = "多窗口请手动收发文本，最小化其他会话后可重新开启自动同步"
 const clipboardUnavailable = "无法确认其他会话窗口状态，请手动收发文本"
 
-// NSGo's lifecycle is shared by visible windows. Canvas focus can also
-// survive a native window switch, so it cannot identify the active session.
+// Focus only determines when the selected session may sync. Visible peers,
+// including sessions in other processes, still require manual transfers.
 func (v *viewer) clipboardConflict() bool {
 	if status := v.peerStatus(); status.visible || status.unavailable {
 		return true
@@ -71,8 +71,9 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 	manualCopies := core.NewSignal(cx, 0)
 	window, life := cx.CurrentWindow(), cx.Context()
 	active := func() bool {
-		return life.Err() == nil && !v.disconnecting && s.Err() == nil && cx.Env().Lifecycle() == core.LifecycleActive &&
-			!cx.Env().Minimized() && (window == nil || window.Visible())
+		env := cx.Env()
+		return life.Err() == nil && !v.disconnecting && s.Err() == nil && env.Lifecycle() == core.LifecycleActive &&
+			env.WindowFocused() && !env.Minimized() && (window == nil || window.Visible())
 	}
 	// Hiding the device center preserves the draft. Pause only while the
 	// form is visible, then start with a fresh baseline on either side.
@@ -170,7 +171,7 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 			if v.multipleSessions() {
 				feedback.Set("仅同步此窗口的新文本，其他会话窗口出现时自动关闭")
 			} else {
-				feedback.Set("仅在应用处于前台时双向同步新复制的文本，限 32 KiB")
+				feedback.Set("仅在此窗口获得焦点时双向同步新复制的文本，限 32 KiB")
 			}
 		}
 	}
