@@ -54,7 +54,7 @@ func newDeviceCenter(cx *core.Scope, profiles []app.Profile, err error) *deviceC
 		save:           app.SaveProfiles, saveView: app.SaveListView,
 	}
 	c.center = c
-	c.reviews = make(map[app.Profile]fileReview)
+	c.reviews = make(map[app.Profile]*fileReview)
 	if err != nil {
 		c.notice.Set("无法读取设备列表：" + err.Error())
 		// Keep quick connect available without overwriting unreadable data.
@@ -198,12 +198,10 @@ func (c *deviceCenter) updateDevice(id string, change func(*app.Profile)) {
 			return
 		}
 		c.devices.Set(list)
-		// A login form or editor may still be open when the first frame
-		// arrives. Refresh the saved status without resetting form inputs.
-		if saved := c.editing.Get(); saved != nil && saved.ID == id &&
-			saved.PasswordPending != list[i].PasswordPending && saved.SameLogin(list[i]) {
-			next := *saved
-			next.PasswordPending = list[i].PasswordPending
+		// Details and login actions use the saved profile. The editor's
+		// input signals are separate and may contain unsaved changes.
+		if saved := c.editing.Get(); saved != nil && saved.ID == id && *saved != list[i] && saved.SameLogin(list[i]) {
+			next := list[i]
 			c.editing.Set(&next)
 		}
 		return

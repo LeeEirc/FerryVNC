@@ -32,6 +32,64 @@ func sendLayout(p testpeer.Peer, reason, status byte, width, height int, ids ...
 	p.ReadN(10)
 }
 
+func TestReconnectDisplayPreferences(t *testing.T) {
+	const timeout = 3 * time.Second
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	a.Press("id:advanced")
+	a.Press("id:connect")
+	connect := func(ids ...byte) testpeer.Peer {
+		t.Helper()
+		p := testpeer.Accept(t, ln, 6)
+		// Layout can arrive after the desktop is mounted. Screen ID 0 is valid.
+		a.WaitFor("id:first-frame", timeout)
+		sendLayout(p, 0, 0, 4, 2, ids...)
+		p.Send(append([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0, 0, 0, 0}, make([]byte, 32)...))
+		p.ReadN(10)
+		a.WaitForGone("id:first-frame", timeout)
+		return p
+	}
+	first := connect(7, 0)
+	pressDesktopAction(a, "zoom")
+	pressDesktopAction(a, "monitors")
+	a.Press("id:monitor-2")
+	first.Want([]byte{3, 0, 0, 2, 0, 0, 0, 2, 0, 2})
+	first.Close()
+	a.WaitFor("id:connection-stage", timeout)
+	second := connect(0, 7)
+	a.Press("id:more-menu")
+	if !a.Exists("text:适应窗口") {
+		t.Error("automatic reconnect lost original scale")
+	}
+	a.Press("id:monitors")
+	if !a.Find("id:monitor-1").Props.Checked {
+		t.Error("automatic reconnect did not follow the selected screen ID")
+	}
+	a.Press("id:monitor-1")
+	second.Close()
+	a.WaitFor("id:connection-stage", timeout)
+	connect(7, 8)
+	pressDesktopAction(a, "monitors")
+	if !a.Find("id:monitor-all").Props.Checked {
+		t.Fatal("missing screen should fall back to the entire desktop")
+	}
+	a.Press("id:monitor-2")
+	pressDesktopAction(a, "disconnect")
+	a.WaitFor("id:connect", timeout)
+	a.Press("id:connect")
+	connect(7, 8)
+	a.Press("id:more-menu")
+	if !a.Exists("text:原始比例") {
+		t.Fatal("new login inherited original scale")
+	}
+	a.Press("id:monitors")
+	if !a.Find("id:monitor-all").Props.Checked {
+		t.Fatal("new login inherited a screen selection")
+	}
+}
+
 func TestMonitorSwitch(t *testing.T) {
 	a, p := mockDesktop(t)
 	if nsgotest.Target() != "" {

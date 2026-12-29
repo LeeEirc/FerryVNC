@@ -140,6 +140,109 @@ func TestFilePanelUnsupportedNames(t *testing.T) {
 	}
 }
 
+func TestUploadRefreshesDirectory(t *testing.T) {
+	requireDesktopPicker(t)
+	for _, state := range []string{"visible", "hidden", "editing", "navigate", "rename", "changed", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			const timeout = 3 * time.Second
+			a, p := selectReport(t)
+			list := func(names ...string) {
+				t.Helper()
+				if dir := p.Request(1); dir != "C:\\" {
+					t.Fatalf("listed %q instead of the upload directory", dir)
+				}
+				p.FT(2, 1, 0, "C:\\")
+				for _, name := range names {
+					p.FT(2, 1, 0, string(make([]byte, 44))+name)
+				}
+				p.FT(2, 0, 0, "")
+			}
+			var files []core.File
+			for _, name := range []string{"first", "second"} {
+				src := filepath.Join(t.TempDir(), name)
+				if err := os.WriteFile(src, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				files = append(files, core.File{Path: src})
+			}
+			a.PickFiles = func(nsgotest.FilePick) []core.File { return files }
+			a.Press("id:upload")
+			a.Press("id:upload-file")
+			switch state {
+			case "hidden":
+				a.Press("id:close-files")
+			case "editing", "navigate":
+				a.Press("id:location")
+				a.Clear("id:path")
+				a.Type("id:path", "/other")
+			case "rename":
+				a.Press("id:rename")
+				a.Clear("id:child")
+				a.Type("id:child", "draft")
+			}
+			names := []string{"report"}
+			for _, f := range files {
+				list(names...)
+				part := strings.TrimPrefix(strings.TrimSuffix(p.Request(8), ","), "C:\\")
+				p.ReadN(4)
+				p.FT(9, 0, 0, "")
+				p.Request(6)
+				list(append(names, part)...)
+				p.FT(11, 8, 0, p.Request(10))
+				names = append(names, filepath.Base(f.Path))
+			}
+			if state == "hidden" {
+				a.WaitForGone("id:file-activity", timeout)
+				a.Press("id:files")
+			}
+			a.WaitUntil(timeout, func() bool { return len(a.Query("text:已完成")) == len(files) })
+			switch state {
+			case "editing":
+				if a.Find("id:path").Text != "/other" || a.Find("id:back").Props.Disabled {
+					t.Fatal("refresh interrupted a path draft")
+				}
+				a.Press("id:back")
+			case "navigate":
+				a.Press("id:go")
+				emptyDirectory(t, p, "C:\\other")
+				a.WaitFor("text:此目录为空", timeout)
+				a.Press("id:refresh")
+				emptyDirectory(t, p, "C:\\other")
+				return
+			case "rename":
+				if a.Find("id:child").Text != "draft" {
+					t.Fatal("refresh interrupted a rename")
+				}
+				a.Press("id:cancel-edit")
+			case "changed":
+				listReport(p, 3)
+				a.WaitUntil(timeout, func() bool { return a.Find("id:count").Text == "1 项" })
+				if !a.Find("id:download").Props.Disabled || a.Exists("id:delete") {
+					t.Fatal("refresh retained a selection with a different size")
+				}
+				return
+			case "failed":
+				p.Request(1)
+				p.FT(2, 1, 0, "")
+				a.WaitFor("id:file-error", timeout)
+				if !strings.Contains(a.Find("id:file-error").Text, "目录刷新失败") || a.Exists("role:button report") {
+					t.Fatal("failed refresh left a stale listing")
+				}
+				a.Press("id:refresh")
+				list(names...)
+				a.WaitFor("role:button second", timeout)
+				return
+			}
+			list(names...)
+			a.WaitFor("role:button second", timeout)
+			if got := a.Find("id:count").Text; got != "3 项 · 已选 1" {
+				t.Fatal("refresh lost the existing selection", got)
+			}
+			desktopFrame(p) // No further directory request for this batch.
+		})
+	}
+}
+
 func TestRejectedUploadNoReviewAfterReconnect(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("uses the headless file picker")

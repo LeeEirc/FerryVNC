@@ -122,6 +122,34 @@ func TestFirstFramePasswordConsent(t *testing.T) {
 	}
 }
 
+func TestFirstFrameDuringDeviceDetails(t *testing.T) {
+	const timeout = 3 * time.Second
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:remember-password")
+	a.Type("id:password", "temporary")
+	a.Press("id:connect")
+	peer := passwordChallenge(t, ln, 2)
+	peer.ReadN(16)
+	acceptPassword(peer)
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:first-frame", timeout)
+	a.Press("id:device-info-a")
+	a.WaitFor("text:尚未连接", timeout)
+	desktopFrame(peer)
+	w.WaitForGone("id:first-frame", timeout)
+	a.WaitForGone("text:尚未连接", timeout)
+	w.Close()
+	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
+	a.Press("id:detail-connect")
+	a.WaitUntil(timeout, func() bool { return a.Exists("id:password") || len(a.Surfaces()) == 2 })
+	if a.Exists("id:password") {
+		t.Fatal("open details did not use the newly saved login")
+	}
+	passwordLogin(t, ln, true, 2)
+	a.Surface("title:工作室").WaitFor("id:more-menu", timeout)
+}
+
 func TestFirstFrameDuringDeviceEdit(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("in-memory device and credential stores")

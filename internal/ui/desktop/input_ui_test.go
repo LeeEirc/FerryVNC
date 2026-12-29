@@ -146,8 +146,8 @@ func TestRefocusReleaseBeforeDrop(t *testing.T) {
 }
 
 func TestDesktopHorizontalWheel(t *testing.T) {
-	if nsgotest.Target() != "" {
-		t.Skip("assert exact event order in the simulated window")
+	if target := nsgotest.Target(); target != "" && target != "macos" {
+		t.Skip("assert exact wheel and modifier event order headless and on macOS")
 	}
 	a, p := mockDesktop(t)
 	desktopFrame(p)

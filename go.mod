@@ -7,7 +7,7 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/gorilla/websocket v1.5.3
 	github.com/klauspost/compress v1.20.3
-	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo v0.8.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.64.0

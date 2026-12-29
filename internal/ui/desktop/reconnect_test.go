@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,46 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestReconnectBudgetStartsAtFirstFrame(t *testing.T) {
+	const timeout = 3 * time.Second
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:first-frame", timeout)
+	desktopFrame(p)
+	a.WaitForGone("id:first-frame", timeout)
+	drop := func(want string) {
+		t.Helper()
+		p.Close()
+		a.WaitFor("id:connection-stage", timeout)
+		if stage := a.Find("id:connection-stage").Text; !strings.Contains(stage, want) {
+			t.Fatalf("expected attempt %s, got %q", want, stage)
+		}
+	}
+	drop("1/3")
+	p = testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:first-frame", timeout)
+	a.FastForward(time.Minute)
+	drop("2/3")
+	p = testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:first-frame", timeout)
+	a.FastForward(time.Minute)
+	desktopFrame(p)
+	a.WaitForGone("id:first-frame", timeout)
+	a.FastForward(29 * time.Second)
+	drop("3/3")
+	p = testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:first-frame", timeout)
+	desktopFrame(p)
+	a.WaitForGone("id:first-frame", timeout)
+	a.FastForward(30 * time.Second)
+	drop("1/3")
+	a.Press("id:cancel")
+}
 
 func TestAutoReconnect(t *testing.T) {
 	a, ln := mockLogin(t)

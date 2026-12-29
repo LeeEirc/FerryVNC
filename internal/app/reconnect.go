@@ -35,6 +35,7 @@ func (r Retry) AfterFailure(err error) Retry {
 }
 
 // AfterDisconnect shares a single budget between short-lived sessions.
+// Uptime starts at the first displayed frame and is zero if none arrived.
 // A zero result means no more retries.
 func (r Retry) AfterDisconnect(err error, uptime time.Duration) Retry {
 	if uptime >= 30*time.Second {

@@ -3,6 +3,7 @@ package desktop
 
 import (
 	"context"
+	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/display"
@@ -34,14 +35,16 @@ type viewer struct {
 	window            *core.Window
 	releaseInput      func()
 	panel             *filePanel
-	frameMode         display.Mode
-	reviews           map[app.Profile]fileReview
+	frameMode         *core.Signal[display.Mode]
+	original          *core.Signal[bool]
+	monitorID         *core.Signal[*uint32] // nil means the entire desktop. ID 0 is valid.
+	reviews           map[app.Profile]*fileReview
 	cx                *core.Scope
 	life              context.Context
 	msg, diagnostic   *core.Signal[string]
 	progress          *core.Signal[string]
 	busy              *core.Signal[bool]
-	ready             *core.Signal[bool]
+	readyAt           *core.Signal[time.Time]
 	prompt            *core.Signal[*loginPrompt]
 	retryWithoutFiles *core.Signal[bool]
 	active            *core.Signal[activeDesktop]
@@ -61,12 +64,16 @@ func newViewer(cx *core.Scope) *viewer {
 	cx.SetTheme(ferryTheme())
 	return &viewer{
 		cx: cx, life: cx.Context(),
-		msg: core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
-		progress: core.NewSignal(cx, ""), ready: core.NewSignal(cx, false),
+		frameMode: core.NewSignal(cx, display.Auto), original: core.NewSignal(cx, false),
+		monitorID: core.NewSignal[*uint32](cx, nil),
+		msg:       core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
+		progress: core.NewSignal(cx, ""), readyAt: core.NewSignal(cx, time.Time{}),
 		prompt: core.NewSignal[*loginPrompt](cx, nil), retryWithoutFiles: core.NewSignal(cx, false),
 		active: core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
 	}
 }
+
+func (v *viewer) ready() bool { return !v.readyAt.Get().IsZero() }
 
 // A device form belongs to the center. Session windows never hold the
 // contents of open inputs or write to another device's draft.
@@ -250,14 +257,16 @@ func (c *deviceCenter) submit() {
 		}
 		return
 	}
-	// Automatic retries keep the selection. A new login starts in Auto.
-	c.frameMode = display.Auto
 	c.beginSession(p, address, options, options.Password != "")
 }
 
 // All entry points defer credential lookup or prompting until the negotiated
 // method requires it. An explicitly supplied empty CLI password stays empty.
 func (v *viewer) beginSession(p app.Profile, address string, opt session.Options, supplied bool) {
+	// Only automatic retries of this login keep local display choices.
+	v.frameMode.Set(display.Auto)
+	v.original.Set(false)
+	v.monitorID.Set(nil)
 	v.passwordSaved = nil
 	if !supplied {
 		opt.PromptPassword = v.promptPassword

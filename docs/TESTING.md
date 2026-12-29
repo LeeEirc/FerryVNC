@@ -1,6 +1,20 @@
 # FerryVNC 测试与验收
 
-本文记录 2026-12-25 至 28 日的验收结果。近期改动见[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5 和 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+本文记录 2026-12-25 至 29 日的验收结果。近期改动见[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+
+## 会话重连与文件面板
+
+2026-12-29，在 macOS arm64 上用 [NSGo v0.8.0](https://github.com/nsgo-dev/nsgo/releases/tag/v0.8.0) 验证原生窗口和模拟界面。VNC 对端监听本机回环地址，文件选择与保存使用临时目录。
+
+- 重连等待首帧超过 30 秒仍占用原重试次数。显示首帧 29 秒后断线继续计数，满 30 秒后从第 1 次开始。
+- 设备详情在首帧到达后更新最近连接时间，保持详情页打开也能使用刚保存的登录信息。编辑页保留未提交的改动。
+- 原始比例和单屏选择在自动重连后保留。按 ID 0 跟踪重新排列的双屏，目标屏幕消失时回到全部桌面。另核对横向滚轮和修饰键的事件顺序。
+- 下载中断后再次断线仍能看到提醒，确认后不再显示。批量上传只刷新当前目录一次，保留未变化的选择。覆盖面板收起、路径及重命名草稿、切换目录、条目变化与刷新失败后的恢复。
+
+```sh
+go test -race -count=1 -run '^Test(FirstFrameDuringDevice.*|ReconnectBudgetStartsAtFirstFrame|ReconnectDisplayPreferences|InterruptedDownloadReminder|UploadRefreshesDirectory|OriginalScrollAndFit|DesktopHorizontalWheel)$' ./internal/ui/desktop
+go tool nsgo test -target macos -run '^Test(FirstFrameDuringDeviceDetails|ReconnectBudgetStartsAtFirstFrame|ReconnectDisplayPreferences|InterruptedDownloadReminder|UploadRefreshesDirectory|DesktopHorizontalWheel|SessionWindows)$' ./internal/ui/desktop
+```
 
 ## WebSocket 与 KasmVNC
 

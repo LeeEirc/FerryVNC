@@ -31,7 +31,10 @@ func uploadNote(part uvft.PendingUpload, unknown bool) string {
 	return "上传未完成，目标 " + part.Remote + "\n可能残留临时文件 " + part.Temporary
 }
 
-func (r fileReview) message() string {
+func (r *fileReview) message() string {
+	if r == nil {
+		return ""
+	}
 	var lines []string
 	if r.unfinished > 0 {
 		lines = append(lines, fmt.Sprintf("%d 个文件任务未完成，重连不会自动恢复。", r.unfinished))
@@ -61,6 +64,7 @@ type filePanel struct {
 	firstPending                       int
 	details                            *core.Signal[*session.Task]
 	listed                             bool
+	refreshDir                         string
 }
 
 func newPanel(cx *core.Scope, s *session.Session, blur func()) *filePanel {
@@ -72,6 +76,19 @@ func newPanel(cx *core.Scope, s *session.Session, blur func()) *filePanel {
 		selection: core.NewSignal(cx, 0), revision: core.NewSignal(cx, 0), unsupported: core.NewSignal(cx, 0),
 		details: core.NewSignal[*session.Task](cx, nil),
 	}
+	// Coalesce a batch into one listing. Defer it while the panel is
+	// hidden or a path, rename or deletion is still being edited.
+	cx.Effect(func() {
+		_ = p.revision.Get()
+		if p.refreshDir == "" || p.firstPending < len(p.tasks) || !p.open.Get() || p.directoryLocked() || p.action.Get() != "" {
+			return
+		}
+		dir := p.refreshDir
+		p.refreshDir = ""
+		if dir == p.dir.Get() && p.s.FilesAvailable() {
+			p.readDirectory(dir, nil, true)
+		}
+	})
 	go func() {
 		for {
 			select {
@@ -91,9 +108,12 @@ func (p *filePanel) changed() {
 	// The session processes tasks in order. Advance once past each finished
 	// item, keeping the toolbar update independent of the length of history.
 	for p.firstPending < len(p.tasks) {
-		state := p.tasks[p.firstPending].Status().State
-		if state == session.Running || state == session.Confirming || state == session.Queued {
+		st := p.tasks[p.firstPending].Status()
+		if st.State == session.Running || st.State == session.Confirming || st.State == session.Queued {
 			break
+		}
+		if st.Upload && st.State == session.Completed && path.Dir(st.Remote) == p.dir.Get() {
+			p.refreshDir = p.dir.Get()
 		}
 		p.firstPending++
 	}
@@ -139,18 +159,27 @@ func (p *filePanel) toggle() {
 }
 
 func (p *filePanel) load(dir string, change func() error) {
+	p.readDirectory(dir, change, false)
+}
+
+func (p *filePanel) readDirectory(dir string, change func() error, afterUpload bool) {
 	if p.busy.Get() {
 		return
 	}
+	if dir == p.refreshDir {
+		p.refreshDir = ""
+	}
 	p.busy.Set(true)
 	p.action.Set("")
-	p.problem.Set("")
+	if !afterUpload {
+		p.problem.Set("")
+	}
 	go func() {
 		var err error
 		if change != nil {
 			err = change()
 		}
-		applied := change != nil && err == nil
+		applied := afterUpload || change != nil && err == nil
 		var entries []uvft.Entry
 		var unsupported int
 		if err == nil {
@@ -179,8 +208,19 @@ func (p *filePanel) load(dir string, change func() error) {
 			p.entries.Set(entries)
 			p.editing.Set(false)
 			p.child.Set("")
-			clear(p.selected)
-			p.selection.Set(0)
+			if afterUpload && len(p.selected) > 0 {
+				// Keep only entries that still have the same name, type and size.
+				kept := make(map[string]uvft.Entry)
+				for _, e := range entries {
+					if old, ok := p.selected[e.Name]; ok && old == e {
+						kept[e.Name] = e
+					}
+				}
+				p.selected = kept
+			} else {
+				clear(p.selected)
+			}
+			p.selection.Set(len(p.selected))
 		})
 	}()
 }

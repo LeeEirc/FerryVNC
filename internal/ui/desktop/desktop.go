@@ -3,7 +3,6 @@ package desktop
 import (
 	"fmt"
 	"image"
-	"path"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
@@ -21,13 +20,11 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	area := core.NewSignal(cx, core.Size{})
 	frame := core.NewSignal[*display.Frame](cx, nil)
 	cursor := core.NewSignal[*core.CustomCursor](cx, nil)
-	original := core.NewSignal(cx, false)
 	feedback := core.NewSignal(cx, "")
-	screens := newScreenControls(cx, s, area, feedback)
+	screens := newScreenControls(cx, s, area, feedback, v.monitorID)
 	var horizontal, vertical core.Ref
 	scrollX := core.NewSignal(cx, core.Points(0))
 	scrollY := core.NewSignal(cx, core.Points(0))
-	mode := core.NewSignal(cx, v.frameMode)
 	settings := make(chan renderSettings, 1)
 	var presentation presentationStats // Read and written only on the UI thread.
 	go renderFrames(cx, s, settings, profile.Proxy.Kind == "", func(p submission) {
@@ -37,7 +34,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		cursor.Set(p.cursor)
 		if p.updated {
 			// Size and cursor announcements can precede any remote pixels.
-			if !v.ready.GetUntracked() {
+			if v.readyAt.GetUntracked().IsZero() {
 				v.markReady(s, profile, feedback)
 			}
 			presentation.merged += p.merged
@@ -47,7 +44,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	viewportState := func() display.Viewport {
 		a := area.Get()
 		return display.Viewport{Width: float32(a.Width), Height: float32(a.Height),
-			Original: original.Get(), PixelRatio: cx.Env().PixelRatio(), Region: screens.region()}
+			Original: v.original.Get(), PixelRatio: cx.Env().PixelRatio(), Region: screens.region()}
 	}
 	input := &controls{key: s.Key, pointer: s.Pointer, after: cx.AfterFunc,
 		geometry: func() display.Geometry { return viewportState().Fit(size.Get()) }}
@@ -68,9 +65,8 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	core.Watch(cx, func() renderSettings {
 		view := viewportState()
 		view.ScrollX, view.ScrollY = float32(scrollX.Get()), float32(scrollY.Get())
-		return renderSettings{view: view, mode: mode.Get(), floor: backgroundInterval(cx.Env().Lifecycle(), cx.Env().Minimized())}
+		return renderSettings{view: view, mode: v.frameMode.Get(), floor: backgroundInterval(cx.Env().Lifecycle(), cx.Env().Minimized())}
 	}, func(next renderSettings) {
-		v.frameMode = next.mode
 		select {
 		case <-settings:
 		default:
@@ -83,7 +79,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	v.panel = p
 	infoOpen := core.NewSignal(cx, false)
 	covered := func() bool { return p.open.Get() && (!p.pinned.Get() || !p.canPin()) }
-	blocked := func() bool { return !v.ready.Get() || infoOpen.Get() || covered() }
+	blocked := func() bool { return !v.ready() || infoOpen.Get() || covered() }
 	cx.Effect(func() {
 		// A resize can turn a docked panel into a sheet while a key is held.
 		if blocked() {
@@ -121,21 +117,19 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		}
 		canvas.OnMouseUp = func(e core.MouseButtonEvent) { input.mouse(e, false) }
 		canvas.OnMouseMove = input.move
-		canvas.OnWheel = func(e core.WheelEvent) {
+		canvas.OnWheel = func(e core.WheelEvent) bool {
 			if input.focused {
 				input.wheel(e)
-				return
+			} else if v.original.Get() && e.Phase != core.GestureCancelled {
+				if e.Delta.X != 0 {
+					horizontal.ScrollTo(core.Point{X: scrollX.Get() - e.Delta.X}, false)
+				}
+				if e.Delta.Y != 0 {
+					vertical.ScrollTo(core.Point{Y: scrollY.Get() - e.Delta.Y}, false)
+				}
 			}
-			// OnWheel takes precedence over both enclosing scroll views.
-			if !original.Get() || e.Phase == core.GestureCancelled {
-				return
-			}
-			if e.Delta.X != 0 {
-				horizontal.ScrollTo(core.Point{X: scrollX.Get() - e.Delta.X}, false)
-			}
-			if e.Delta.Y != 0 {
-				vertical.ScrollTo(core.Point{Y: scrollY.Get() - e.Delta.Y}, false)
-			}
+			// Keep the enclosing scroll views from handling the gesture again.
+			return true
 		}
 	}
 	viewport := core.Scroll{TestID: "viewport-y", Ref: &vertical, Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Background: core.RGB(0x101921)}, OnLayout: func(b core.Bounds) { area.Set(b.Size) },
@@ -144,24 +138,6 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 			g := input.geometry()
 			return core.Style{Height: core.Pt(core.Points(g.CanvasHeight))}
 		}, Children: []core.Node{canvas}}}}
-	var reminder string
-	// Show the previous destination only on a matching file-enabled reconnect.
-	review := v.reviews[key]
-	if review.target == "" && review.unfinished > 0 {
-		reminder = review.message()
-		delete(v.reviews, key)
-	} else if review.target != "" && !s.FilesAvailable() {
-		reminder = "上次文件操作待核对，请在支持文件传输的连接中查看。"
-	} else if review.target != "" {
-		p.review = review
-		p.onReviewed = func() { delete(v.reviews, key) }
-		cx.Post(func() {
-			p.dir.Set(path.Dir(review.target))
-			p.open.Set(true)
-			p.load(p.dir.Get(), nil)
-		})
-	}
-
 	clip := v.clipboardActions(cx, s, feedback)
 	dimensions := func() string {
 		g := input.geometry()
@@ -178,8 +154,8 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		}
 		return toolbarButton("fullscreen", label, symbol, func() { input.blur(); desktop.ToggleFullScreen(cx) })
 	})
-	actions := displayActions(cx, s, original, feedback, mode, screens.menu(key.ViewOnly, resetViewport))
-	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly, v.ready.Get))
+	actions := displayActions(cx, s, v.original, feedback, v.frameMode, screens.menu(key.ViewOnly, resetViewport))
+	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly, v.ready))
 	identity := sessionInfo{profile: profile, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presentation: &presentation}
 
 	// Keep both the canvas and the file list mounted across width changes.
@@ -202,7 +178,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		return core.View{TestID: "info-backdrop", NoFocus: true, OnPress: func(core.PressEvent) { infoOpen.Set(false) },
 			Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0)}}
 	}}
-	waiting := core.Show{When: func() bool { return !v.ready.Get() }, Then: func(cx *core.Scope) core.Node {
+	waiting := core.Show{When: func() bool { return !v.ready() }, Then: func(cx *core.Scope) core.Node {
 		return v.firstFrameWait(cx, s)
 	}}
 	screen := core.View{Style: grow, Children: []core.Node{viewport, waiting}}
@@ -211,7 +187,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Children: []core.Node{screen, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
 	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
-		Children: []core.Node{fileReminder(cx, reminder, input.blur), content}}
+		Children: []core.Node{v.restoreFileReview(key, p), content}}
 	files := filesButton(p, key.ViewOnly, false)
 	menuOpen := core.NewSignal(cx, false)
 	var title core.Node
@@ -253,6 +229,6 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	}
 	// The gaps between buttons belong to the toolbar, too.
 	bar.OnMouseDown = func(core.MouseButtonEvent) { input.blur() }
-	bar.OnWheel = func(core.WheelEvent) {}
+	bar.OnWheel = func(core.WheelEvent) bool { return true }
 	return withSessionToolbar(cx, surface, bar, title, func() bool { return infoOpen.Get() || menuOpen.Get() })
 }

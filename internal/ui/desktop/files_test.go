@@ -211,7 +211,6 @@ func testLivePanel(t *testing.T, a *nsgotest.App, dir string) {
 	a.Press("id:upload")
 	a.Press("id:upload-file")
 	a.WaitFor("text:已完成", 10*time.Second)
-	a.Press("id:refresh")
 	a.WaitFor("role:button 中文,测试.bin", 5*time.Second)
 	a.Press("role:button 中文,测试.bin")
 	dst := filepath.Join(t.TempDir(), "download")
@@ -625,22 +624,29 @@ func TestInterruptedUploadsAfterAutoReconnect(t *testing.T) {
 	pressDesktopAction(a, "disconnect")
 }
 
-func TestInterruptedDownloadReminder(t *testing.T) {
-	if nsgotest.Target() != "" {
-		t.Skip("uses the headless file picker")
+func requireDesktopPicker(t *testing.T) {
+	t.Helper()
+	switch nsgotest.Target() {
+	case "", "macos", "windows", "linux":
+	default:
+		t.Skip("requires a simulated desktop file picker")
 	}
+}
+
+func TestInterruptedDownloadReminder(t *testing.T) {
+	requireDesktopPicker(t)
 	a, ln := mockLogin(t)
 	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	a.Press("id:advanced")
 	a.Press("id:connect")
 	p := testpeer.Accept(t, ln, 6)
 	a.WaitFor("id:files", 3*time.Second)
 	a.Press("id:files")
 	p.Request(7)
 	p.FT(14, 0, 1, "")
-	p.Request(1)
-	p.FT(2, 1, 0, "C:\\")
-	p.FT(2, 1, 0, string(make([]byte, 44))+"report")
-	p.FT(2, 0, 0, "")
+	listReport(p, 3)
 	a.WaitFor("role:button report", 3*time.Second)
 	a.Press("role:button report")
 	dst := filepath.Join(t.TempDir(), "report")
@@ -648,12 +654,33 @@ func TestInterruptedDownloadReminder(t *testing.T) {
 	a.Press("id:download")
 	p.Request(3)
 	p.Close()
-	a.WaitFor("id:connect", 3*time.Second)
-	a.Press("id:connect")
-	testpeer.Accept(t, ln, 6)
+	// The first retry disconnects before the user sees a desktop.
+	a.WaitFor("id:connection-stage", 3*time.Second)
+	p = testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:first-frame", 3*time.Second)
+	p.Close()
+	a.WaitFor("id:connection-stage", 3*time.Second)
+	if stage := a.Find("id:connection-stage").Text; !strings.Contains(stage, "1 个文件任务未完成") {
+		t.Fatalf("lost download reminder: %s", stage)
+	}
+	p = testpeer.Accept(t, ln, 6)
+	desktopFrame(p)
+	a.WaitFor("id:more-menu", 3*time.Second)
+	a.WaitForGone("id:first-frame", 3*time.Second)
 	a.WaitFor("text:1 个文件任务未完成，重连不会自动恢复。", 3*time.Second)
 	if a.Exists("id:panel") {
 		t.Fatal("interrupted download opened the file channel")
+	}
+	a.Press("id:dismiss-reminder")
+	p.Close()
+	a.WaitFor("id:connection-stage", 3*time.Second)
+	if strings.Contains(a.Find("id:connection-stage").Text, "未完成") {
+		t.Fatal("acknowledged reminder reappeared")
+	}
+	testpeer.Accept(t, ln, 6)
+	a.WaitFor("id:more-menu", 3*time.Second)
+	if a.Exists("id:dismiss-reminder") {
+		t.Fatal("acknowledged reminder carried over to a new connection")
 	}
 	pressDesktopAction(a, "disconnect")
 	a.WaitFor("id:connect", 3*time.Second)

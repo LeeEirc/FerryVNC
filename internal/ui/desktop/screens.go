@@ -19,11 +19,12 @@ type screenControls struct {
 	screens     *core.Signal[[]rfb.Screen]
 	ultraCount  *core.Signal[int]
 	switchUltra func(int)
-	selected    *core.Signal[*rfb.Screen] // nil means the entire desktop. ID 0 is valid.
+	monitorID   *core.Signal[*uint32]
+	selected    *core.Memo[*rfb.Screen]
 	follow      *core.Signal[bool]
 }
 
-func newScreenControls(cx *core.Scope, s *session.Session, area *core.Signal[core.Size], feedback *core.Signal[string]) screenControls {
+func newScreenControls(cx *core.Scope, s *session.Session, area *core.Signal[core.Size], feedback *core.Signal[string], monitorID *core.Signal[*uint32]) screenControls {
 	d := screenControls{
 		screens:    core.NewSignalFunc(cx, s.Screens(), slices.Equal[[]rfb.Screen]),
 		ultraCount: core.NewSignal(cx, s.UltraMonitors()),
@@ -34,8 +35,25 @@ func newScreenControls(cx *core.Scope, s *session.Session, area *core.Signal[cor
 			}
 			feedback.Set(fmt.Sprintf("已请求切换到显示器 %d", index+1))
 		},
-		selected: core.NewSignal[*rfb.Screen](cx, nil),
-		follow:   core.NewSignal(cx, false),
+		monitorID: monitorID,
+		follow:    core.NewSignal(cx, false),
+	}
+	// A reconnect can announce its layout after the first pixels. Only
+	// reuse the ID, never coordinates from the previous framebuffer.
+	d.selected = core.NewMemo(cx, func() *rfb.Screen {
+		id, screens := monitorID.Get(), d.screens.Get()
+		if id == nil || len(screens) < 2 {
+			return nil
+		}
+		for i := range screens {
+			if screens[i].ID == *id {
+				return &screens[i]
+			}
+		}
+		return nil
+	})
+	if len(d.screens.GetUntracked()) > 0 && d.selected.GetUntracked() == nil {
+		monitorID.Set(nil)
 	}
 	ctx := cx.Context()
 	go func() {
@@ -55,24 +73,15 @@ func newScreenControls(cx *core.Scope, s *session.Session, area *core.Signal[cor
 }
 
 func (d screenControls) applyLayout(next []rfb.Screen, ultraCount int, feedback *core.Signal[string]) {
+	hadLayout := len(d.screens.Get()) > 0
 	d.screens.Set(next)
 	d.ultraCount.Set(ultraCount)
 	if (len(next) != 1 || ultraCount > 1) && d.follow.Get() {
 		d.follow.Set(false)
 		feedback.Set("显示器布局已变化，已停止跟随窗口")
 	}
-	// Preserve the remote ID, even when the server reorders its records.
-	if old := d.selected.Get(); old != nil {
-		screens := d.screens.Get()
-		if len(screens) > 1 {
-			for i := range screens {
-				if screens[i].ID == old.ID {
-					d.selected.Set(&screens[i])
-					return
-				}
-			}
-		}
-		d.selected.Set(nil)
+	if (hadLayout || len(next) > 0) && d.selected.Get() == nil {
+		d.monitorID.Set(nil)
 	}
 }
 
@@ -199,7 +208,14 @@ func (d screenControls) monitorMenu(screens []rfb.Screen) base.Submenu {
 		Trigger: core.Group{text("显示器", 13, ink), row(4, core.Text{ContentFunc: current, Class: muted, Style: core.Style{FontSize: 12}}, icon(lucide.ChevronRight(), 13, muted))},
 	}
 	add := func(id, name string, screen *rfb.Screen) {
-		item := desktopMenuItem(id, name, func() { d.selected.Set(screen) })
+		item := desktopMenuItem(id, name, func() {
+			if screen == nil {
+				d.monitorID.Set(nil)
+				return
+			}
+			id := screen.ID
+			d.monitorID.Set(&id)
+		})
 		item.Style.Width = core.Pt(218)
 		item.Role = core.RoleMenuItemRadio
 		item.Checked = func() bool { return d.selected.Get() == screen }

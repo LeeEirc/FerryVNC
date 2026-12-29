@@ -290,11 +290,18 @@ func TestSessionWindows(t *testing.T) {
 			t.Fatalf("expected window action %q, got %v", want, commands)
 		}
 	}
+	menuAction := func(w *nsgotest.Surface, action string) {
+		t.Helper()
+		w.WaitFor("id:more-menu", timeout)
+		w.Press("id:more-menu")
+		// A window coming to the front may mount its menu on a later frame.
+		w.WaitFor("id:"+action, timeout)
+		w.Press("id:" + action)
+	}
 	refresh := func(w *nsgotest.Surface, peer testpeer.Peer) {
 		t.Helper()
-		w.WaitFor("id:more-menu", 4*time.Second)
-		w.Press("id:more-menu")
-		w.Press("id:refresh-screen")
+		menuAction(w, "refresh-screen")
+		w.WaitForGone("id:refresh-screen", timeout)
 		peer.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
 	}
 	first, p := connect("a", "工作室")
@@ -330,8 +337,7 @@ func TestSessionWindows(t *testing.T) {
 		t.Fatal("closing the center ended the app during a session")
 	}
 	windowAction(center, nsgotest.WindowHide)
-	first.Press("id:more-menu")
-	first.Press("id:show-center")
+	menuAction(first, "show-center")
 	windowAction(center, nsgotest.WindowOrderFront)
 	center.Close()
 	windowAction(center, nsgotest.WindowHide)
@@ -345,8 +351,7 @@ func TestSessionWindows(t *testing.T) {
 	}
 	windowAction(center, nsgotest.WindowHide)
 	refresh(second, q)
-	second.Press("id:more-menu")
-	second.Press("id:disconnect")
+	menuAction(second, "disconnect")
 	a.WaitUntil(timeout, func() bool { return len(a.Surfaces()) == 1 })
 	if _, err := q.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("disconnect left the second connection open: %v", err)

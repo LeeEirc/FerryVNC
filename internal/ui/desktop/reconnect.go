@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -161,16 +162,23 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		if err != nil {
 			return
 		}
-		started := time.Now()
 		<-s.Done()
+		ended := v.cx.Now()
 		s.Close()
 		v.cx.Post(func() {
 			cancel()
 			if v.active.Get().session != s {
 				return
 			}
-			ready := v.ready.Get()
-			v.ready.Set(false)
+			// Neither waiting for pixels nor tearing down a connection
+			// counts toward the stable desktop interval.
+			readyAt := v.readyAt.Get()
+			ready := !readyAt.IsZero()
+			var uptime time.Duration
+			if ready {
+				uptime = ended.Sub(readyAt)
+			}
+			v.readyAt.Set(time.Time{})
 			v.active.Set(activeDesktop{})
 			restart := v.pending
 			v.pending = nil
@@ -188,7 +196,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 				v.startSession(p, address, restart.options, 0, remember)
 				return
 			}
-			if next := retry.AfterDisconnect(s.Err(), time.Since(started)); auto && !v.disconnecting && next != 0 {
+			if next := retry.AfterDisconnect(s.Err(), uptime); auto && !v.disconnecting && next != 0 {
 				v.startSession(p, address, opt, next, remember && !ready)
 				return
 			}
@@ -203,12 +211,12 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 
 // The first submitted pixel update, not ServerInit, makes a device live.
 func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Signal[string]) {
-	if v.active.Get().session != s || v.disconnecting || v.ready.Get() {
+	if v.active.Get().session != s || v.disconnecting || v.ready() {
 		return
 	}
 	login := v.pending
 	v.pending = nil
-	v.ready.Set(true)
+	v.readyAt.Set(v.cx.Now())
 	if login != nil && login.unencryptedFallback {
 		feedback.Set("GnuTLS 不可用，本次 VNC 画面未加密")
 	}
@@ -293,6 +301,35 @@ func (v *viewer) disconnect(s *session.Session) {
 	}
 }
 
+// Mounting a new desktop does not acknowledge a reminder. A later
+// interruption in another window sharing this key supersedes it.
+func (v *viewer) restoreFileReview(key app.Profile, panel *filePanel) core.Node {
+	review := v.reviews[key]
+	if review == nil {
+		return nil
+	}
+	acknowledge := func() {
+		if v.reviews[key] == review {
+			delete(v.reviews, key)
+		}
+	}
+	if review.target == "" {
+		return fileReminder(panel.cx, review.message(), func() { panel.blur(); acknowledge() })
+	}
+	// Only the file panel can acknowledge a review with remote paths.
+	if !panel.s.FilesAvailable() {
+		return fileReminder(panel.cx, "上次文件操作待核对，请在支持文件传输的连接中查看。", panel.blur)
+	}
+	panel.review = *review
+	panel.onReviewed = acknowledge
+	panel.cx.Post(func() {
+		panel.dir.Set(path.Dir(review.target))
+		panel.open.Set(true)
+		panel.load(panel.dir.Get(), nil)
+	})
+	return nil
+}
+
 func (v *viewer) finishFiles(p app.Profile) {
 	panel := v.panel
 	v.panel = nil
@@ -300,9 +337,14 @@ func (v *viewer) finishFiles(p app.Profile) {
 		return
 	}
 	p = p.ReviewKey()
-	review := v.reviews[p]
-	if target, note := panel.s.EditReview(); target != "" {
-		review = fileReview{target: target, note: note}
+	var review fileReview
+	if previous := v.reviews[p]; previous != nil {
+		review = *previous
+	}
+	unfinished := review.unfinished
+	target, note := panel.s.EditReview()
+	if target != "" {
+		review.target, review.note = target, note
 	}
 	// An unconfirmed rename stops the file channel. Prefer its destination
 	// while retaining earlier temporary files from failures or cancellations.
@@ -321,12 +363,15 @@ func (v *viewer) finishFiles(p app.Profile) {
 			review.note = uploadNote(part, st.State == session.Unknown)
 		}
 	}
-	if review.unfinished != 0 || review.target != "" {
-		v.reviews[p] = review
-		msg := review.message()
-		if cause := v.msg.Get(); cause != "" {
-			msg = cause + "\n" + msg
-		}
-		v.msg.Set(msg)
+	if target != "" || review.unfinished != unfinished {
+		v.reviews[p] = &review
+	} else if review.target == "" && (v.disconnecting || unfinished == 0) {
+		// A previous reminder alone should not block an explicit close.
+		return
 	}
+	msg := review.message()
+	if cause := v.msg.Get(); cause != "" {
+		msg = cause + "\n" + msg
+	}
+	v.msg.Set(msg)
 }
