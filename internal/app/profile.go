@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
@@ -27,10 +28,11 @@ type Profile struct {
 	RememberPassword  bool           `json:",omitempty"`
 	PasswordPending   bool           `json:",omitempty"` // Opted in, awaiting a successful credential write.
 	TLS, Files        bool
-	ViewOnly          bool         `json:",omitempty"`
-	AutoReconnect     bool         `json:",omitempty"`
-	SeparateDownloads bool         `json:",omitempty"`
-	Proxy             proxy.Config `json:",omitzero"`
+	ViewOnly          bool                `json:",omitempty"`
+	AutoReconnect     bool                `json:",omitempty"`
+	SeparateDownloads bool                `json:",omitempty"`
+	Proxy             proxy.Config        `json:",omitzero"`
+	Display           display.Preferences `json:",omitzero"`
 }
 
 func (p Profile) webEndpoint() webvnc.Endpoint {
@@ -79,6 +81,9 @@ func (p Profile) DisplayAddress() string {
 
 // Validate checks a favorite without asking for either password.
 func (p Profile) Validate() error {
+	if err := p.Display.Validate(); err != nil {
+		return err
+	}
 	if _, err := p.Address(); err != nil {
 		return err
 	}
@@ -116,11 +121,15 @@ func (p Profile) favoriteKey() Profile {
 func (p Profile) ReviewKey() Profile {
 	p.Name = ""
 	p.AutoReconnect = false
+	p.Display = display.Preferences{}
 	return p.favoriteKey()
 }
 
 // Connection validates the settings and builds session-only options.
 func (p Profile) Connection(password, proxyPassword string) (string, session.Options, error) {
+	if err := p.Display.Validate(); err != nil {
+		return "", session.Options{}, err
+	}
 	address, err := p.Address()
 	if err != nil {
 		return "", session.Options{}, err
@@ -139,6 +148,6 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 	p = p.Normalized()
 	return address, session.Options{
 		Web: p.webEndpoint(), Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS, TLS: tlsConfig,
-		ViewOnly: p.ViewOnly, Files: p.Files, SeparateDownloads: p.SeparateDownloads,
+		ViewOnly: p.ViewOnly, Files: p.Files, SeparateDownloads: p.SeparateDownloads, Display: p.Display,
 	}, nil
 }

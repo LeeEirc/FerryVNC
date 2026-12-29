@@ -1,0 +1,153 @@
+package rfb
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"image"
+	"net"
+	"slices"
+	"testing"
+
+	"github.com/LeeEirc/FerryVNC/internal/h264"
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/LeeEirc/FerryVNC/internal/video"
+)
+
+func TestH264OptIn(t *testing.T) {
+	for _, kasm := range []bool{false, true} {
+		c := new(Conn)
+		c.negotiated.KasmVNC = kasm
+		list := func(codec video.Codec) []int32 {
+			b := c.appendEncodings(nil, EncodingQuality{Compression: 6, JPEG: -1, Preferred: codec})
+			ids := make([]int32, binary.BigEndian.Uint16(b[2:]))
+			if err := binary.Read(bytes.NewReader(b[4:]), binary.BigEndian, ids); err != nil {
+				t.Fatal(err)
+			}
+			return ids
+		}
+		base := list(video.Default)
+		if c.h264.advertised.Load() || slices.Contains(base, 50) || slices.Contains(base, 17) || slices.Contains(base, -1027) {
+			t.Fatal("video advertised by default")
+		}
+		got := list(video.H264)
+		want := base
+		if kasm && h264.Available() {
+			want = append(append([]int32{17}, base...), -1027)
+		} else if h264.Available() {
+			want = append([]int32{50}, base...)
+		}
+		if !slices.Equal(got, want) || c.h264.advertised.Load() != h264.Available() {
+			t.Fatalf("kasm %t: got %v want %v", kasm, got, want)
+		}
+		if kasm && h264.Available() {
+			if images := list(video.Tight); !slices.Equal(images, append(base, -1025)) {
+				t.Fatalf("did not restore Kasm image mode: %v", images)
+			}
+		}
+	}
+}
+
+func TestKasmH264Header(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		header       []byte
+		size, screen int
+		invalid      bool
+	}{
+		{"skip", []byte{3, 0}, 0, 0, false},
+		{"key", []byte{0, 0x10, 0, 1, 0xff, 1}, 255, 1, false},
+		{"predictive", []byte{255, 0x10, 1, 0, 0x80, 0x80, 1}, 16384, 256, false},
+		{"unknown", []byte{1, 0x20}, 0, 0, true},
+		{"truncated", []byte{1, 0x10, 0}, 0, 0, true},
+		{"bad flag", []byte{1, 0x10, 0, 2, 5}, 0, 0, true},
+		{"empty", []byte{1, 0x10, 0, 1, 0}, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s h264Stream
+			r := bufio.NewReader(bytes.NewReader(tc.header))
+			if _, _, err := s.kasmHeader(r); err == nil {
+				t.Fatal("accepted unadvertised Kasm video")
+			}
+			s.advertised.Store(true)
+			size, screen, err := s.kasmHeader(r)
+			if (err != nil) != tc.invalid || !tc.invalid && (size != tc.size || screen != tc.screen || r.Buffered() != 0) {
+				t.Fatalf("length %d, screen %d, error %v", size, screen, err)
+			}
+		})
+	}
+}
+
+func TestKasmH264MovingScreens(t *testing.T) {
+	if !h264.Available() {
+		t.Skip("local FFmpeg not available")
+	}
+	var s h264Stream
+	defer s.close()
+	red, split, _ := testpeer.H264Frames()
+	s.payload = red
+	for _, id := range []int{1, 2} {
+		if err := s.decode(image.Rect(0, 0, 2, 2), id, make([]byte, 16)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.payload = split
+	if err := s.decode(image.Rect(0, 2, 2, 4), 1, make([]byte, 16)); err != nil {
+		t.Fatal(err)
+	}
+	s.payload = red
+	if err := s.decode(image.Rect(0, 2, 4, 5), 1, make([]byte, 48)); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.contexts) != 2 || s.area != 16 {
+		t.Fatal("moving or resizing a Kasm screen leaked its decoder")
+	}
+}
+
+func TestH264ContextLifetime(t *testing.T) {
+	if !h264.Available() {
+		t.Skip("local FFmpeg not available")
+	}
+	var s h264Stream
+	s.advertised.Store(true)
+	defer s.close()
+	red, split, _ := testpeer.H264Frames()
+	area := func(i int) image.Rectangle { return image.Rect(i, 0, i+2, 2) }
+	decode := func(i int, src []byte) {
+		t.Helper()
+		s.payload = src
+		if err := s.decode(area(i), 0, make([]byte, 16)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 64 {
+		decode(i, red)
+	}
+	decode(0, split)
+	decode(64, red)
+	if len(s.contexts) != 64 || s.contexts[0].rect != area(2) || s.contexts[62].rect != area(0) || s.area != 64*4 {
+		t.Fatal("expected LRU eviction of rectangle 1")
+	}
+	reset := func(i int, flags byte) {
+		t.Helper()
+		_, err := s.header(bytes.NewReader([]byte{0, 0, 0, 0, 0, 0, 0, flags}), area(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reset(0, 1)
+	if len(s.contexts) != 63 || s.area != 63*4 {
+		t.Fatal("context reset did not remove exactly one rectangle")
+	}
+	decode(2, split)
+	reset(2, 2)
+	if len(s.contexts) != 0 || s.area != 0 {
+		t.Fatal("reset all kept native decoders")
+	}
+	decode(0, red)
+	s.close()
+	if err := s.decode(area(0), 0, make([]byte, 16)); !errors.Is(err, net.ErrClosed) {
+		t.Fatal(err)
+	}
+}

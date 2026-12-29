@@ -9,8 +9,73 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/launch"
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestKasmH264WindowLab(t *testing.T) {
+	dir := os.Getenv("FERRY_WEB_LAB")
+	if dir == "" || os.Getenv("FERRY_WEB_H264") != "1" {
+		t.Skip("requires a dedicated KasmVNC video lab")
+	}
+	testVideoWindow(t, dir, "kasm-h264", []string{"kasmvnc://127.0.0.1:18445", "--username", "ferry",
+		"--ca-file", filepath.Join(dir, "lab-ca.pem"), "--quality=smooth", "--max-fps=30", "--encoding=h264"})
+}
+
+func TestOpenH264WindowLab(t *testing.T) {
+	dir := os.Getenv("FERRY_WEB_LAB")
+	if dir == "" || os.Getenv("FERRY_WEB_RFB_H264") != "1" || os.Getenv("FERRY_WEB_INTERACTIVE") != "1" {
+		t.Skip("requires a dedicated Open H.264 video lab")
+	}
+	testVideoWindow(t, dir, "open-h264", []string{"ferryvnc://127.0.0.1:18446?quality=smooth&max-fps=30&encoding=h264"})
+}
+
+func testVideoWindow(t *testing.T, dir, screenshot string, args []string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := launch.Parse(args, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		c := newDeviceCenter(cx, nil, nil)
+		c.main = nil
+		c.newConnection()
+		c.fill(r.Profile)
+		c.password.Set(strings.TrimSpace(string(b)))
+		return c.view()
+	})
+	a.Press("id:connect")
+	a.WaitFor("id:more-menu", 8*time.Second)
+	a.WaitForGone("id:first-frame", 8*time.Second)
+	if r.Profile.Transport == "" {
+		// Draw the upstream example's RGB test bars on this test desktop.
+		a.MouseDown("id:canvas", core.MouseButtonLeft)
+		a.MouseUp("id:canvas", core.MouseButtonLeft)
+		a.Key("p")
+	}
+	pressDesktopAction(a, "frame-mode")
+	if !a.Find("id:mode-smooth").Props.Checked {
+		t.Fatal("missing launch quality")
+	}
+	a.Press("id:mode-smooth")
+	withSessionInfo(a, func() {
+		a.Press("id:protocol-diagnostics")
+		a.WaitUntil(3*time.Second, func() bool { return a.Find("id:frame-encoding").Text == "H.264" })
+		a.Press("id:video-details")
+		report := a.Find("id:frame-report").Text
+		if !strings.Contains(report, "H.264 解码  FFmpeg") || !strings.Contains(report, "设定上限  30 FPS") {
+			t.Fatal("missing video decoder or configured frame limit in diagnostics")
+		}
+		if nsgotest.Target() != "" {
+			a.ScrollIntoView("id:frame-report")
+			a.Screenshot(screenshot)
+		}
+	})
+}
 
 // Only target the dedicated loopback lab in scripts/webvnc-lab.
 func TestWebVNCWindow(t *testing.T) {

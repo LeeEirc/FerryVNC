@@ -2,7 +2,10 @@
 # Compile on the Docker host and draw only on the synthetic KasmVNC display.
 set -euo pipefail
 cd "$(dirname "$0")"
-name=ferryvnc-web-lab-kasm
+case ${2:-kasm} in
+    kasm|h264) name="ferryvnc-web-lab-${2:-kasm}" ;;
+    *) echo 'Expected kasm or h264 as the target' >&2; exit 2 ;;
+esac
 test "$(docker inspect -f '{{ index .Config.Labels "ferryvnc.lab" }}' "$name")" = webvnc
 case ${1:-on} in
     on)

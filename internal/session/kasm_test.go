@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
+	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 )
@@ -48,9 +49,19 @@ func TestKasmLogin(t *testing.T) {
 
 func kasmLab(t *testing.T) *Session {
 	t.Helper()
+	return kasmLabDisplay(t, "127.0.0.1:18444", display.Preferences{})
+}
+
+func kasmLabDisplay(t *testing.T, address string, prefs display.Preferences) *Session {
+	t.Helper()
+	return webLabSession(t, address, webvnc.KasmVNC, prefs)
+}
+
+func webLabSession(t *testing.T, address, transport string, prefs display.Preferences) *Session {
+	t.Helper()
 	dir := os.Getenv("FERRY_WEB_LAB")
 	if dir == "" || os.Getenv("FERRY_WEB_INTERACTIVE") != "1" {
-		t.Skip("requires disposable KasmVNC lab with interactive testing enabled")
+		t.Skip("requires disposable webvnc lab with interactive testing enabled")
 	}
 	read := func(name string) []byte {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -59,29 +70,92 @@ func kasmLab(t *testing.T) *Session {
 		}
 		return data
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(read("lab-ca.pem")) {
-		t.Fatal("missing test CA")
+	opt := Options{Display: prefs, Password: strings.TrimSpace(string(read("password")))}
+	if transport != "" {
+		opt.Web = webvnc.Endpoint{Transport: transport, Path: "/websockify"}
 	}
-	s, err := Dial(t.Context(), "127.0.0.1:18444", Options{
-		Web: webvnc.Endpoint{Transport: webvnc.KasmVNC}, TLS: &tls.Config{RootCAs: roots},
-		User: "ferry", Password: strings.TrimSpace(string(read("password"))),
-	})
+	if transport == webvnc.KasmVNC {
+		opt.User = "ferry"
+	}
+	if transport == webvnc.KasmVNC || transport == "wss" {
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(read("lab-ca.pem")) {
+			t.Fatal("missing test CA")
+		}
+		opt.TLS = &tls.Config{RootCAs: roots}
+	}
+	s, err := Dial(t.Context(), address, opt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
 	desktop := matrixDesktop{session: s}
 	desktop.next(t, 0, false)
-	if !s.Negotiated().KasmVNC || s.FilesAvailable() || s.Transport() != webvnc.KasmVNC {
-		t.Fatal("unexpected KasmVNC capabilities")
+	if s.Negotiated().KasmVNC != (transport == webvnc.KasmVNC) || s.FilesAvailable() || s.Transport() != transport {
+		t.Fatal("unexpected lab session capabilities")
 	}
 	return s
+}
+
+func TestKasmH264Lab(t *testing.T) {
+	if os.Getenv("FERRY_WEB_H264") != "1" {
+		t.Skip("requires a dedicated KasmVNC video lab")
+	}
+	if !h264.Available() {
+		t.Fatal("FFmpeg shared libraries required")
+	}
+	prefs := display.Preferences{Quality: display.Smooth, MaxFPS: 30, Encoding: "h264"}
+	s := kasmLabDisplay(t, "127.0.0.1:18445", prefs)
+	desktop := matrixDesktop{session: s}
+	testKasmEcho(t, s)
+	testKasmResize(t, s)
+	// Exercise inter-frame references, not just full-screen refreshes.
+	before := s.VideoStatus()
+	for i := range 24 {
+		s.TakeFrameUpdates()
+		key := uint32('a' + i)
+		if i%12 == 11 {
+			key = 0xff0d
+		}
+		s.Key(key, true)
+		s.Key(key, false)
+		desktop.next(t, 0, false)
+		if primary, _ := s.VideoStatus().Encodings(); primary != "H.264" {
+			t.Fatalf("unexpected codec on delta update %d: %s", i, primary)
+		}
+	}
+	after := s.VideoStatus()
+	t.Logf("typing: %d decoded updates, %d bytes", after.Updates-before.Updates, after.Bytes-before.Bytes)
+	for i := range 4 {
+		if i > 0 {
+			desktop.next(t, 0, true)
+		}
+		status := s.VideoStatus()
+		primary, others := status.Encodings()
+		t.Logf("update %d: %s, other encodings %v, %d bytes total, %v decode", i, primary, others, status.Bytes, status.Decode)
+		if primary != "H.264" || status.Preferred != "H.264" || status.Interval != time.Second/30 {
+			t.Fatal("missing AVC video or wrong frame policy")
+		}
+	}
+	for _, p := range []display.Preferences{{Quality: display.HighDefinition}, prefs} {
+		s.SetVideoPolicy(p.InitialQuality(), false)
+		desktop.next(t, 0, true)
+		desktop.next(t, 0, true)
+		primary, _ := s.VideoStatus().Encodings()
+		if (primary == "H.264") != (p.Encoding == "h264") {
+			t.Fatalf("codec transition to %q yielded %s", p.Encoding, primary)
+		}
+	}
 }
 
 // The dedicated lab runs xterm -e cat on a synthetic X display.
 func TestKasmInputLab(t *testing.T) {
 	s := kasmLab(t)
+	testKasmEcho(t, s)
+}
+
+func testKasmEcho(t *testing.T, s *Session) {
+	t.Helper()
 	desktop := matrixDesktop{session: s}
 	s.Pointer(177, 165, 0)
 	desktop.next(t, 0, true)
@@ -110,6 +184,11 @@ func TestKasmInputLab(t *testing.T) {
 
 func TestKasmResizeLab(t *testing.T) {
 	s := kasmLab(t)
+	testKasmResize(t, s)
+}
+
+func testKasmResize(t *testing.T, s *Session) {
+	t.Helper()
 	w, h := s.Size()
 	start := image.Pt(w, h)
 	desktop := matrixDesktop{session: s}
@@ -172,19 +251,27 @@ func TestKasmColorsLab(t *testing.T) {
 	if os.Getenv("FERRY_WEB_PATTERN") != "1" {
 		t.Skip("requires the test pattern on the isolated desktop")
 	}
-	s := kasmLab(t)
+	address := "127.0.0.1:18444"
+	hd := display.Preferences{Quality: display.HighDefinition}
+	policies := []display.Preferences{hd, {Quality: display.Smooth}, hd}
+	if os.Getenv("FERRY_WEB_H264") == "1" {
+		address = "127.0.0.1:18445"
+		policies = []display.Preferences{{Encoding: "h264", MaxFPS: 30}}
+	}
+	s := kasmLabDisplay(t, address, policies[0])
 	desktop := matrixDesktop{session: s}
 	const width, height = 400, 336
-	for _, mode := range []display.Mode{display.HighDefinition, display.Smooth, display.HighDefinition} {
-		s.SetVideoPolicy(mode.Quality(), false)
+	for _, prefs := range policies {
+		s.SetVideoPolicy(prefs.InitialQuality(), false)
 		// An update using the previous settings may already be in flight.
 		desktop.next(t, 0, true)
 		desktop.next(t, 0, true)
 		primary, others := s.VideoStatus().Encodings()
-		lossless := mode == display.HighDefinition
-		if lossless && primary != "Tight QOI" ||
-			!lossless && primary != "Tight WebP" && !slices.Contains(others, "Tight WebP") {
-			t.Fatalf("unexpected codecs for %v: %s, %v", mode, primary, others)
+		lossless := prefs == hd
+		if prefs.Encoding == "h264" && primary != "H.264" ||
+			lossless && primary != "Tight QOI" ||
+			prefs.Quality == display.Smooth && primary != "Tight WebP" && !slices.Contains(others, "Tight WebP") {
+			t.Fatalf("unexpected codecs for %v: %s, %v", prefs, primary, others)
 		}
 		var sum int
 		s.Frame(func(p []byte, w, h int) {

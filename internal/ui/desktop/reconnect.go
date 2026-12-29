@@ -84,6 +84,7 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options,
 // A login can span several attempts. Only its first displayed desktop can
 // save the entered password, even if the retry counter resets later.
 func (v *viewer) startSession(p app.Profile, address string, opt session.Options, retry app.Retry, remember bool) {
+	opt.Display.Quality = v.frameMode.GetUntracked()
 	ctx, cancel := context.WithCancel(v.life)
 	v.cancel = cancel
 	v.target = p

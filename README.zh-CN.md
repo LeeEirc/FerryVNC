@@ -25,7 +25,7 @@ FerryVNC 是一款原生多窗口 VNC 客户端。你可以在同一个应用里
 - **[并排操作多个桌面](docs/GUIDE.md#远程桌面)** — 每个会话都有独立窗口，可分别设置缩放方式和画质。多个会话同时可见时，剪贴板会暂停自动同步，你仍可在目标窗口手动收发文本。
 - **[从资产页面或脚本直达桌面](docs/GUIDE.md#命令行与连接链接)** — 点击资产页面上的 `ferryvnc://` 链接，或在脚本中指定地址或已保存的设备名，即可跳过设备中心，直接打开会话。
 - **[边传文件，边操作桌面](docs/GUIDE.md#文件传输)** — 在兼容的 UltraVNC 和 x11vnc 上，可固定文件侧栏，批量上传或下载文件和文件夹。收起侧栏后传输继续，上传时优先发送键鼠操作。
-- **[自适应画质](docs/GUIDE.md#画面模式)** — 快速滚动或拖动窗口时，「自动」模式根据网络和解码负载调整帧率与压缩方式。画面静止约 3 秒后，客户端会按需请求无损刷新，恢复文字细节。
+- **[自适应画质](docs/GUIDE.md#画面模式)** — 默认设置下，客户端根据网络和解码负载调整帧率与压缩方式。画面静止约 3 秒后，客户端会按需请求无损刷新，恢复文字细节。
 - **[在会话窗口排查问题](docs/GUIDE.md#连接进度与重试)** — 连接失败时可查看出错阶段和认证协商详情，在原窗口重试。画面卡顿时可查看实际编码、帧率，以及数据读取、解码和渲染提交各自的耗时。
 
 ## 连接示例
@@ -35,9 +35,16 @@ FerryVNC 是一款原生多窗口 VNC 客户端。你可以在同一个应用里
 ```sh
 ferryvnc 192.0.2.10:5900
 ferryvnc --device "测试机"
+ferryvnc --device "测试机" --quality smooth --max-fps 30 --encoding tight
+ferryvnc 'ferryvnc://alice@192.0.2.10?quality=smooth&max-fps=30&encoding=tight'
 ferryvnc wss://gateway.example.com/websockify
 ferryvnc --protocol kasmvnc https://desktop.example.com --username alice
+ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fps 30
 ```
+
+在设备的「高级选项」中可保存[画面模式、帧率上限和首选编码](docs/GUIDE.md#画面偏好)。命令行参数只覆盖本次会话指定的选项，实际编码由服务端选择。
+
+支持 RFB Open H.264 的服务器和启用 AVC 软件编码的独立 KasmVNC 可选用 [H.264 视频](docs/GUIDE.md#h264-视频)。客户端按需加载本机 FFmpeg 动态库，保留普通 VNC 编码作为回退。暂不支持 Apple「屏幕共享」的原生高性能模式。
 
 脚本可通过 `FERRYVNC_PASSWORD` 为本次启动传入密码。浏览器或其他应用可通过 `ferryvnc://alice@192.0.2.10:5900` 打开临时会话。链接不接受密码，也不会读取环境变量或已保存的密码。
 

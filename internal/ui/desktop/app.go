@@ -3,6 +3,7 @@ package desktop
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
@@ -82,6 +83,7 @@ type connectionDraft struct {
 	proxy                               proxyForm
 	name, host, port, user, password    *core.Signal[string]
 	transport, webPath                  *core.Signal[string]
+	quality, maxFPS, encoding           *core.Signal[string]
 	ca                                  *core.Signal[string]
 	auth                                *core.Signal[rfb.AuthMode]
 	tls, files, viewOnly, autoReconnect *core.Signal[bool]
@@ -95,6 +97,7 @@ func newDraft(cx *core.Scope) connectionDraft {
 		proxy: newProxyForm(cx),
 		name:  core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
 		transport: core.NewSignal(cx, ""), webPath: core.NewSignal(cx, ""),
+		quality: core.NewSignal(cx, ""), maxFPS: core.NewSignal(cx, ""), encoding: core.NewSignal(cx, ""),
 		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
 		ca:   core.NewSignal(cx, ""),
 		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
@@ -119,6 +122,7 @@ func (c *deviceCenter) profile() app.Profile {
 	p := app.Profile{
 		Name: c.name.Get(), Host: c.host.Get(), Port: c.port.Get(), User: c.user.Get(), TLS: c.tls.Get(), Files: c.files.Get(),
 		Transport: c.transport.Get(), WebPath: c.webPath.Get(),
+		Display:  c.displayDraft(),
 		Auth:     c.auth.Get(),
 		ViewOnly: c.viewOnly.Get(), AutoReconnect: c.autoReconnect.Get(),
 		Proxy:             c.proxy.config(),
@@ -168,6 +172,13 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.port.Set(p.Port)
 	c.transport.Set(p.Transport)
 	c.webPath.Set(p.WebPath)
+	c.quality.Set(string(p.Display.Quality))
+	c.encoding.Set(p.Display.Encoding)
+	fps := ""
+	if p.Display.MaxFPS != 0 {
+		fps = strconv.Itoa(p.Display.MaxFPS)
+	}
+	c.maxFPS.Set(fps)
 	c.user.Set(p.User)
 	c.auth.Set(p.Auth)
 	c.tls.Set(p.TLS)
@@ -176,7 +187,8 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.autoReconnect.Set(p.AutoReconnect)
 	c.files.Set(p.Files)
 	c.proxy.load(p.Proxy)
-	c.advanced.Set(p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto || p.TLS || p.CAPEM != "" || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
+	c.advanced.Set(p.Display != (display.Preferences{}) || p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto ||
+		p.TLS || p.CAPEM != "" || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
 	c.separateDownloads.Set(p.Files && p.SeparateDownloads)
 	c.retryWithoutFiles.Set(false)
 	c.password.Set("")
@@ -266,7 +278,7 @@ func (c *deviceCenter) submit() {
 // method requires it. An explicitly supplied empty CLI password stays empty.
 func (v *viewer) beginSession(p app.Profile, address string, opt session.Options, supplied bool) {
 	// Only automatic retries of this login keep local display choices.
-	v.frameMode.Set(display.Auto)
+	v.frameMode.Set(p.Display.Quality)
 	v.original.Set(false)
 	v.monitorID.Set(nil)
 	v.passwordSaved = nil

@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -68,7 +69,8 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 			return primary(button("connect", "连接", nil, c.submit))
 		}))
 	}
-	actions.Style.Margin.Top = 4
+	actions.Style.Margin = core.Edges{Left: 24, Right: 24, Top: 10, Bottom: 16}
+	actions.Style.FlexShrink = core.NoShrink
 	status := core.Dynamic(func(*core.Scope) core.Node {
 		if c.busy.Get() {
 			return core.Text{TestID: "connection-stage", Class: muted, Style: hintType, ContentFunc: c.connectionStage}
@@ -88,8 +90,12 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 			}},
 		}}
 	})
-	form := core.View{TestID: "connection-form", Class: glassSurface, Style: core.Style{
-		Gap: 14, Padding: core.All(24), MinHeight: core.Pct(100),
+	fields := core.View{StyleFunc: func() core.Style {
+		style := core.Style{Gap: 14, Padding: core.Edges{Left: 24, Right: 24, Top: 24, Bottom: 4}}
+		if c.advanced.Get() {
+			style.Gap, style.Padding.Top = 8, 18
+		}
+		return style
 	}, Children: []core.Node{
 		title, row(12, labeled("名称", name), c.transportPicker()), row(12, labeled("主机", host), portField),
 		core.Show{When: func() bool { return c.transport.Get() != "" }, Then: c.webPathField},
@@ -99,9 +105,15 @@ func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 			core.Dynamic(c.advancedButton),
 			core.Show{When: c.advanced.Get, Then: c.advancedOptions, Else: c.authHintText},
 		}},
-		status, actions,
 	}}
-	return core.Scroll{Style: grow, Children: []core.Node{form}}
+	// Keep the action row and validation feedback visible even when all
+	// advanced fields are expanded on a short display.
+	return core.View{TestID: "connection-form", Class: glassSurface, Style: grow, Children: []core.Node{
+		core.Scroll{Style: grow, Children: []core.Node{fields}},
+		core.Scroll{Style: core.Style{MaxHeight: core.Pct(30), Margin: core.Edges{Left: 24, Right: 24}}, Children: []core.Node{status}},
+		core.View{Class: "bg-border", Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink}},
+		actions,
+	}}
 }
 
 // Stack narrow fields without remounting inputs on resize.
@@ -136,6 +148,9 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 		if c.autoReconnect.Get() {
 			label += " · 自动重连"
 		}
+		if p := c.displayDraft(); p != (display.Preferences{}) && p.Validate() == nil {
+			label += " · " + displaySummary(p)
+		}
 	}
 	show := buttonBase("advanced", label, func() { c.advanced.Set(!c.advanced.Get()) })
 	show.Children = []core.Node{icon(chevron, 16, ""), core.Text{
@@ -151,9 +166,10 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 }
 
 func (c *deviceCenter) advancedOptions(cx *core.Scope) core.Node {
-	return core.View{Style: core.Style{Gap: 10, Margin: core.Edges{Bottom: 8}}, Children: []core.Node{
+	return core.View{Style: core.Style{Gap: 7}, Children: []core.Node{
 		core.Dynamic(c.proxyOptions),
 		core.Show{When: c.isKasmVNC, Then: c.kasmAuthOptions, Else: c.authOptions},
+		c.displayFields(),
 		core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
 			row(22, toggle("view-only", "只读查看", c.viewOnly, c.busy.Get), toggle("auto-reconnect", "自动重连", c.autoReconnect, c.busy.Get)),
 			core.Show{When: c.autoReconnect.Get, Then: func(*core.Scope) core.Node {

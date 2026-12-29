@@ -37,7 +37,7 @@ func TestFixedFrameRates(t *testing.T) {
 			now = now.Add(time.Second / 10)
 		}
 		if r.Interval() != time.Second/time.Duration(fps) {
-			t.Errorf("mode %d: interval %v, want %d FPS", mode, r.Interval(), fps)
+			t.Errorf("mode %q: interval %v, want %d FPS", mode, r.Interval(), fps)
 		}
 	}
 }

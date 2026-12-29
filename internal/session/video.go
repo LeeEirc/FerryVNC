@@ -7,6 +7,7 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 // Allow the initial refresh plus two follow-ups for in-flight JPEG and
@@ -198,9 +199,10 @@ func (s *Session) planVideo() videoBatch {
 	}
 	if v.desired != v.sent {
 		b.change = true
-		if v.desired.JPEG >= 0 {
+		// Removing JPEG hints does not make an active H.264 encoder lossless.
+		if v.desired.JPEG >= 0 || s.conn.PreferredEncoding(v.desired) == video.H264 {
 			v.repairsLeft = 0
-		} else if v.sent.JPEG >= 0 {
+		} else if v.sent.JPEG >= 0 || s.conn.PreferredEncoding(v.sent) == video.H264 {
 			v.repairsLeft = maxLosslessRepairs
 			v.covered = image.Rectangle{}
 		}

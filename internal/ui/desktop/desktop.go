@@ -66,7 +66,9 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		view := viewportState()
 		view.ScrollX, view.ScrollY = float32(scrollX.Get()), float32(scrollY.Get())
 		env := cx.Env()
-		return renderSettings{view: view, mode: v.frameMode.Get(), floor: backgroundInterval(env.Lifecycle(), env.Minimized(), env.WindowFocused())}
+		prefs := profile.Display
+		prefs.Quality = v.frameMode.Get()
+		return renderSettings{view: view, prefs: prefs, floor: backgroundInterval(env.Lifecycle(), env.Minimized(), env.WindowFocused())}
 	}, func(next renderSettings) {
 		select {
 		case <-settings:
@@ -155,7 +157,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		}
 		return toolbarButton("fullscreen", label, symbol, func() { input.blur(); desktop.ToggleFullScreen(cx) })
 	})
-	actions := displayActions(cx, s, v.original, feedback, v.frameMode, screens.menu(key.ViewOnly, resetViewport))
+	actions := displayActions(cx, s, v.original, feedback, v.frameMode, profile.Display.MaxFPS, screens.menu(key.ViewOnly, resetViewport))
 	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly, v.ready))
 	identity := sessionInfo{profile: profile, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presentation: &presentation}
 

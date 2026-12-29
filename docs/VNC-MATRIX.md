@@ -125,11 +125,13 @@ for mode in ws wss kasmvnc; do
     FERRY_MATRIX_PASSWORD_FILE="$lab/password" FERRY_MATRIX_CA_FILE="$lab/lab-ca.pem" \
     go test -count=1 -v -run '^TestVNCServerMatrix$' ./internal/session || break
 done
-FERRY_WEB_LAB="$lab" go test -count=1 -run '^TestWebGatewayReconnectLab$' ./internal/app
+FERRY_WEB_LAB="$lab" go test -count=1 -run '^TestWebGateway(Reconnect|VideoFallback)Lab$' ./internal/app
 FERRY_WEB_LAB="$lab" go test -count=1 -run '^TestWebVNCWindow$' ./internal/ui/desktop
 ```
 
 重连测试在三种连接收到首帧后分别关闭底层连接，检查重试策略并重新拨号读取画面。窗口测试用模拟 UI 驱动连接真实服务端，覆盖 CLI 密码、链接手动登录、会话首帧和关闭。测试对系统链接单独注入实验 CA 来模拟系统信任，链接本身不能指定 CA。
+
+本机有 FFmpeg 时，回退测试还会对上述三个常规端点请求 H.264，核对服务端使用备用编码且两次连接均保留 24 FPS 上限。启用视频的测试分别使用 18445 端口的 [KasmVNC AVC](../scripts/webvnc-lab/README.md#h264-视频测试) 和 18446 至 18448 端口的 [LibVNCServer Open H.264](../scripts/webvnc-lab/README.md#标准-open-h264-测试)。
 
 仅在专用容器中开启交互测试。请保持虚拟桌面上的 xterm 获得焦点。下面的用例会发送测试按键和鼠标位置、调整并恢复桌面分辨率，以及让第二个客户端加入和离开同一桌面。另见[剪贴板与彩色图案测试](../scripts/webvnc-lab/README.md#剪贴板与彩色图案测试)。
 

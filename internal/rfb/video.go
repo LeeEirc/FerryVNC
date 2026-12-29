@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
@@ -18,6 +19,9 @@ type EncodingQuality = video.Quality
 // stronger evidence than a server banner or a desktop name, neither of
 // which grants any additional protocol or authentication capabilities.
 func (c *Conn) PreferredEncoding(q EncodingQuality) video.Codec {
+	if q.Preferred == video.H264 && !h264.Available() {
+		q.Preferred = video.Default
+	}
 	switch {
 	case q.Preferred != video.Default:
 		return q.Preferred
@@ -46,7 +50,10 @@ func subsampling(chroma video.Chroma) int32 {
 	return 0
 }
 
-var pixelCodes = [...]int32{video.Tight: 7, video.ZRLE: 16, video.Zlib: 6, video.Hextile: 5, video.Raw: 0, video.RRE: 2}
+var pixelCodes = [...]int32{
+	video.Tight: 7, video.ZRLE: 16, video.Zlib: 6, video.Hextile: 5, video.Raw: 0, video.RRE: 2,
+	video.H264: encodingOpenH264,
+}
 
 // SetEncodings replaces the complete preference list, including extensions.
 // Keep the same pixel format and all decoder histories across changes.
@@ -66,6 +73,19 @@ func (c *Conn) appendEncodings(dst []byte, q EncodingQuality) []byte {
 	// Promote a single codec without removing fallbacks or moving CopyRect
 	// ahead of pixel encodings. Do not send a second SetPixelFormat.
 	first := pixelCodes[c.PreferredEncoding(q)]
+	if first == encodingOpenH264 {
+		if c.negotiated.KasmVNC {
+			// KasmVNC uses its own packet format and a separate AVC
+			// encoder selector. Do not send these to ordinary RFB peers.
+			first = encodingKasmVideo
+			prefs = append(prefs, kasmStreamingAVCSoftware)
+		}
+		prefs = append(prefs, first)
+		// Keep accepting in-flight video after a preference change.
+		c.h264.advertised.Store(true)
+	} else if c.negotiated.KasmVNC && c.h264.advertised.Load() {
+		prefs = append(prefs, kasmStreamingImages)
+	}
 	for i, id := range prefs {
 		if id == first {
 			copy(prefs[1:i+1], prefs[:i])
@@ -93,10 +113,14 @@ func (c *Conn) appendEncodings(dst []byte, q EncodingQuality) []byte {
 	return dst
 }
 
+func validQuality(q EncodingQuality) bool {
+	return q.Compression >= 0 && q.Compression <= 9 && q.JPEG >= -1 && q.JPEG <= 9 &&
+		q.Preferred <= video.H264 && q.Fine >= 0 && q.Fine <= 100 &&
+		(q.Chroma == "" || subsampling(q.Chroma) != 0) && (q.JPEG >= 0 || q.Fine == 0 && q.Chroma == "")
+}
+
 func (c *Conn) SetEncodingQuality(q EncodingQuality) error {
-	if c.filesOnly || q.Compression < 0 || q.Compression > 9 || q.JPEG < -1 || q.JPEG > 9 ||
-		q.Preferred > video.RRE || q.Fine < 0 || q.Fine > 100 ||
-		q.Chroma != "" && subsampling(q.Chroma) == 0 || q.JPEG < 0 && (q.Fine != 0 || q.Chroma != "") {
+	if c.filesOnly || !validQuality(q) {
 		return errors.New("rfb: invalid framebuffer encoding settings")
 	}
 	c.tx.Lock()
@@ -130,7 +154,7 @@ func (r *videoReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-var encodingNames = [...]string{"Raw", "CopyRect", "RRE", "Hextile", "Zlib", "Tight", "Tight JPEG", "ZRLE", "Tight WebP", "Tight QOI"}
+var encodingNames = [...]string{"Raw", "CopyRect", "RRE", "Hextile", "Zlib", "Tight", "Tight JPEG", "ZRLE", "Tight WebP", "Tight QOI", "H.264"}
 
 type pixelCounts [len(encodingNames)]uint64
 
@@ -156,6 +180,8 @@ func (a *pixelCounts) add(code int32, mode byte, pixels int) {
 		}
 	case 16:
 		index = 7
+	case encodingOpenH264, encodingKasmVideo:
+		index = 10
 	default:
 		return
 	}
@@ -181,6 +207,7 @@ func (s FrameStats) AddAreas(a *video.Areas) {
 	a[video.Zlib] += s.latest[4]
 	a[video.Tight] += s.latest[5] + s.latest[6] + s.latest[8] + s.latest[9]
 	a[video.ZRLE] += s.latest[7]
+	a[video.H264] += s.latest[10]
 }
 
 // Encodings returns the largest encoding by area in the last pixel update,

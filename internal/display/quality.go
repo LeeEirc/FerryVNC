@@ -81,6 +81,7 @@ const QualityIdle = 3 * time.Second
 // through two JPEG levels only during sustained, large screen changes.
 type QualityController struct {
 	mode         Mode
+	preferred    video.Codec
 	level, trend int
 	last         time.Time
 	window       qualityWindow
@@ -97,28 +98,30 @@ type qualityWindow struct {
 }
 
 func NewQualityController(mode Mode) QualityController {
-	return QualityController{mode: mode}
+	return Preferences{Quality: mode}.Controller()
 }
 
 func (q *QualityController) current() Quality {
+	quality := q.mode.Quality()
 	switch q.level {
 	case 1:
-		return Smooth.Quality()
+		quality = Smooth.Quality()
 	case 2:
 		// Keep automatic JPEG quality above the explicit data saver setting.
-		return Quality{Compression: 6, JPEG: 6, Fine: 75, Chroma: video.Half}
-	default:
-		quality := q.mode.Quality()
-		quality.Preferred = q.codec.active
-		return quality
+		quality = Quality{Compression: 6, JPEG: 6, Fine: 75, Chroma: video.Half}
 	}
+	quality.Preferred = q.preferred
+	if q.preferred == video.Default && q.level == 0 {
+		quality.Preferred = q.codec.active
+	}
+	return quality
 }
 
 // Idle allows a timer to restore sharp text even if the server has stopped
 // sending updates. A stale timer cannot interrupt a new burst of activity.
 func (q *QualityController) Idle(now time.Time) Quality {
 	if q.mode == Auto && now.Sub(q.last) >= QualityIdle {
-		*q = NewQualityController(Auto)
+		*q = QualityController{preferred: q.preferred}
 	}
 	return q.current()
 }
@@ -171,7 +174,7 @@ func (q *QualityController) adjust(elapsed time.Duration) {
 		w.large >= 2 && w.work >= elapsed/2)
 	behind := w.behind*3 >= w.frames && (work >= 8*time.Millisecond || rate >= 2<<20)
 	busy := behind || work >= 20*time.Millisecond || w.rtt >= 50*time.Millisecond
-	if q.level == 0 && q.codec.observe(q.last, w, moving, busy, rate) {
+	if q.preferred == video.Default && q.level == 0 && q.codec.observe(q.last, w, moving, busy, rate) {
 		q.trend = 0
 		return
 	}

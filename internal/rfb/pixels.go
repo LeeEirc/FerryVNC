@@ -26,17 +26,21 @@ type pixelDecoder struct {
 // recycle exchanges a completed full-screen rectangle for the previous frame.
 func (d *pixelDecoder) recycle(pix []byte) { d.pixels = pix }
 
+func (d *pixelDecoder) buffer(n int) []byte {
+	if cap(d.pixels) < n {
+		d.pixels = make([]byte, n)
+	}
+	d.pixels = d.pixels[:n]
+	return d.pixels
+}
+
 // The caller validates the rectangle against the framebuffer and consumes
 // the result before the next decode. Partial rectangles are never published.
 func (d *pixelDecoder) decode(r *bufio.Reader, encoding int32, w, h int, decodeJPEG JPEGDecoder) ([]byte, error) {
 	if !validSize(w, h) {
 		return nil, invalid("invalid pixel rectangle %dx%d", w, h)
 	}
-	if cap(d.pixels) < 4*w*h {
-		d.pixels = make([]byte, 4*w*h)
-	}
-	d.pixels = d.pixels[:4*w*h]
-	p := pixelRect{d.pixels, w, h, 4 * w}
+	p := pixelRect{d.buffer(4 * w * h), w, h, 4 * w}
 	var err error
 	switch encoding {
 	case 0:

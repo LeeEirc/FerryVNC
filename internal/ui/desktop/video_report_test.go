@@ -73,6 +73,25 @@ func TestVideoReportJPEG(t *testing.T) {
 	})
 }
 
+func TestVideoLimitReport(t *testing.T) {
+	for _, tc := range []struct {
+		limit, current, background int
+		reason                     string
+	}{
+		{24, 24, 0, ""}, {24, 15, 0, "自动调节中"}, {30, 10, 10, "窗口未聚焦"},
+		{10, 2, 2, "后台限帧"}, {1, 1, 2, ""}, {30, 10, 0, ""},
+	} {
+		var floor time.Duration
+		if tc.background != 0 {
+			floor = time.Second / time.Duration(tc.background)
+		}
+		got := limitReport(tc.limit, time.Second/time.Duration(tc.current), floor)
+		if _, reason, _ := strings.Cut(got, " · "); reason != tc.reason {
+			t.Errorf("limit report %q, expected reason %q", got, tc.reason)
+		}
+	}
+}
+
 func TestVideoReportSameTick(t *testing.T) {
 	var m sessionMetrics
 	var p presentationStats

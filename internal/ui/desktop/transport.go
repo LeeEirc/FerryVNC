@@ -8,7 +8,6 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
 func (c *deviceCenter) isKasmVNC() bool { return c.transport.Get() == webvnc.KasmVNC }
@@ -105,34 +104,12 @@ func transportName(mode string) string {
 }
 
 func (c *deviceCenter) transportPicker() core.View {
-	current := func() string { return transportName(c.transport.Get()) }
-	style := buttonBase("", "", nil).Style
-	style.JustifyContent, style.Height = core.JustifySpaceBetween, core.Pt(34)
-	picker := base.Select{
-		TestID: "transport", LabelFunc: func() string { return "传输协议，" + current() },
-		Disabled: c.busy.Get, Value: func() *string { s := c.transport.Get(); return &s },
-		Items: func() []base.SelectItem {
-			return []base.SelectItem{
-				{Value: "", Title: "TCP"}, {Value: "ws", Title: "WS"},
-				{Value: "wss", Title: "WSS"}, {Value: webvnc.KasmVNC, Title: "KasmVNC"},
-			}
-		},
-		OnChange: func(value *string) {
-			if value != nil {
-				c.setTransport(*value)
-			}
-		},
-		Class: "bg-inset hover:bg-surface-hover text-text", Style: style,
-		Trigger:    core.Group{core.Text{TestID: "transport-current", ContentFunc: current, Style: fieldLabelType}, icon(lucide.ChevronsUpDown(), 14, muted)},
-		PopupClass: glassSurface, PopupStyle: glassPopup(5, 10), Margin: 8,
-		ItemClass: "text-text hover:bg-surface-hover focus:bg-secondary", ItemStyle: menuItemStyle(),
-		RenderItem: func(entry base.SelectEntry) core.Node {
-			return core.Group{text(entry.Title, 13, ink), menuCheck(func() bool { return c.transport.Get() == entry.Value })}
-		},
-	}
-	return core.View{Style: core.Style{Gap: 5, Width: core.Pt(118)}, Children: []core.Node{
-		core.Text{Content: "传输协议", Class: detailLabel, Style: fieldLabelType}, picker,
-	}}
+	view := c.choiceField("transport", "传输协议", c.transport, []base.SelectItem{
+		{Value: "", Title: "TCP"}, {Value: "ws", Title: "WS"},
+		{Value: "wss", Title: "WSS"}, {Value: webvnc.KasmVNC, Title: "KasmVNC"},
+	}, c.setTransport)
+	view.Style = core.Style{Gap: 5, Width: core.Pt(118)}
+	return view
 }
 
 func (c *deviceCenter) webPathField(*core.Scope) core.Node {

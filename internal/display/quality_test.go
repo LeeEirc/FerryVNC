@@ -14,18 +14,18 @@ func TestFixedQuality(t *testing.T) {
 	} {
 		q := NewQualityController(mode)
 		if got := mode.Quality(); got != want {
-			t.Fatalf("mode %d: got %+v, want %+v", mode, got, want)
+			t.Fatalf("mode %q: got %+v, want %+v", mode, got, want)
 		}
 		now := time.Unix(0, 0)
 		for range 70 {
 			now = now.Add(100 * time.Millisecond)
 			s := QualitySample{Work: 70 * time.Millisecond, RTT: time.Second, Bytes: 1 << 20, Pixels: 100, DesktopPixels: 100}
 			if q.Observe(now, s) != want {
-				t.Fatalf("pressure changed fixed mode %d", mode)
+				t.Fatalf("pressure changed fixed mode %q", mode)
 			}
 		}
 		if q.Idle(now.Add(time.Minute)) != want {
-			t.Fatalf("idle changed fixed mode %d", mode)
+			t.Fatalf("idle changed fixed mode %q", mode)
 		}
 	}
 }

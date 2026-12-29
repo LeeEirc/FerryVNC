@@ -139,7 +139,7 @@ func moreMenu(blur, disconnect func(), display, input core.Group) base.Menu {
 	return menu
 }
 
-func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], mode *core.Signal[display.Mode], screens core.Node) core.Group {
+func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], mode *core.Signal[display.Mode], maxFPS int, screens core.Node) core.Group {
 	zoom := core.Dynamic(func(*core.Scope) core.Node {
 		label := "原始比例"
 		if original.Get() {
@@ -163,7 +163,7 @@ func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bo
 		}()
 	})
 	refresh.Disabled = refreshing.Get
-	return core.Group{zoom, frameModeMenu(mode), screens, refresh}
+	return core.Group{zoom, frameModeMenu(mode, maxFPS), screens, refresh}
 }
 
 func menuCheck(checked func() bool) core.Show {
@@ -172,34 +172,18 @@ func menuCheck(checked func() bool) core.Show {
 	}}
 }
 
-func frameModeMenu(mode *core.Signal[display.Mode]) base.Submenu {
-	choices := [...]struct {
-		value    display.Mode
-		id, name string
-	}{
-		{display.Auto, "mode-auto", "自动"},
-		{display.HighDefinition, "mode-hd", "高清"},
-		{display.Smooth, "mode-smooth", "流畅"},
-		{display.DataSaver, "mode-saver", "省流"},
-	}
-	current := func() string {
-		selected := mode.Get()
-		for _, choice := range choices {
-			if selected == choice.value {
-				return choice.name
-			}
-		}
-		return choices[0].name
-	}
+func frameModeMenu(mode *core.Signal[display.Mode], maxFPS int) base.Submenu {
+	current := func() string { return modeName(mode.Get()) }
 	value := core.Text{ContentFunc: current, Class: muted, Style: core.Style{FontSize: 12}}
 	menu := base.Submenu{
 		TestID: "frame-mode", LabelFunc: func() string { return "画面模式，" + current() },
 		Class: menuItemClass, Style: menuItemStyle(),
 		Trigger: core.Group{text("画面模式", 13, ink), row(4, value, icon(lucide.ChevronRight(), 13, muted))},
 	}
-	for _, choice := range choices {
-		fps := strconv.Itoa(choice.value.MaxFPS()) + " FPS"
-		if choice.value == display.Auto {
+	for _, choice := range frameModes {
+		limit := display.Preferences{Quality: choice.value, MaxFPS: maxFPS}.FPS()
+		fps := strconv.Itoa(limit) + " FPS"
+		if choice.value == display.Auto && limit > display.DataSaver.MaxFPS() {
 			fps = strconv.Itoa(display.DataSaver.MaxFPS()) + "–" + fps
 		}
 		item := desktopMenuItem(choice.id, choice.name+"（"+fps+"）", func() { mode.Set(choice.value) })

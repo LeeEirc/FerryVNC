@@ -25,19 +25,26 @@ if [[ ${1:-} == init ]]; then
     chmod 444 lab/*
     exit
 fi
-target=${1:?Expected init, ws, kasm or stop}
+target=${1:?Expected init, ws, kasm, h264, rfb-h264 or stop}
 case $target in
     ws) ports=(-p 127.0.0.1:18480:8080 -p 127.0.0.1:18443:8443) ;;
-    kasm)
+    rfb-h264)
+        echo 'a7c4c6cb5e6dc3aa293a59e378d9502af0bc580ea8239420b5beb747232af480  libvncserver.tar.gz' | sha256sum -c -
+        ports=(-p 127.0.0.1:18446:5900 -p 127.0.0.1:18447:8080 -p 127.0.0.1:18448:8443) ;;
+    kasm|h264)
         case $(docker version --format '{{.Server.Arch}}') in
             amd64) hash=89a5d1fbe9e032b122202be158a2b25f15c97e0a5b8dcf92a5e6835c7b7b2acd ;;
             arm64) hash=4d680f3d1eb77fb155ae67af7f9fa25d7fbd38a7f69ae146784c7f738e2eed1a ;;
             *) exit 2 ;;
         esac
         echo "$hash  kasm.deb" | sha256sum -c -
-        ports=(-p 127.0.0.1:18444:8443) ;;
+        if [[ $target == h264 ]]; then
+            ports=(-p 127.0.0.1:18445:8443)
+        else
+            ports=(-p 127.0.0.1:18444:8443)
+        fi ;;
     stop)
-        for name in ferryvnc-web-lab-ws ferryvnc-web-lab-kasm; do
+        for name in ferryvnc-web-lab-{ws,kasm,h264,rfb-h264}; do
             if [[ $(docker inspect -f '{{ index .Config.Labels "ferryvnc.lab" }}' "$name" 2>/dev/null) == webvnc ]]; then
                 docker stop "$name"
             fi

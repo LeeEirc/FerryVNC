@@ -224,7 +224,7 @@ func (info sessionInfo) details(cx *core.Scope, showName bool) core.Node {
 		}
 		report := diagnosticReport(func() string { return info.diagnostic.Get() + capabilityDetails(s, profile) })
 		return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-			link, negotiated, detailDisclosure("negotiation-details", "协商详情", report), divider, info.videoReport(metrics),
+			link, negotiated, detailDisclosure("negotiation-details", "协商详情", report), divider, info.videoReport(cx, metrics),
 		}}
 	})
 }

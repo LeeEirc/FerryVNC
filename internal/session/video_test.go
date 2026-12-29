@@ -95,6 +95,26 @@ func TestVideoRequestPipeline(t *testing.T) {
 	})
 }
 
+func TestVideoProfilePacesContinuousServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prefs := display.Preferences{Quality: display.Smooth, MaxFPS: 24, Encoding: "zrle"}
+		s, p := modernSession(t, Options{Display: prefs}, 8, false, nil)
+		p.Send([]byte{150})
+		synctest.Wait()
+		for i := 0; i < 4; i++ {
+			start := time.Now()
+			p.Send(videoPixel())
+			p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+			if i > 0 && time.Since(start) != time.Second/24 {
+				t.Fatalf("pull %d interval %v", i, time.Since(start))
+			}
+		}
+		if status := s.VideoStatus(); !status.SupportsContinuous || status.Continuous || status.Interval != time.Second/24 || status.Requested != prefs.InitialQuality() {
+			t.Fatalf("invalid initial policy %+v", status)
+		}
+	})
+}
+
 func TestVideoContinuousUpdates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, p := modernSession(t, Options{}, 8, false, nil)

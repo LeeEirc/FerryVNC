@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/display"
+	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 	"github.com/gorilla/websocket"
@@ -162,6 +164,18 @@ func TestWebGatewayCloseRetry(t *testing.T) {
 // Reconnect must repeat the outer TLS and web login without requiring an
 // unrelated inner VeNCrypt handshake.
 func TestWebGatewayReconnectLab(t *testing.T) {
+	webGatewayReconnect(t, display.Preferences{})
+}
+
+func TestWebGatewayVideoFallbackLab(t *testing.T) {
+	if os.Getenv("FERRY_WEB_LAB") == "" || !h264.Available() {
+		t.Skip("requires FFmpeg and a standard webvnc lab without video")
+	}
+	webGatewayReconnect(t, display.Preferences{Quality: display.Smooth, MaxFPS: 24, Encoding: "h264"})
+}
+
+func webGatewayReconnect(t *testing.T, prefs display.Preferences) {
+	t.Helper()
 	dir := os.Getenv("FERRY_WEB_LAB")
 	if dir == "" {
 		t.Skip("requires the isolated webvnc lab")
@@ -177,6 +191,7 @@ func TestWebGatewayReconnectLab(t *testing.T) {
 	for _, tc := range []struct{ mode, port string }{{"ws", "18480"}, {"wss", "18443"}, {"kasmvnc", "18444"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			p := Profile{Host: "127.0.0.1", Port: tc.port, Transport: tc.mode, WebPath: "/websockify", AutoReconnect: true, ViewOnly: true}
+			p.Display = prefs
 			if tc.mode != "ws" {
 				p.CAPEM = ca
 			}
@@ -209,13 +224,21 @@ func TestWebGatewayReconnectLab(t *testing.T) {
 						t.Fatal("no first frame")
 					}
 				}
+				if prefs.Encoding == "h264" {
+					status := s.VideoStatus()
+					primary, _ := status.Encodings()
+					t.Logf("session %d: preferred %s, received %s", round+1, status.Preferred, primary)
+					if status.Preferred != "H.264" || primary == "" || primary == "H.264" || status.Interval != time.Second/24 {
+						t.Fatal("expected a working non-video fallback with the requested FPS cap")
+					}
+				}
 				if round == 1 {
 					break
 				}
 				var ok bool
 				opt, ok = p.ReconnectOptions(s, opt)
-				if !ok || opt.Web.Transport != tc.mode || opt.RequireTLS {
-					t.Fatal("changed transport policy")
+				if !ok || opt.Web.Transport != tc.mode || opt.RequireTLS || opt.Display != prefs {
+					t.Fatal("changed transport policy or display preferences")
 				}
 				link.Close()
 				select {

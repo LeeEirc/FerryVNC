@@ -1,0 +1,134 @@
+//go:build !no_h264 && (amd64 || arm64) && (windows || darwin || linux) && !android && !ios
+
+package h264
+
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/ebitengine/purego"
+)
+
+// Only the public prefixes shared by FFmpeg 5–8 on 64-bit targets are
+// accessed. FFmpeg allocates and frees both objects at their native sizes.
+type packet struct {
+	buf      uintptr
+	pts, dts int64
+	data     *byte
+	size     int32
+}
+
+type frame struct {
+	data                           [8]*byte
+	stride                         [8]int32
+	extendedData                   uintptr
+	width, height, samples, format int32
+}
+
+type library struct {
+	findDecoder  func(string) uintptr
+	allocContext func(uintptr) uintptr
+	openCodec    func(uintptr, uintptr, uintptr) int32
+	freeContext  func(*uintptr)
+	parserInit   func(int32) uintptr
+	parse        func(uintptr, uintptr, **byte, *int32, *byte, int32, int64, int64, int64) int32
+	parserClose  func(uintptr)
+	allocPacket  func() *packet
+	newPacket    func(*packet, int32) int32
+	unrefPacket  func(*packet)
+	freePacket   func(**packet)
+	send         func(uintptr, *packet) int32
+	receive      func(uintptr, *frame) int32
+
+	setInt      func(uintptr, string, int64, int32) int32
+	getInt      func(uintptr, string, int32, *int64) int32
+	pixelFormat func(string) int32
+	allocFrame  func() *frame
+	freeFrame   func(**frame)
+
+	getScale     func(int32, int32, int32, int32, int32, int32, int32, uintptr, uintptr, uintptr) uintptr
+	freeScale    func(uintptr)
+	coefficients func(int32) uintptr
+	setColors    func(uintptr, uintptr, int32, uintptr, int32, int32, int32, int32) int32
+	scale        func(uintptr, **byte, *int32, int32, int32, **byte, *int32) int32
+
+	codec                 uintptr
+	bgra, yuv420, yuvj420 int32
+}
+
+// Bind only a complete, matching trio in one installation directory. Keep
+// successful handles open for the process lifetime, as for TurboJPEG.
+func load() factory {
+	exe, _ := os.Executable()
+	for _, dir := range directories(exe) {
+		for version := 62; version >= 59; version-- {
+			if lib := bind(dir, version); lib != nil {
+				return lib.newDecoder
+			}
+		}
+	}
+	return nil
+}
+
+func bind(dir string, version int) *library {
+	var l library
+	parts := []struct {
+		name      string
+		major     int
+		functions map[string]any
+	}{
+		{"avutil", version - 2, map[string]any{
+			"av_opt_set_int": &l.setInt, "av_opt_get_int": &l.getInt, "av_get_pix_fmt": &l.pixelFormat,
+			"av_frame_alloc": &l.allocFrame, "av_frame_free": &l.freeFrame,
+		}},
+		{"avcodec", version, map[string]any{
+			"avcodec_find_decoder_by_name": &l.findDecoder, "avcodec_alloc_context3": &l.allocContext,
+			"avcodec_open2": &l.openCodec, "avcodec_free_context": &l.freeContext,
+			"av_parser_init": &l.parserInit, "av_parser_parse2": &l.parse, "av_parser_close": &l.parserClose,
+			"av_packet_alloc": &l.allocPacket, "av_new_packet": &l.newPacket, "av_packet_unref": &l.unrefPacket,
+			"av_packet_free": &l.freePacket, "avcodec_send_packet": &l.send, "avcodec_receive_frame": &l.receive,
+		}},
+		{"swscale", version - 53, map[string]any{
+			"sws_getContext": &l.getScale, "sws_freeContext": &l.freeScale, "sws_scale": &l.scale,
+			"sws_getCoefficients": &l.coefficients, "sws_setColorspaceDetails": &l.setColors,
+		}},
+	}
+	var handles []uintptr
+	defer func() {
+		for i := len(handles) - 1; i >= 0; i-- {
+			unload(handles[i])
+		}
+	}()
+	for _, part := range parts {
+		lib, err := openLibrary(filepath.Join(dir, filename(part.name, part.major)))
+		if err != nil {
+			return nil
+		}
+		handles = append(handles, lib)
+		var versionOf func() uint32
+		part.functions[part.name+"_version"] = &versionOf
+		for name, dst := range part.functions {
+			ptr, err := symbol(lib, name)
+			if err != nil || ptr == 0 {
+				return nil
+			}
+			purego.RegisterFunc(dst, ptr)
+		}
+		if int(versionOf()>>16) != part.major {
+			return nil
+		}
+	}
+	l.codec = l.findDecoder("h264")
+	l.bgra, l.yuv420, l.yuvj420 = l.pixelFormat("bgra"), l.pixelFormat("yuv420p"), l.pixelFormat("yuvj420p")
+	if l.codec == 0 || l.bgra < 0 || l.yuv420 < 0 || l.yuvj420 < 0 {
+		return nil
+	}
+	// Some reduced FFmpeg builds expose the codec but omit its parser.
+	probe, err := l.newDecoder(16, 16)
+	if err != nil {
+		return nil
+	}
+	probe.Close()
+	handles = nil
+	return &l
+}

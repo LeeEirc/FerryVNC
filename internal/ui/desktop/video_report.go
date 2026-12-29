@@ -2,15 +2,17 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/video"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Sample once per summary tick while diagnostics are visible. Keep the
 // actual encoding separate from the compression and JPEG preferences.
-func (info sessionInfo) videoReport(metrics *core.Signal[sessionMetrics]) core.Node {
+func (info sessionInfo) videoReport(cx *core.Scope, metrics *core.Signal[sessionMetrics]) core.Node {
 	encoding := infoRow("编码", core.Text{TestID: "frame-encoding", ContentFunc: func() string {
 		primary, _ := metrics.Get().video.Encodings()
 		if primary == "" {
@@ -27,11 +29,34 @@ func (info sessionInfo) videoReport(metrics *core.Signal[sessionMetrics]) core.N
 	details := core.Text{TestID: "frame-report", Class: ink, Selectable: core.SelectableOn,
 		Style: core.Style{FontSize: 12, LineHeight: 18, FontVariant: core.FontTabularNums},
 		ContentFunc: func() string {
-			return frameReport(metrics.Get(), info.presentation)
+			m := metrics.Get()
+			report := frameReport(m, info.presentation)
+			if fps := info.profile.Display.MaxFPS; fps > 0 {
+				env := cx.Env()
+				floor := backgroundInterval(env.Lifecycle(), env.Minimized(), env.WindowFocused())
+				report = limitReport(fps, m.video.Interval, floor) + "\n" + report
+			}
+			return report
 		}}
 	return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
 		encoding, update, detailDisclosure("video-details", "性能详情", details),
 	}}
+}
+
+func limitReport(fps int, interval, floor time.Duration) string {
+	label := fmt.Sprintf("设定上限  %d FPS", fps)
+	if interval <= time.Second/time.Duration(fps) {
+		return label
+	}
+	switch {
+	case interval == floor && floor == time.Second/2:
+		return label + " · 后台限帧"
+	case interval == floor:
+		return label + " · 窗口未聚焦"
+	case floor == 0 && interval <= time.Second/15:
+		return label + " · 自动调节中"
+	}
+	return label // The window state changed since the last sample.
 }
 
 func frameReport(m sessionMetrics, p *presentationStats) string {
@@ -65,7 +90,22 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 			quality = "WebP / " + quality
 		}
 	}
-	lines = append(lines, fmt.Sprintf("请求  24 位 · 压缩 %d/9 · %s", status.Requested.Compression, quality))
+	if primary == video.H264.String() || slices.Contains(others, video.H264.String()) {
+		lines = append(lines, "H.264 解码  FFmpeg")
+	}
+	request := "请求"
+	if status.Requested.Preferred == video.H264 {
+		if status.Preferred == video.H264.String() {
+			request = "备用编码"
+		} else {
+			lines = append(lines, "H.264  本机 FFmpeg 解码库不可用，已回退")
+		}
+	}
+	separator := " · "
+	if status.Requested.Fine > 0 {
+		separator = "\n"
+	}
+	lines = append(lines, fmt.Sprintf("%s  24 位 · 压缩 %d/9%s%s", request, status.Requested.Compression, separator, quality))
 	if status.Preferred != "" && status.Preferred != strings.SplitN(primary, " ", 2)[0] {
 		lines = append(lines, "首选编码  "+status.Preferred)
 	}
@@ -94,7 +134,7 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	}
 	rate := fmt.Sprintf("已合并 %d · 待提交 %d", status.Combined, status.Pending)
 	if status.Interval > 0 {
-		rate += fmt.Sprintf(" · 上限 %.0f FPS", float64(time.Second)/float64(status.Interval))
+		rate += fmt.Sprintf(" · 当前上限 %.0f FPS", float64(time.Second)/float64(status.Interval))
 	}
 	lines = append(lines, rate)
 	if p95, p99 := p.percentiles(); p95 > 0 {

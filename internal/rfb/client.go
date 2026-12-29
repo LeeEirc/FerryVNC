@@ -63,10 +63,11 @@ type Config struct {
 	// and authentication as the desktop before it can send credentials.
 	Match *Negotiation
 
-	Exclusive     bool
-	NoFramebuffer bool // Auxiliary channel. No backing pixels or regular updates.
-	JPEG          JPEGDecoder
-	Traffic       *Traffic // Optional counters shared by the session's streams.
+	Exclusive      bool
+	NoFramebuffer  bool             // Auxiliary channel. No backing pixels or regular updates.
+	InitialQuality *EncodingQuality // nil starts with the default lossless request.
+	JPEG           JPEGDecoder
+	Traffic        *Traffic // Optional counters shared by the session's streams.
 	// QueueUpdate schedules the next framebuffer request without blocking
 	// Receive. It can run before the first pixel payload has arrived.
 	// If nil the reader writes synchronously after decoding the update.
@@ -160,8 +161,9 @@ type Conn struct {
 	compression   atomic.Bool
 	probeUpdates  atomic.Int32
 
-	// Only the reader schedules decode work. Close releases its JPEG handles.
+	// Only the reader schedules decode work. Close releases native handles.
 	decoder pixelDecoder
+	h264    h264Stream
 	lossy   lossyRegion
 	jpeg    JPEGDecoder
 	batch   jpegBatch
@@ -179,6 +181,7 @@ func (c *Conn) RA2Identity() (RA2Identity, bool) { return c.ra2, c.ra2.SecurityT
 func (c *Conn) Close() error {
 	err := c.nc.Close()
 	c.batch.close()
+	c.h264.close()
 	return err
 }
 
@@ -448,6 +451,12 @@ func (h *handshake) negotiate() (*Conn, error) {
 		// Choose 32-bit little-endian true colour, 8 bits per component.
 		format := []byte{0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0}
 		c.video.stats.Requested = EncodingQuality{Compression: 6, JPEG: -1}
+		if initial := h.cfg.InitialQuality; initial != nil {
+			if !validQuality(*initial) {
+				return nil, errors.New("rfb: invalid initial framebuffer encoding settings")
+			}
+			c.video.stats.Requested = *initial
+		}
 		setup := c.appendEncodings(format, c.video.stats.Requested)
 		if _, err := h.conn.Write(setup); err != nil {
 			return nil, err

@@ -3,13 +3,13 @@ package display
 import "time"
 
 // Mode limits both incremental framebuffer requests and presentation.
-type Mode uint8
+type Mode string
 
 const (
-	Auto Mode = iota
-	HighDefinition
-	Smooth
-	DataSaver
+	Auto           Mode = ""
+	HighDefinition Mode = "hd"
+	Smooth         Mode = "smooth"
+	DataSaver      Mode = "saver"
 )
 
 func (m Mode) MaxFPS() int {
@@ -46,7 +46,7 @@ func (p *Pacer) Mark(now time.Time, interval time.Duration) {
 // at full speed, then backs off on sustained network or rendering load.
 type FrameRate struct {
 	mode                  Mode
-	fps                   int
+	fps, ceiling          int
 	start, last           time.Time
 	work                  time.Duration
 	frames, trend         int
@@ -55,7 +55,7 @@ type FrameRate struct {
 }
 
 func NewFrameRate(m Mode) FrameRate {
-	return FrameRate{mode: m, fps: m.MaxFPS()}
+	return Preferences{Quality: m}.FrameRate()
 }
 
 func (r *FrameRate) Interval() time.Duration { return time.Second / time.Duration(r.fps) }
@@ -82,7 +82,7 @@ func (r *FrameRate) Observe(now time.Time, work, rtt time.Duration, canPush bool
 	// A high-RTT server may deliver fewer than six pulls per second.
 	// Even then, allow an eligible stream to try pushing again under
 	// sustained low local load. A single sparse update is not enough.
-	retryPush := canPush && r.fps == 15 && frames >= 2
+	retryPush := canPush && r.ceiling > 15 && r.fps == 15 && frames >= 2
 	if frames < 6 && !retryPush {
 		r.trend = 0
 		return
@@ -100,7 +100,7 @@ func (r *FrameRate) Observe(now time.Time, work, rtt time.Duration, canPush bool
 	case r.fps > 15 && mean > budget*9/10:
 		r.trend = min(0, r.trend) - 1
 		if r.trend == -2 {
-			r.fps /= 2
+			r.fps = max(15, r.fps/2)
 			r.trend = 0
 			// A heavier stream can return as soon as we leave 15 FPS.
 			// Avoid toggling the subscription every few seconds.
@@ -111,13 +111,13 @@ func (r *FrameRate) Observe(now time.Time, work, rtt time.Duration, canPush bool
 				r.backoff = 0
 			}
 		}
-	case r.fps < 60 && mean < (budget/2)*7/10 && !now.Before(r.retryAfter):
+	case r.fps < r.ceiling && mean < (budget/2)*7/10 && !now.Before(r.retryAfter):
 		r.trend = max(0, r.trend) + 1
 		if r.trend == 3 {
 			if retryPush {
 				r.lastTrial = now
 			}
-			r.fps *= 2
+			r.fps = min(r.ceiling, r.fps*2)
 			r.trend = 0
 		}
 	default:

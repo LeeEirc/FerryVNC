@@ -13,6 +13,7 @@ const (
 	Hextile
 	Raw
 	RRE
+	H264
 	codecCount
 )
 
@@ -20,7 +21,7 @@ func (c Codec) String() string {
 	if c >= codecCount {
 		return "?"
 	}
-	return [...]string{"", "Tight", "ZRLE", "Zlib", "Hextile", "Raw", "RRE"}[c]
+	return [...]string{"", "Tight", "ZRLE", "Zlib", "Hextile", "Raw", "RRE", "H.264"}[c]
 }
 
 // Areas counts source pixels, including overlapping rectangles, at 32 bpp
@@ -45,7 +46,8 @@ const (
 	Quarter Chroma = "4:2:0"
 )
 
-// Quality contains preferences only. JPEG -1 omits all lossy hints.
+// Quality contains preferences only. JPEG -1 omits the lossy image hints.
+// An explicit video preference can still select a lossy video stream.
 // Fine (1..100) and Chroma are optional overrides for newer encoders.
 type Quality struct {
 	Compression, JPEG int

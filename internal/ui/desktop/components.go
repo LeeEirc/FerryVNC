@@ -77,6 +77,40 @@ func field(id, hint string, value *core.Signal[string]) core.Input {
 			Padding: core.Symmetric(5, 10), FontSize: 14}}
 }
 
+func (c *deviceCenter) choiceField(id, label string, selected *core.Signal[string], items []base.SelectItem, change func(string)) core.View {
+	current := func() string {
+		value := selected.Get()
+		for _, item := range items {
+			if item.Value == value {
+				return item.Title
+			}
+		}
+		return value
+	}
+	style := buttonBase("", "", nil).Style
+	style.JustifyContent, style.Height = core.JustifySpaceBetween, core.Pt(34)
+	picker := base.Select{
+		TestID: id, LabelFunc: func() string { return label + "，" + current() },
+		Disabled: c.busy.Get, Value: func() *string { s := selected.Get(); return &s },
+		Items: func() []base.SelectItem { return items },
+		OnChange: func(value *string) {
+			if value != nil {
+				change(*value)
+			}
+		},
+		Class: "bg-inset hover:bg-surface-hover text-text", Style: style,
+		Trigger:    core.Group{core.Text{TestID: id + "-current", ContentFunc: current, Style: fieldLabelType}, icon(lucide.ChevronsUpDown(), 14, muted)},
+		PopupClass: glassSurface, PopupStyle: glassPopup(5, 10), Margin: 8,
+		ItemClass: "text-text hover:bg-surface-hover focus:bg-secondary", ItemStyle: menuItemStyle(),
+		RenderItem: func(entry base.SelectEntry) core.Node {
+			return core.Group{text(entry.Title, 13, ink), menuCheck(func() bool { return selected.Get() == entry.Value })}
+		},
+	}
+	return core.View{Style: core.Style{Gap: 5, FlexGrow: 1, FlexBasis: core.Pt(0)}, Children: []core.Node{
+		core.Text{Content: label, Class: detailLabel, Style: fieldLabelType}, picker,
+	}}
+}
+
 func labeled(label string, input core.Input) core.View {
 	input.Label = label
 	return core.View{Style: core.Style{Gap: 5, FlexGrow: 1, FlexBasis: core.Pt(0)}, Children: []core.Node{

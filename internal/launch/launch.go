@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 )
 
@@ -27,10 +28,14 @@ const Usage = `用法：
   FerryVNC ferryvnc://[用户名@]主机[:端口]
   FerryVNC ferryvnc://[用户名@]主机[:端口]/websockify?transport=wss
   FerryVNC ferryvnc://[用户名@]主机[:端口]?transport=kasmvnc
+  FerryVNC "ferryvnc://主机?quality=smooth&max-fps=30&encoding=tight"
 
 不带参数时打开设备中心。默认端口为 5900，IPv6 地址带端口时请加方括号。
 WebSocket 使用网关实际路径，ws 默认端口 80，wss 默认端口 443。请优先使用 wss。
-标准 WebSocket 地址可带临时网关查询参数。ferryvnc 链接只接受 transport 和 username。
+标准 WebSocket 地址可带临时网关查询参数。ferryvnc 链接只接受 transport、username、quality、max-fps 和 encoding。
+直连和 --device 均支持 --quality auto|hd|smooth|saver、--max-fps 1..60|auto、--encoding auto|tight|zrle|raw|h264。
+H.264 需要本机 FFmpeg 动态库和服务端支持，条件不满足时保留常规 VNC 编码。
+仅本次覆盖指定的画面选项。帧率为 auto 时跟随画面模式，服务器可能使用其他编码。
 KasmVNC 仅使用 WSS，默认端口 443，默认路径 /websockify。可在 --protocol kasmvnc 后使用 https 或 wss 地址。
 --ca-file 为本次直连添加一张 PEM 或 DER 格式 CA 证书。普通 VNC 直连会启用严格 TLS，
 只接受 VeNCrypt X.509。WSS 和 KasmVNC 则用于校验网关证书。
@@ -46,6 +51,35 @@ type Request struct {
 	Password     string
 	HasPassword  bool // An explicitly empty password also overrides stored credentials.
 	AcceptTLSVNC bool
+	overrides    displayOptions
+}
+
+// Keep an omitted option distinct from an explicit reset to auto until
+// --device has been resolved. Overrides only affect a copy of the device.
+type displayOptions struct {
+	quality, fps, encoding string
+}
+
+func (o displayOptions) apply(p *display.Preferences) error {
+	if o.quality != "" {
+		p.Quality = display.Mode(o.quality)
+		if o.quality == "auto" {
+			p.Quality = display.Auto
+		}
+	}
+	if o.fps != "" {
+		p.MaxFPS = display.ParseFPS(o.fps)
+		if o.fps == "auto" {
+			p.MaxFPS = 0
+		}
+	}
+	if o.encoding != "" {
+		p.Encoding = o.encoding
+		if o.encoding == "auto" {
+			p.Encoding = ""
+		}
+	}
+	return p.Validate()
 }
 
 var (
@@ -83,7 +117,8 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 			}
 			r.AcceptTLSVNC = true
 			continue
-		case "--host", "--port", "--username", "--device", "--password", "--protocol", "--ca-file":
+		case "--host", "--port", "--username", "--device", "--password", "--protocol", "--ca-file",
+			"--quality", "--max-fps", "--encoding":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
 					return Request{}, errArguments
@@ -116,6 +151,14 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 		if r.AcceptTLSVNC && r.Profile.Transport == webvnc.KasmVNC {
 			return Request{}, errKasmTLS
 		}
+	}
+	options := displayOptions{values["--quality"], values["--max-fps"], values["--encoding"]}
+	if err := options.apply(&r.Profile.Display); err != nil {
+		return Request{}, err
+	}
+	if r.Device != "" {
+		r.overrides = options
+		r.Profile = app.Profile{}
 	}
 	if path := values["--ca-file"]; path != "" {
 		if r.Device != "" || r.Profile.Transport == "ws" {
@@ -191,7 +234,7 @@ func commandEndpoint(host, port, user, protocol string) (app.Profile, error) {
 	return direct(p)
 }
 
-// ParseURL accepts only a temporary endpoint and an optional username. Never
+// ParseURL accepts only a temporary endpoint, username and display options. Never
 // forward the link's query to the server or select a stored credential source.
 func ParseURL(raw string) (Request, error) {
 	u, err := parseEndpointURL(raw)
@@ -220,11 +263,16 @@ func ParseURL(raw string) (Request, error) {
 			if values[0] != "ws" && values[0] != "wss" && values[0] != webvnc.KasmVNC {
 				return Request{}, errURL
 			}
+		case "quality", "max-fps", "encoding":
 		default:
 			return Request{}, errURL
 		}
 	}
 	p := app.Profile{Host: u.Host, User: user, Transport: query.Get("transport")}
+	options := displayOptions{query.Get("quality"), query.Get("max-fps"), query.Get("encoding")}
+	if err := options.apply(&p.Display); err != nil {
+		return Request{}, errURL
+	}
 	if p.Transport != "" {
 		p.WebPath = u.EscapedPath()
 	} else if u.EscapedPath() != "" && u.EscapedPath() != "/" {
@@ -292,6 +340,9 @@ func (r Request) Resolve(profiles []app.Profile) (app.Profile, error) {
 			return app.Profile{}, errors.New("找不到指定的设备，请核对设备名称或 ID")
 		case matches > 1:
 			return app.Profile{}, errors.New("存在多个同名设备，请使用设备 ID")
+		}
+		if err := r.overrides.apply(&p.Display); err != nil {
+			return app.Profile{}, err
 		}
 	}
 	if r.HasPassword {

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -146,6 +147,9 @@ func deviceSettingsSummary(p app.Profile) core.Node {
 	}
 	if p.Transport != "" {
 		summary.Children = append(summary.Children, infoRow("传输协议", core.Text{Content: transportName(p.Transport)}))
+	}
+	if p.Display != (display.Preferences{}) {
+		summary.Children = append(summary.Children, infoRow("画面偏好", core.Text{TestID: "display-summary", Content: displaySummary(p.Display)}))
 	}
 	summary.Children = append(summary.Children,
 		infoRow("认证偏好", core.Text{Content: auth, MaxLines: 2}),

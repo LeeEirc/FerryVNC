@@ -25,6 +25,7 @@ var ErrSeparateDownloads = errors.New("建立独立下载连接时桌面已断�
 
 type Options struct {
 	Web            webvnc.Endpoint
+	Display        display.Preferences
 	Dial           func(context.Context, string, string) (net.Conn, error)
 	User, Password string
 	Auth           rfb.AuthMode
@@ -110,6 +111,9 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	if err := opt.Web.Validate(); err != nil {
 		return nil, err
 	}
+	if err := opt.Display.Validate(); err != nil {
+		return nil, err
+	}
 	opt.Files = opt.Files && !opt.ViewOnly
 	s := &Session{
 		transport: opt.Web.Transport, temporaryTrust: opt.CertificatePin != nil,
@@ -118,8 +122,10 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		frames:        make(chan struct{}, 1), wake: make(chan struct{}, 1),
 		slot: make(chan struct{}, 1), queued: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
+	quality := opt.Display.InitialQuality()
 	cfg := rfb.Config{
-		QueueUpdate: s.queueFrame, AllowCopyRect: s.allowCopyRect,
+		InitialQuality: &quality,
+		QueueUpdate:    s.queueFrame, AllowCopyRect: s.allowCopyRect,
 		Report: opt.Report, Progress: opt.Progress,
 		Traffic: &s.traffic,
 		Auth:    opt.Auth,
@@ -240,7 +246,12 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	}
 	s.conn = conn
 	initial := conn.FrameStats().Requested
-	s.video = videoControl{allowPush: true, desired: initial, sent: initial}
+	// Leave unconfigured non-UI consumers unpaced. The viewer sets its
+	// own interval as soon as its window is ready.
+	if opt.Display != (display.Preferences{}) {
+		s.frameInterval = time.Second / time.Duration(opt.Display.FPS())
+	}
+	s.video = videoControl{allowPush: opt.Display.AllowPush(s.frameInterval), desired: initial, sent: initial}
 	unverified := conn.Negotiated().AnonymousTLS() || conn.Negotiated().MSLogon()
 	if _, ok := conn.RA2Identity(); ok || unverified {
 		s.temporaryTrust = true

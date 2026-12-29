@@ -25,7 +25,7 @@ FerryVNC runs on macOS (Apple silicon), Linux (x64 and arm64), and Windows (x64)
 - **[Work on several desktops side by side](docs/GUIDE.md#远程桌面)** — Each window has its own scaling and display settings. When several sessions are visible, clipboard sync pauses. You can still send or receive text manually in the window you choose.
 - **[Launch from a device page or script](docs/GUIDE.md#命令行与连接链接)** — Open a `ferryvnc://` link from your inventory or pass an address or saved device name to the command line. Both routes skip the device center.
 - **[Keep working during file transfers](docs/GUIDE.md#文件传输)** — On compatible UltraVNC and x11vnc servers, pin the file panel beside the desktop to transfer files and folders in batches. Transfers continue with the panel hidden. Keyboard and mouse input take priority during uploads.
-- **[Adaptive picture quality](docs/GUIDE.md#画面模式)** — While you scroll or drag windows, Auto adjusts the frame rate and compression based on network and decoding load. After about three seconds without screen changes, it requests a lossless refresh where needed to restore text detail.
+- **[Adaptive picture quality](docs/GUIDE.md#画面模式)** — With the default settings, FerryVNC adjusts the frame rate and compression to network and decoding load. After about three seconds without screen changes, it requests a lossless refresh where needed to restore text detail.
 - **[Troubleshoot in the session window](docs/GUIDE.md#连接进度与重试)** — Review the failed connection step and authentication options, then retry in place. If the desktop feels slow, check the actual encoding, frame rate, and time spent receiving, decoding, and submitting updates for display.
 
 ## Connection examples
@@ -35,9 +35,16 @@ On Linux, choose one command and substitute your address or device name. See the
 ```sh
 ferryvnc 192.0.2.10:5900
 ferryvnc --device "Lab PC"
+ferryvnc --device "Lab PC" --quality smooth --max-fps 30 --encoding tight
+ferryvnc 'ferryvnc://alice@192.0.2.10?quality=smooth&max-fps=30&encoding=tight'
 ferryvnc wss://gateway.example.com/websockify
 ferryvnc --protocol kasmvnc https://desktop.example.com --username alice
+ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fps 30
 ```
+
+Save a [display mode, frame rate limit and preferred encoding](docs/GUIDE.md#画面偏好) per device in Advanced Options. Command-line overrides apply to one session. The server chooses the actual encoding.
+
+Choose [H.264](docs/GUIDE.md#h264-视频) for servers that offer RFB Open H.264 or standalone KasmVNC with AVC software encoding enabled. FerryVNC loads local FFmpeg shared libraries on demand and keeps conventional VNC encodings available for fallback. Apple High Performance Screen Sharing remains unsupported.
 
 Scripts can set `FERRYVNC_PASSWORD` for one launch. A browser or another app can open a temporary session with `ferryvnc://alice@192.0.2.10:5900`. Links reject embedded passwords and never read passwords from the environment or credential store.
 

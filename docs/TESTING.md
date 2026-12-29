@@ -2,6 +2,39 @@
 
 本文记录 2026-12-25 至 29 日的验收结果。近期改动见[设备编辑、快速连接与窗口焦点](#设备编辑快速连接与窗口焦点)、[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
 
+## 设备画面偏好
+
+2026-12-29，macOS arm64、NSGo v0.8.0。原生窗口在内存设备库中保存、查看、编辑和清除画面偏好。回环 RFB 服务端核对首次请求的 ZRLE、流畅画质和备用编码。临时切换到省流后，自动重连保留省流，手动登录恢复流畅。两次重连的菜单均保持 24 FPS 上限。
+
+Go 测试覆盖旧设备 JSON、凭据和传输记录关联、命令行逐项覆盖与重置、链接参数隔离、自动调节和请求节奏。使用模拟时钟验证支持连续推送的服务端在指定 24 FPS 后仍按间隔收到拉取请求。
+
+```sh
+go test -count=1 ./internal/app ./internal/display ./internal/launch ./internal/session
+go tool nsgo test -target macos -count=1 -run '^(TestDisplayDevice|TestDisplayFirstFrameAndReconnect|TestDisplayDraftReset|TestFrameModeMenu|TestWebSocketForm|TestKasmVNCForm)$' ./internal/ui/desktop
+```
+
+## H.264 视频与编码回退
+
+2026-12-29，Mac 客户端使用 Apple M2、macOS arm64、NSGo v0.8.0 和 FFmpeg 7.1。服务端运行在独立的 Linux amd64 Docker 测试机，通过 SSH 转发回环端口。WSS 连接校验实验 CA 和主机名。复现方法见 [Open H.264 测试](../scripts/webvnc-lab/README.md#标准-open-h264-测试) 和 [KasmVNC 视频测试](../scripts/webvnc-lab/README.md#h264-视频测试)。
+
+| 服务端 | 连接方式 | 实测结果 |
+| --- | --- | --- |
+| [LibVNCServer `583c971` 的 zippy 示例](https://github.com/LibVNC/libvncserver/tree/583c971d54a1a5381d0f74ecc57ba9c913d63d74) | TCP、websockify WS / WSS | 三种方式都以 Open H.264 接收 1280 × 720 首帧。各切换 12 次黑底文字和三色条，核对每个色带的 RGB，切到 ZRLE 后可切回 H.264。设定上限为 24 FPS。 |
+| KasmVNC 1.5.2，启用 AVC 软件编码 | WSS | 设定上限为 30 FPS。确认键盘回显、24 次输入更新、全屏刷新、1024 × 768 → 1088 × 800 → 1024 × 768，以及切换到普通图像编码后恢复视频。400 × 336 图案的每通道平均绝对误差为 2.295，满量程 255。 |
+| TigerVNC 和未启用视频的 KasmVNC 1.5.2 | websockify WS / WSS、KasmVNC WSS | 指定 H.264 后均收到 Tight。断开后重新连接，仍可显示画面并保留 24 FPS 上限。 |
+
+Mac 原生窗口分别使用命令行解析出的 KasmVNC 配置和 `ferryvnc://` 解析出的 TCP 配置，检查流畅模式、30 FPS 设定上限、实际编码和解码器。关闭客户端解码器后，再连接支持视频的服务端，LibVNCServer 通过 WSS 返回 Tight，KasmVNC 返回 Tight QOI，两者均保留 24 FPS 上限。
+
+回环 RFB 测试覆盖重叠更新、参考帧、单次多帧、奇数尺寸裁剪、重置和 64 个上下文的回收。本轮仅测试 Mac 客户端，未验证 Windows、Linux 客户端或 Apple 原生高性能模式。
+
+在 M2 上用 FFmpeg 的 `testsrc2` 和 libx264 生成 30 帧低延迟 Baseline 样本。每组先预热再解码 60 帧，取三组平均单帧耗时的中位数。1280 × 720 为 1.11 ms，1920 × 1080 为 2.56 ms，3840 × 2160 为 11.05 ms。仅计解析、软件解码和 BGRX 转换，未包含服务端编码、网络传输、窗口绘制和显示时间。实际会话帧率需单独测量。
+
+```sh
+go test -count=1 -race ./internal/h264 ./internal/rfb ./internal/session
+go test -count=1 -tags no_h264 ./...
+go test -count=3 -run '^$' -bench '^BenchmarkDecodeH264$' -benchtime=60x -benchmem ./internal/h264
+```
+
 ## Krfb、x0vncserver 和 WayVNC
 
 2026-12-29，使用 macOS arm64 客户端和 NSGo v0.8.0，连接 Linux amd64 上的四个[隔离桌面](VNC-MATRIX.md#远端桌面兼容性测试)。都协商到 RFB 3.8。每个桌面采样 30 轮 1280×720 动态图案，另测画质切换、首选编码切换和全屏刷新。下表是同一轮结果，耗时包含 SSH 转发和图案切换，不能直接换算为上屏帧率。

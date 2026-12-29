@@ -1,12 +1,45 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 )
+
+func TestProfileDisplayPersistence(t *testing.T) {
+	base := Profile{Host: "studio.local", Port: "5900", User: "alice", ID: "stable", RememberPassword: true}
+	data, err := json.Marshal(base)
+	if err != nil || bytes.Contains(data, []byte("Display")) {
+		t.Fatalf("default device format changed: %s, %v", data, err)
+	}
+	p := base
+	p.Display = display.Preferences{Quality: display.Smooth, MaxFPS: 24, Encoding: "zrle"}
+	data, err = json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Profile
+	if err := json.Unmarshal(data, &restored); err != nil || restored != p {
+		t.Fatalf("device round trip failed: %s, %v", data, err)
+	}
+	if !restored.SameLogin(base) || restored.ReviewKey() != base.ReviewKey() {
+		t.Fatal("display preference changed credential or transfer identity")
+	}
+	if _, opt, err := restored.Connection("", ""); err != nil || opt.Display != p.Display {
+		t.Fatalf("session did not inherit display preferences: %v", err)
+	}
+	restored.Display.MaxFPS = 100
+	if restored.Validate() == nil {
+		t.Fatal("saving an invalid cap")
+	}
+	if _, _, err := restored.Connection("", ""); err == nil {
+		t.Fatal("connecting with an invalid cap")
+	}
+}
 
 func TestProfileAuthentication(t *testing.T) {
 	var p Profile

@@ -219,6 +219,24 @@ func (c *Conn) update() error {
 			}
 			c.events = append(c.events, layout)
 		default:
+			var videoLength, videoScreen int
+			if code == encodingOpenH264 || code == encodingKasmVideo {
+				var err error
+				switch {
+				case code == encodingOpenH264 && !c.negotiated.KasmVNC:
+					videoLength, err = c.h264.header(c.r, image.Rect(x, y, x+w, y+h))
+				case code == encodingKasmVideo && c.negotiated.KasmVNC:
+					videoLength, videoScreen, err = c.h264.kasmHeader(c.r)
+				default:
+					return invalid("unexpected video encoding %d", code)
+				}
+				if err != nil {
+					return err
+				}
+				if videoLength == 0 {
+					continue // Reset-only or skipped frame, no damage.
+				}
+			}
 			if w == 0 || h == 0 || x+w > c.width || y+h > c.height {
 				return invalid("rectangle (%d,%d) %dx%d outside desktop", x, y, w, h)
 			}
@@ -269,6 +287,10 @@ func (c *Conn) update() error {
 				}
 			case code == 1:
 				c.copyRect(rect, from)
+			case videoLength > 0:
+				if err := c.readH264(rect, videoLength, videoScreen); err != nil {
+					return err
+				}
 			default:
 				if err := c.flushJPEG(); err != nil {
 					return err
@@ -287,7 +309,7 @@ func (c *Conn) update() error {
 			}
 			// Track in wire order. Publish only after every queued JPEG
 			// has decoded successfully, including overlapping rectangles.
-			if c.decoder.tightLossy(mode) {
+			if videoLength > 0 || c.decoder.tightLossy(mode) {
 				c.lossy.add(rect)
 			} else if code != 1 {
 				c.lossy.erase(rect)
