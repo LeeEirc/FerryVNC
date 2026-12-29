@@ -4,9 +4,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-FerryVNC is a cross-platform VNC client for macOS (Apple silicon), Linux (x64 and arm64), and Windows (x64). On Linux, it supports both X11 and Wayland.
+FerryVNC is a native, multi-window VNC client. Connect directly to a VNC server, through a WebSocket gateway, or to a standalone KasmVNC desktop without opening a browser.
 
-Ferry means to carry across, reflecting FerryVNC’s focus on remote desktop access and file transfer.
+FerryVNC runs on macOS (Apple silicon), Linux (x64 and arm64), and Windows (x64). On Linux, it supports both X11 and Wayland.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices-dark.png">
@@ -20,17 +20,43 @@ Ferry means to carry across, reflecting FerryVNC’s focus on remote desktop acc
   <a href="docs/screenshots/devices-details.png">Details</a>
 </p>
 
+## Highlights
+
+- **[Work on several desktops side by side](docs/GUIDE.md#远程桌面)** — Each window has its own scaling and display settings. When several sessions are visible, clipboard sync pauses. You can still send or receive text manually in the window you choose.
+- **[Launch from a device page or script](docs/GUIDE.md#命令行与连接链接)** — Open a `ferryvnc://` link from your inventory or pass an address or saved device name to the command line. Both routes skip the device center.
+- **[Keep working during file transfers](docs/GUIDE.md#文件传输)** — On compatible UltraVNC and x11vnc servers, pin the file panel beside the desktop to transfer files and folders in batches. Transfers continue with the panel hidden. Keyboard and mouse input take priority during uploads.
+- **[Adaptive picture quality](docs/GUIDE.md#画面模式)** — While you scroll or drag windows, Auto adjusts the frame rate and compression based on network and decoding load. After about three seconds without screen changes, it requests a lossless refresh where needed to restore text detail.
+- **[Troubleshoot in the session window](docs/GUIDE.md#连接进度与重试)** — Review the failed connection step and authentication options, then retry in place. If the desktop feels slow, check the actual encoding, frame rate, and time spent receiving, decoding, and submitting updates for display.
+
+## Connection examples
+
+On Linux, choose one command and substitute your address or device name. See the [command-line guide](docs/GUIDE.md#按地址或已保存设备连接) for the macOS and Windows paths.
+
+```sh
+ferryvnc 192.0.2.10:5900
+ferryvnc --device "Lab PC"
+ferryvnc wss://gateway.example.com/websockify
+ferryvnc --protocol kasmvnc https://desktop.example.com --username alice
+```
+
+Scripts can set `FERRYVNC_PASSWORD` for one launch. A browser or another app can open a temporary session with `ferryvnc://alice@192.0.2.10:5900`. Links reject embedded passwords and never read passwords from the environment or credential store.
+
 ## Features
 
-- **[KasmVNC](docs/GUIDE.md#kasmvnc)** — Connect to standalone KasmVNC 1.5.2 over WSS with HTTPS Basic authentication. The native viewer supports WebP and QOI, UTF-8 text clipboard sync, and desktop resizing. Try `ferryvnc --protocol kasmvnc https://desktop.example.com --username alice`.
-- **[WebSocket gateways](docs/GUIDE.md#websocket-网关)** — Use a native session window with a binary RFB endpoint such as `wss://gateway.example.com/websockify`. Supports WS and WSS, SSH and SOCKS5 routing, and custom gateway CAs.
-- **[Device center](docs/GUIDE.md#连接管理)** — Search saved devices, star favorites and revisit recent connections in card or list view. Each remote desktop opens in its own window.
-- **[Command line and links](docs/GUIDE.md#命令行与连接链接)** — Open a session directly with `ferryvnc 192.0.2.10:5900` or `ferryvnc --device "Lab PC"` on Linux. Scripts can set `FERRYVNC_PASSWORD` for one launch. On all three platforms, `ferryvnc://alice@192.0.2.10:5900` opens a temporary connection. Links reject embedded passwords and never use passwords from the environment or credential store.
+- **[Device center](docs/GUIDE.md#连接管理)** — Search saved devices, star favorites, and revisit recent connections in card or list view. Device cards use built-in artwork and never capture the remote screen.
+- **[WebSocket gateways](docs/GUIDE.md#websocket-网关)** — Connect to binary RFB endpoints such as websockify over WS or WSS, directly or through SSH or SOCKS5. WSS supports a custom gateway CA.
+- **[KasmVNC](docs/GUIDE.md#kasmvnc)** — Tested with standalone KasmVNC 1.5.2 over WSS with HTTPS Basic authentication. Supports WebP and QOI, UTF-8 text clipboard sync, and desktop resizing. Kasm Workspaces session provisioning, web login forms, and file transfers are unavailable in this mode.
 - **[Remote desktop](docs/GUIDE.md#远程桌面)** — Control the remote desktop or connect in view-only mode. Use the remote cursor, send key combinations, refresh the screen, and switch between full screen, fit-to-window and scrollable original size. View one monitor or the entire desktop on servers that report a layout. Compatible UltraVNC servers can also switch the captured monitor. Single-monitor sessions can match the remote resolution to the window.
 - **[Display modes](docs/GUIDE.md#画面模式)** — Auto starts lossless at up to 60 FPS, adapts encoding preferences to measured transfer and decode costs, and can enable Tight JPEG during sustained motion. Choose High Definition, Smooth or Data Saver for fixed settings. FerryVNC requests updates for the selected monitor and slows down background sessions.
-- **[File transfer](docs/GUIDE.md#文件传输)** — Browse and transfer files and folders on compatible UltraVNC and x11vnc servers. The client checks file access when you open the panel.
-- **[Text clipboard](docs/GUIDE.md#文本剪贴板)** — Copy text manually or enable two-way sync for the current session. Servers with UTF-8 support can transfer Chinese text.
+- **[File transfer](docs/GUIDE.md#文件传输)** — The client checks permissions when you open the panel. Browse, create, and rename folders, monitor transfer speeds, and cancel queued tasks. If the server allows multiple connections, you can dedicate a separate connection to downloads.
+- **[Text clipboard](docs/GUIDE.md#文本剪贴板)** — Copy text manually or enable two-way sync for the current session. Servers with UTF-8 support can transfer Chinese text. Sync pauses when the window loses focus and resumes with newly copied text only.
 - **[Connections](docs/GUIDE.md#连接管理)** — Supports RFB 3.8, Apple 3.889 and legacy UltraVNC 3.6 greetings. Connect directly or through SOCKS5 or SSH. Saved devices can use the system credential store, remember verified server fingerprints and import a private CA for strict TLS. The session prompts for a missing username when required.
 - **[Authentication and diagnostics](docs/GUIDE.md#协议与登录认证)** — Negotiate automatically or choose a method in Advanced Options. Options include Tight, UltraVNC MS-Logon, VeNCrypt and full-session RA2 or RA2_256 encryption. The Windows x64 installer bundles GnuTLS for anonymous TLS. macOS and Linux use a local GnuTLS installation. Connection Info shows the offered and selected methods, encryption status, requested quality and actual display encodings.
 
-See the [VNC server test matrix](docs/VNC-MATRIX.md) for compatibility and performance checks.
+## Implementation and compatibility
+
+FerryVNC implements the [RFB protocol](internal/rfb) in Go and uses NSGo for its [native desktop UI](internal/ui/desktop).
+
+Tested servers include TigerVNC, x11vnc, Krfb, x0vncserver, and WayVNC. Authentication, clipboard, multi-monitor, and file transfer support vary by server and configuration. See the [test results](docs/TESTING.md) and [VNC server test matrix](docs/VNC-MATRIX.md).
+
+*Ferry means to carry across, reflecting FerryVNC’s focus on remote desktop access and file transfer.*
