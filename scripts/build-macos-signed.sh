@@ -62,7 +62,7 @@ scripts/build.sh macos_arm64 -version "$VERSION" -build-number "$GITHUB_RUN_NUMB
   "${args[@]}"
 app="build/signed/FerryVNC-$VERSION-macos_arm64/FerryVNC.app"
 dmg="build/signed/releases/ferryvnc-$VERSION-macos-arm64.dmg"
-for file in "$app/Contents/Frameworks/libturbojpeg.dylib" "$app" "$dmg"; do
+for file in "$app/Contents/Frameworks/"*.dylib "$app" "$dmg"; do
   codesign --verify --strict "$file"
   codesign --display --verbose=4 "$file" 2>&1 | grep -Fx "TeamIdentifier=$team" >/dev/null
 done

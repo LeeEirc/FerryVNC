@@ -1,5 +1,5 @@
 // Package h264 decodes complete, low-latency H.264 access units for a single
-// RFB rectangle. An optional system FFmpeg installation is loaded on demand.
+// RFB rectangle. Prefer the packaged FFmpeg libraries when loading on demand.
 package h264
 
 import (

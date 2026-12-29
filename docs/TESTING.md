@@ -13,6 +13,22 @@ go test -count=1 ./internal/app ./internal/display ./internal/launch ./internal/
 go tool nsgo test -target macos -count=1 -run '^(TestDisplayDevice|TestDisplayFirstFrameAndReconnect|TestDisplayDraftReset|TestFrameModeMenu|TestWebSocketForm|TestKasmVNCForm)$' ./internal/ui/desktop
 ```
 
+## 随包视频解码器
+
+2026-12-29，在 Apple M2 上用 NSGo v0.8.0 构建 macOS arm64 安装包。只读挂载 DMG，核对主程序的 `CGO_ENABLED=0`、第三方声明和动态库依赖。FFmpeg 8.1.4 的三个动态库合计约 3.3 MiB，只依赖同目录的库和 macOS 系统库。
+
+将包内库复制到与应用相同的目录结构，使用 `DYLD_PRINT_LIBRARIES=1` 确认解码测试和原生会话窗口从 `Contents/Frameworks` 加载三份库。H.264 参考帧、单次多帧、奇数尺寸裁剪、Open H.264 和 KasmVNC 回环测试通过。逐一移走每份库，要求使用包内库的自检均失败，普通加载器仍可使用本机安装的 FFmpeg。此轮只验证 Mac 客户端。
+
+未签名和临时签名的 DMG 均通过自检。解压发布流程生成的 FFmpeg 源码附件，禁止构建脚本下载后重新编译，三个动态库与签名前的 SHA-256 一致。使用包内库运行 `BenchmarkDecodeH264`，每组预热后解码 60 帧，取三组单帧平均耗时的中位数。720p 为 0.98 ms，1080p 为 2.09 ms，3840 × 2160 为 8.38 ms，仅包含解析、软件解码和 BGRX 转换。
+
+在构建主机复测时，将 NSGo 的应用输出目录传给[解码自检](../scripts/test-decoders.sh)。脚本在临时目录中执行 JPEG 和 H.264 测试，避免改动已签名的应用。以下命令使用 `nsgo.yaml` 中的默认版本。
+
+```sh
+scripts/build.sh macos_arm64
+scripts/test-decoders.sh dist/FerryVNC-0.1.0-macos_arm64
+CGO_ENABLED=0 go test -count=1 -tags no_h264 ./internal/h264 ./internal/rfb ./internal/session
+```
+
 ## H.264 视频与编码回退
 
 2026-12-29，Mac 客户端使用 Apple M2、macOS arm64、NSGo v0.8.0 和 FFmpeg 7.1。服务端运行在独立的 Linux amd64 Docker 测试机，通过 SSH 转发回环端口。WSS 连接校验实验 CA 和主机名。复现方法见 [Open H.264 测试](../scripts/webvnc-lab/README.md#标准-open-h264-测试) 和 [KasmVNC 视频测试](../scripts/webvnc-lab/README.md#h264-视频测试)。

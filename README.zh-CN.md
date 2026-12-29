@@ -44,7 +44,7 @@ ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fp
 
 在设备的「高级选项」中可保存[画面模式、帧率上限和首选编码](docs/GUIDE.md#画面偏好)。命令行参数只覆盖本次会话指定的选项，实际编码由服务端选择。
 
-支持 RFB Open H.264 的服务器和启用 AVC 软件编码的独立 KasmVNC 可选用 [H.264 视频](docs/GUIDE.md#h264-视频)。客户端按需加载本机 FFmpeg 动态库，保留普通 VNC 编码作为回退。暂不支持 Apple「屏幕共享」的原生高性能模式。
+支持 RFB Open H.264 的服务器和启用 AVC 软件编码的独立 KasmVNC 可选用 [H.264 视频](docs/GUIDE.md#h264-视频)。桌面安装包自带精简版 [FFmpeg](https://ffmpeg.org/) 软件解码库，无需另行安装。服务端不支持时仍可使用常规 VNC 编码。暂不支持 Apple「屏幕共享」的原生高性能模式。
 
 脚本可通过 `FERRYVNC_PASSWORD` 为本次启动传入密码。浏览器或其他应用可通过 `ferryvnc://alice@192.0.2.10:5900` 打开临时会话。链接不接受密码，也不会读取环境变量或已保存的密码。
 

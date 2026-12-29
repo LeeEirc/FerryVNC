@@ -38,10 +38,15 @@ func TestDecoderReferenceFrames(t *testing.T) {
 	if !Available() {
 		t.Skip("local FFmpeg not available")
 	}
+	checkReferenceFrames(t, New)
+}
+
+func checkReferenceFrames(t *testing.T, newDecoder factory) {
+	t.Helper()
 	red, split, repeat := testpeer.H264Frames()
 	for _, size := range [][2]int{{32, 16}, {27, 13}, {2, 2}, {1, 1}} {
 		w, h := size[0], size[1]
-		d, err := New(w, h)
+		d, err := newDecoder(w, h)
 		if err != nil {
 			t.Fatal(err)
 		}

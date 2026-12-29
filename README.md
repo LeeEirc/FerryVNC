@@ -44,7 +44,7 @@ ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fp
 
 Save a [display mode, frame rate limit and preferred encoding](docs/GUIDE.md#画面偏好) per device in Advanced Options. Command-line overrides apply to one session. The server chooses the actual encoding.
 
-Choose [H.264](docs/GUIDE.md#h264-视频) for servers that offer RFB Open H.264 or standalone KasmVNC with AVC software encoding enabled. FerryVNC loads local FFmpeg shared libraries on demand and keeps conventional VNC encodings available for fallback. Apple High Performance Screen Sharing remains unsupported.
+Choose [H.264](docs/GUIDE.md#h264-视频) for servers that offer RFB Open H.264 or standalone KasmVNC with AVC software encoding enabled. Desktop installers include a minimal [FFmpeg](https://ffmpeg.org/) software decoder. No separate installation is needed. Conventional VNC encodings remain available if the server does not support video. Apple High Performance Screen Sharing remains unsupported.
 
 Scripts can set `FERRYVNC_PASSWORD` for one launch. A browser or another app can open a temporary session with `ferryvnc://alice@192.0.2.10:5900`. Links reject embedded passwords and never read passwords from the environment or credential store.
 

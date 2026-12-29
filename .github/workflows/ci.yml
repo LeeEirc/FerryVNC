@@ -88,6 +88,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      CGO_ENABLED: '0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,7 +99,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-1 xvfb xauth x11vnc xterm xdotool dbus-x11 fonts-noto-cjk
+          sudo apt-get install -y libgtk-4-1 xvfb xauth x11vnc xterm xdotool dbus-x11 fonts-noto-cjk patchelf nasm
       - run: go test -count=1 ./...
       - run: go vet ./...
       - run: go test -count=20 ./internal/uvft
@@ -108,6 +109,17 @@ jobs:
           CGO_ENABLED=1 go test -race -count=1 ./...
           scripts/test-x11vnc.sh
           xvfb-run -a dbus-run-session -- go tool nsgo test -target linux -run TestConnectRetry ./internal/ui/desktop
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            make diffutils tar xz curl
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm
+      - name: Compile FFmpeg for reuse by Git Bash
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: scripts/build-ffmpeg.sh windows_x64 > /dev/null
       - name: Build installers
         id: build
         env:
@@ -162,25 +174,20 @@ jobs:
           fi
           echo "output=$output" >> "$GITHUB_OUTPUT"
           app="$output/FerryVNC-$VERSION-${{ matrix.target }}"
-          # Exercise the shipped binary with cgo disabled. Keep the probe
-          # outside the app so the installer's signed files stay intact.
-          probe=$(mktemp -d build/check.XXXXXXXX)
-          case "${{ runner.os }}" in
-            macOS)
-              mkdir -p "$probe/Contents/Frameworks" "$probe/Contents/MacOS"
-              cp "$app/FerryVNC.app/Contents/Frameworks/libturbojpeg.dylib" "$probe/Contents/Frameworks/"
-              probe="$probe/Contents/MacOS" ;;
-            Windows)
-              cp "$app/turbojpeg.dll" "$probe/"
+          scripts/test-decoders.sh "$app"
+          case "${{ matrix.target }}" in
+            windows_x64)
               scripts/test-windows-gnutls.sh "$app"
               sources="ferryvnc-$VERSION-windows-gnutls-sources.zip"
               cp build/gnutls/sources.zip "$output/releases/$sources"
               (cd "$output/releases" && sha256sum "$sources" > "$sources.sha256") ;;
-            Linux)   cp "$app/libturbojpeg.so" "$probe/" ;;
+            linux_x64)
+              # All four targets use the same unmodified archive and recipe.
+              sources="ferryvnc-$VERSION-ffmpeg-sources.zip"
+              zip -q -0 "$output/releases/$sources" scripts/build-ffmpeg.sh build/ffmpeg/source.tar.xz
+              zip -q -j "$output/releases/$sources" build/ffmpeg/linux_x64/COPYING.LGPLv2.1
+              (cd "$output/releases" && sha256sum "$sources" > "$sources.sha256") ;;
           esac
-          CGO_ENABLED=0 go test -c -o "$probe/decoder.exe" ./internal/turbojpeg
-          "$probe/decoder.exe" -test.v -test.run '^TestDecoder$' | tee build/decoder.log
-          grep -q '^--- PASS: TestDecoder ' build/decoder.log
       - uses: actions/upload-artifact@v7
         with:
           name: FerryVNC-${{ needs.prepare.outputs.version }}-${{ matrix.target }}${{ steps.package.outputs.suffix }}
@@ -215,6 +222,7 @@ jobs:
           prefix="ferryvnc-$VERSION"
           assets=()
           for file in "$prefix"-macos-arm64.dmg "$prefix"-windows-x64-setup.exe "$prefix"-windows-gnutls-sources.zip \
+                      "$prefix"-ffmpeg-sources.zip \
                       "$prefix"-linux-{x64,arm64}.{deb,pkg.tar.gz,AppImage,AppImage.zsync}; do
             if [[ "$file" == *.dmg || "$file" == *.exe ]]; then
               unsigned="${file%.*}-unsigned.${file##*.}"
@@ -245,4 +253,6 @@ jobs:
           if [[ "$PRERELEASE" == true ]]; then
             options+=(--prerelease)
           fi
-          gh release create "${options[@]}" --title "FerryVNC $TAG" --generate-notes -- "$TAG" "${assets[@]}"
+          notes="FerryVNC includes [FFmpeg](https://ffmpeg.org/) libraries under [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)."
+          notes+=" The attached \`$prefix-ffmpeg-sources.zip\` contains the corresponding source and build script."
+          gh release create "${options[@]}" --title "FerryVNC $TAG" --notes "$notes" --generate-notes -- "$TAG" "${assets[@]}"

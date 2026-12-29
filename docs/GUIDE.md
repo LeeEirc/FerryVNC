@@ -188,12 +188,12 @@ ferryvnc 'ferryvnc://alice@desktop.example.com?transport=kasmvnc&quality=smooth&
 
 客户端按低延迟 8 位 YUV 4:2:0 视频流解码。单个视频区域的宽、高上限各为 8192 像素，同一连接最多保留 64 个解码上下文，总面积不超过 16,777,216 像素。Open H.264 单次更新中每个视频区域最多包含 16 MiB 数据和 256 帧。
 
-客户端需要同一套 FFmpeg 5 至 8 的 `avcodec`、`avutil`、`swscale` 动态库及依赖，且包含 H.264 解析器和解码器。支持 64 位 x86 和 ARM 桌面。FerryVNC 暂不捆绑这些库。安装后请重启客户端。
+桌面安装包自带精简版 FFmpeg 8.1.4。客户端通过 purego 按需优先加载包内的 `avcodec`、`avutil` 和 `swscale`，无需安装 FFmpeg 命令行工具。直接用 Go 或 NSGo 构建的开发版可使用同一套 FFmpeg 5 至 8 的动态库及依赖，需包含 H.264 解析器和解码器。更换库后请重启客户端。
 
 | 系统 | 动态库位置 |
 | --- | --- |
 | macOS | 应用包的 `Contents/Frameworks`、Homebrew 的 `opt/ffmpeg/lib` 或 MacPorts 的 `/opt/local/lib` |
-| Windows | 与 `FerryVNC.exe` 同一目录。例如 FFmpeg 7 对应 `avcodec-61.dll`、`avutil-59.dll`、`swscale-8.dll` 及其依赖 |
+| Windows | 仅查找与 `FerryVNC.exe` 同一目录的库。随包提供 `avcodec-62.dll`、`avutil-60.dll` 和 `swscale-9.dll` |
 | Linux | 可执行文件目录、系统的多架构库目录、`/usr/lib64`、`/usr/lib` 或 `/usr/local/lib` |
 
 在「连接信息」→「连接诊断」查看实际编码。「性能详情」会显示视频解码器、设定上限和当前上限。找不到本机解码库时，客户端只请求常规编码。服务端不支持视频时，可直接选择 Tight 等备用编码。若已开始的视频流损坏、超限或无法解码，客户端会报告错误，可改选自动编码后重连。
@@ -442,7 +442,7 @@ go tool nsgo doctor
 go tool nsgo dev
 ```
 
-运行 `scripts/build.sh` 默认打包本机版本，发布工作流也使用这个脚本。安装包自带 [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.2)，无需用户另行安装。首次构建时脚本下载官方组件并核验 SHA-256，后续会复用 `build/turbojpeg-3.2.2/` 中通过校验的缓存。
+运行 `scripts/build.sh` 默认打包本机版本，发布工作流也使用这个脚本。Go 客户端以 `CGO_ENABLED=0` 构建。安装包自带 [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.2) 和精简版 [FFmpeg 8.1.4](https://ffmpeg.org/releases/)。首次构建下载官方组件并核验 SHA-256，后续复用 `build/turbojpeg-3.2.2/` 和 `build/ffmpeg/` 中通过校验的缓存。
 
 | 平台 | 构建命令 | 安装包 |
 | --- | --- | --- |
@@ -450,7 +450,13 @@ go tool nsgo dev
 | Linux x64、arm64 | `scripts/build.sh linux_x64,linux_arm64` | DEB、Arch 包、AppImage |
 | Windows x64 | `scripts/build.sh windows_x64` | EXE |
 
-使用 Bash 运行脚本。macOS 目标在 Mac 上构建，Linux 目标需要 `ar` 和支持 xz 的 `tar`，Windows 目标需要 Python 3 和 `7z` 或 `7zz`（Windows 上可用 Git Bash）。解压 Zstandard 包时优先使用 `zstd`，也可使用支持该格式的 7-Zip。直接运行 `go tool nsgo build` 可构建不附带原生库的开发版。
+使用 Bash 运行脚本。直接运行 `go tool nsgo build` 可构建不附带原生库的开发版。打包时，[构建脚本](../scripts/build-ffmpeg.sh)单独使用 C 工具链编译 FFmpeg 动态库，只启用 H.264 解析和解码，保留画面格式转换。默认使用 4 个编译任务，可用 `FERRY_FFMPEG_JOBS` 调整。
+
+- macOS 需安装 Xcode Command Line Tools。
+- Linux 需安装 GCC、Make、`ar`、支持 xz 的 `tar`、`patchelf`，x64 还需要 NASM。跨架构打包时需安装目标平台对应的交叉编译器，例如 `aarch64-linux-gnu-gcc`。
+- Windows 先在 [MSYS2 UCRT64](https://www.msys2.org/) 中安装 `make diffutils tar xz curl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm`，运行 `scripts/build-ffmpeg.sh windows_x64 > /dev/null`。随后在 Git Bash 中运行表中的打包命令，需要 Python 3 和 `7z` 或 `7zz`。解压 Zstandard 包时优先使用 `zstd`，也可使用支持该格式的 7-Zip。
+
+FFmpeg 动态库使用 [LGPL 2.1 或更高版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)，安装包中的 `THIRD_PARTY_NOTICES.txt` 包含许可文本、源码地址和编译参数。[发布附件](https://github.com/LeeEirc/FerryVNC/releases)中的 `ferryvnc-<版本>-ffmpeg-sources.zip` 提供四个目标共用的原始源码、构建脚本和许可。解压后可在根目录运行 `bash scripts/build-ffmpeg.sh <目标>` 重新生成动态库。
 
 [Windows 依赖脚本](../scripts/windows-gnutls.py)从 [MSYS2 UCRT64](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-gnutls) 获取固定版本的 GnuTLS 和依赖，每次使用前核对 SHA-256。缓存位于 `build/gnutls/`。NSGo 会将清单中的 DLL 放在主程序旁，并将许可和来源写入第三方声明。发布时另附 `ferryvnc-<版本>-windows-gnutls-sources.zip`，包含 GnuTLS 等库的上游源码、补丁和构建配方，使用客户端无需下载此文件。
 
@@ -464,7 +470,7 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 
 ## 发布
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、Windows GnuTLS 相关源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
+[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、FFmpeg 和 Windows GnuTLS 源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
 
 - **推送标签** — `v1.2.3`、`1.2.3` 和 `v1.2.3-rc.1` 等版本标签决定构建版本。其他标签沿用 [nsgo.yaml](../nsgo.yaml) 中的版本。预发布版本标记为 **Pre-release**。
 - **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。
@@ -494,7 +500,7 @@ Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包�
 | `APPLE_ID_PASSWORD` | 公证用的 [App 专用密码](https://support.apple.com/zh-cn/102654)，请勿填入日常登录密码 |
 | `APPLE_TEAM_ID` | 公证用的团队 ID。签名时也可用它指定团队，省略时从证书识别 |
 
-[签名脚本](../scripts/build-macos-signed.sh)在临时钥匙串中选择唯一匹配的证书，签署并验证 TurboJPEG 动态库、应用和 DMG。仅当 `APPLE_ID`、`APPLE_ID_PASSWORD`、`APPLE_TEAM_ID` 三项齐全时才向 Apple [提交公证并装订票据](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。缺少任一项就只签名，签名成功后保留原文件名。可在 Actions 的 macOS 签名步骤查看是否进行了公证。
+[签名脚本](../scripts/build-macos-signed.sh)在临时钥匙串中选择唯一匹配的证书，签署并验证 TurboJPEG 和 FFmpeg 动态库、应用和 DMG。仅当 `APPLE_ID`、`APPLE_ID_PASSWORD`、`APPLE_TEAM_ID` 三项齐全时才向 Apple [提交公证并装订票据](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。缺少任一项就只签名，签名成功后保留原文件名。可在 Actions 的 macOS 签名步骤查看是否进行了公证。
 
 签名用于确认发布者和文件完整性。公证是 Apple 对软件进行的自动检查，包括检查已知恶意软件。通过 GitHub Release 等渠道公开分发时，应启用公证，否则 [macOS 的默认安全设置](https://support.apple.com/zh-cn/102445)可能阻止用户首次打开下载的应用。本机开发调试通常可跳过公证。
 
