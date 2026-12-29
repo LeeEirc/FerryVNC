@@ -8,6 +8,20 @@ FerryVNC 是一款跨平台 VNC 客户端，支持 macOS（Apple 芯片）、Lin
 
 Ferry 意为摆渡，寓意连接本地与远程桌面，便捷地传输文件。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices-dark.png">
+  <img src="docs/screenshots/devices-grid.png" alt="macOS 上的 FerryVNC 设备中心，以卡片形式展示六台已保存的设备" width="100%">
+</picture>
+
+<p align="center">
+  macOS · <a href="docs/screenshots/devices-grid.png">浅色</a> ·
+  <a href="docs/screenshots/devices-dark.png">深色</a> ·
+  <a href="docs/screenshots/devices-list.png">列表</a> ·
+  <a href="docs/screenshots/devices-details.png">设备详情</a>
+</p>
+
+## 主要功能
+
 - **[KasmVNC](docs/GUIDE.md#kasmvnc)** — 用原生窗口连接独立 KasmVNC 1.5.2 桌面，支持 WSS、HTTPS Basic 认证、WebP 和 QOI 解码、UTF-8 文本剪贴板与远程分辨率调整。可运行 `ferryvnc --protocol kasmvnc https://desktop.example.com --username alice`。
 - **[WebSocket 网关](docs/GUIDE.md#websocket-网关)** — 原生窗口可连接 websockify 等标准二进制 RFB 网关。支持 WS、WSS、SSH 和 SOCKS5 代理以及自定义网关 CA。
 - **[设备中心](docs/GUIDE.md#连接管理)** — 用卡片或列表管理设备，按名称、地址或用户名搜索，快速访问收藏与最近连接。每台设备的远程桌面在独立窗口中打开。
