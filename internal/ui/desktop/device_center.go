@@ -169,7 +169,11 @@ func (c *deviceCenter) connectDevice(p app.Profile) {
 }
 
 func (c *deviceCenter) savedDevice(id string) (app.Profile, bool) {
-	for _, p := range c.devices.GetUntracked() {
+	return findDevice(c.devices.GetUntracked(), id)
+}
+
+func findDevice(devices []app.Profile, id string) (app.Profile, bool) {
+	for _, p := range devices {
 		if p.ID == id {
 			return p, true
 		}

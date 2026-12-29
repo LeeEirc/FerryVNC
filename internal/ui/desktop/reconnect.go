@@ -104,11 +104,14 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		}
 		hadSaved := opt.SavedPassword != nil
 		s, reports, err := v.dial(ctx, address, &opt, device)
+		lookupFailed := hadSaved && opt.SavedPassword == nil
+		rejected := (hadSaved || retry > 0) && errors.Is(err, rfb.ErrAuth)
 		if opt.User != p.User {
 			p.User = opt.User
 			p.RememberPassword, p.PasswordPending = false, false
-		} else if hadSaved && (opt.SavedPassword == nil || errors.Is(err, rfb.ErrAuth)) {
-			// A blank retry must not reuse an unreadable or rejected password.
+		} else if lookupFailed || rejected {
+			// Recovery can reuse the password entered before the first frame.
+			// Do not offer it again after a rejection or a failed lookup.
 			p.PasswordPending = p.RememberPassword
 		}
 		p.Identity = app.ServerIdentity{}
@@ -128,6 +131,9 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 		v.cx.Post(func() {
 			if ctx.Err() != nil {
 				return
+			}
+			if !p.RememberPassword || lookupFailed || rejected {
+				v.passwordSaved = nil
 			}
 			v.target = p
 			if v.window != nil && device != nil && v.deviceOrigin == nil && device.saved.User != p.User {
@@ -240,16 +246,18 @@ func (v *viewer) markReady(s *session.Session, p app.Profile, feedback *core.Sig
 		c.connected(current, device)
 		return
 	}
-	// Credential stores may block. The desktop can receive input while the
-	// center finishes recording the verified login and its password status.
+	// The store can finish after this socket closes. Share only the result
+	// with automatic retries. A new login or rejection detaches it.
+	saved := core.NewSignal(v.cx, false)
+	v.passwordSaved = saved
 	store := v.cx.Secrets()
 	go func(password string) {
 		err := p.SavePassword(store, password, n)
 		c.cx.Post(func() {
 			c.connected(p, device)
-			if !v.cx.Disposed() && v.active.Get().session == s {
-				v.target.PasswordPending = p.PasswordPending
-				if err != nil {
+			if !v.cx.Disposed() && v.passwordSaved == saved {
+				saved.Set(err == nil)
+				if err != nil && v.active.Get().session == s {
 					feedback.Set(err.Error())
 				}
 			}

@@ -61,6 +61,10 @@ func networkFailure(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
+	var closed *webvnc.CloseError
+	if errors.As(err, &closed) {
+		return closed.Retryable()
+	}
 	// x/net wraps both gateway TCP failures and SOCKS login rejections in
 	// "socks connect". Only the underlying operation can justify a retry.
 	var op *net.OpError

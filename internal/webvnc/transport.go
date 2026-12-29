@@ -202,11 +202,58 @@ func (s *stream) Read(p []byte) (int, error) {
 	}
 }
 
+// CloseError keeps the status code but never the gateway's free-form reason.
+type CloseError struct {
+	Code int
+}
+
+func (e *CloseError) Error() string {
+	reason := "连接已关闭"
+	switch e.Code {
+	case websocket.CloseNormalClosure:
+		reason = "正常关闭"
+	case websocket.CloseGoingAway:
+		reason = "服务暂时离线"
+	case websocket.CloseProtocolError:
+		reason = "协议错误"
+	case websocket.CloseUnsupportedData:
+		reason = "不支持的数据类型"
+	case websocket.CloseNoStatusReceived:
+		reason = "网关未提供关闭状态"
+	case websocket.CloseAbnormalClosure:
+		reason = "连接意外中断"
+	case websocket.CloseInvalidFramePayloadData:
+		reason = "数据格式无效"
+	case websocket.ClosePolicyViolation:
+		reason = "网关策略拒绝连接"
+	case websocket.CloseMessageTooBig:
+		reason = "消息过大"
+	case websocket.CloseMandatoryExtension:
+		reason = "缺少所需的扩展"
+	case websocket.CloseInternalServerErr:
+		reason = "网关内部错误"
+	case websocket.CloseServiceRestart:
+		reason = "服务正在重启"
+	case websocket.CloseTryAgainLater:
+		reason = "请稍后重试"
+	}
+	return fmt.Sprintf("WebSocket %s（关闭码 %d）", reason, e.Code)
+}
+
+// Retry only temporary outages. A clean or unrecognized close ends recovery.
+func (e *CloseError) Retryable() bool {
+	switch e.Code {
+	case websocket.CloseGoingAway, websocket.CloseAbnormalClosure,
+		websocket.CloseInternalServerErr, websocket.CloseServiceRestart, websocket.CloseTryAgainLater:
+		return true
+	}
+	return false
+}
+
 func streamError(err error) error {
 	var closeErr *websocket.CloseError
 	if errors.As(err, &closeErr) {
-		// Close reasons are remote text. Keep them out of local diagnostics.
-		return io.EOF
+		return &CloseError{Code: closeErr.Code}
 	}
 	return err
 }

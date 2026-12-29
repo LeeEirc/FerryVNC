@@ -12,13 +12,26 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
+// The hint and the actual retry must agree even if the password write
+// completes while the form is open. Respect any changes made in the center.
+func (v *viewer) retryProfile(p app.Profile) app.Profile {
+	if v.external || p.ID == "" || !p.RememberPassword {
+		return p
+	}
+	saved, ok := findDevice(v.center.devices.Get(), p.ID)
+	if !ok || !saved.RememberPassword || !saved.SameLogin(p) {
+		p.RememberPassword, p.PasswordPending = false, false
+	} else if saved.PasswordPending {
+		p.PasswordPending = true
+	} else if v.passwordSaved != nil {
+		p.PasswordPending = !v.passwordSaved.Get()
+	}
+	return p
+}
+
 // Validate retry inputs inside the session without touching a center draft.
 func (v *viewer) dialProfile(p app.Profile, password string, supplied bool, gatewayPassword string, acceptTLSVNC bool) {
-	if !v.external && p.ID != "" && p.RememberPassword {
-		if saved, ok := v.center.savedDevice(p.ID); !ok || !saved.SameLogin(p) || !saved.RememberPassword {
-			p.RememberPassword, p.PasswordPending = false, false
-		}
-	}
+	p = v.retryProfile(p)
 	v.target = p
 	address, opt, err := p.Connection(password, gatewayPassword)
 	if err != nil {
@@ -213,7 +226,11 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 			if p.User != user.Get() {
 				return "本次使用其他用户名，不更新设备密码"
 			}
-			if prompt == nil && p.CanUseSavedPassword() {
+			current := v.retryProfile(p)
+			if !current.RememberPassword {
+				return "本次登录不记住密码"
+			}
+			if prompt == nil && current.CanUseSavedPassword() {
 				return "留空使用已保存密码，输入新密码将在显示桌面后更新"
 			}
 			return "显示桌面后保存密码"

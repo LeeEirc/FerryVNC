@@ -19,6 +19,7 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/LeeEirc/FerryVNC/internal/webvnc"
+	"github.com/gorilla/websocket"
 )
 
 func TestWebProfiles(t *testing.T) {
@@ -53,6 +54,29 @@ func TestWebProfiles(t *testing.T) {
 	}
 }
 
+func dialFailingGateway(t *testing.T, mode string, handler http.HandlerFunc) error {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
+	opt := session.Options{Web: webvnc.Endpoint{Transport: mode}, User: "demo", Password: "test"}
+	if mode == "ws" {
+		srv.Start()
+	} else {
+		srv.StartTLS()
+		roots := x509.NewCertPool()
+		roots.AddCert(srv.Certificate())
+		opt.TLS = &tls.Config{RootCAs: roots}
+	}
+	defer srv.Close()
+	s, err := Dial(t.Context(), srv.Listener.Addr().String(), opt, nil)
+	if s != nil {
+		s.Close()
+	}
+	if err == nil || strings.Contains(err.Error(), "private response") {
+		t.Fatal("unexpected gateway error", err)
+	}
+	return err
+}
+
 func TestWebGatewayRetry(t *testing.T) {
 	for _, mode := range []string{"ws", "wss", webvnc.KasmVNC} {
 		for _, tc := range []struct {
@@ -67,30 +91,12 @@ func TestWebGatewayRetry(t *testing.T) {
 				name = "disconnect"
 			}
 			t.Run(mode+"/"+name, func(t *testing.T) {
-				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				err := dialFailingGateway(t, mode, func(w http.ResponseWriter, r *http.Request) {
 					if tc.status == 0 {
 						panic(http.ErrAbortHandler)
 					}
 					http.Error(w, "private response", tc.status)
 				})
-				srv := httptest.NewUnstartedServer(handler)
-				opt := session.Options{Web: webvnc.Endpoint{Transport: mode}, User: "demo", Password: "test"}
-				if mode == "ws" {
-					srv.Start()
-				} else {
-					srv.StartTLS()
-					roots := x509.NewCertPool()
-					roots.AddCert(srv.Certificate())
-					opt.TLS = &tls.Config{RootCAs: roots}
-				}
-				defer srv.Close()
-				s, err := Dial(t.Context(), srv.Listener.Addr().String(), opt, nil)
-				if s != nil {
-					s.Close()
-				}
-				if err == nil || strings.Contains(err.Error(), "private response") {
-					t.Fatal("unexpected gateway error", err)
-				}
 				if mode == webvnc.KasmVNC && (tc.status == 401 || tc.status == 403) {
 					if !errors.Is(err, webvnc.ErrLogin) {
 						t.Fatal("lost KasmVNC login error", err)
@@ -104,6 +110,48 @@ func TestWebGatewayRetry(t *testing.T) {
 				}
 				if Retry(0).AfterFailure(err) != 0 || Retry(MaxReconnects).AfterFailure(err) != 0 {
 					t.Fatal("gateway error bypassed the retry budget", err)
+				}
+			})
+		}
+	}
+}
+
+func TestWebGatewayCloseRetry(t *testing.T) {
+	for _, mode := range []string{"ws", "wss", webvnc.KasmVNC} {
+		for _, tc := range []struct {
+			code int
+			want Retry
+		}{
+			{1000, 0}, {1002, 0}, {1003, 0}, {1005, 0}, {1007, 0}, {1008, 0},
+			{1009, 0}, {1010, 0}, {4001, 0},
+			{1001, 1}, {1006, 1}, {1011, 1}, {1012, 1}, {1013, 1},
+		} {
+			code := strconv.Itoa(tc.code)
+			t.Run(mode+"/"+code, func(t *testing.T) {
+				err := dialFailingGateway(t, mode, func(w http.ResponseWriter, r *http.Request) {
+					up := websocket.Upgrader{Subprotocols: []string{"binary"}}
+					c, err := up.Upgrade(w, r, nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer c.Close()
+					if tc.code == websocket.CloseAbnormalClosure {
+						return // Abrupt transport loss has no close frame.
+					}
+					msg := websocket.FormatCloseMessage(tc.code, "private response")
+					if err := c.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second)); err != nil {
+						t.Error(err)
+					}
+				})
+				if next := Retry(0).AfterDisconnect(err, 0); next != tc.want {
+					t.Errorf("next retry %d, want %d for %v", next, tc.want, err)
+				}
+				if !strings.Contains(err.Error(), code) {
+					t.Errorf("missing close code %s in %v", code, err)
+				}
+				if Retry(0).AfterFailure(err) != 0 || Retry(MaxReconnects).AfterFailure(err) != 0 {
+					t.Error("close bypassed the retry budget", err)
 				}
 			})
 		}

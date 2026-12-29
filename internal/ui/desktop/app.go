@@ -51,6 +51,7 @@ type viewer struct {
 	external          bool          // CLI and URL launches never update saved devices.
 	gatewayLogin      *gatewayLogin // Launch options waiting for the proxy to open a VNC connection.
 	pending           *pendingLogin
+	passwordSaved     *core.Signal[bool] // First-frame write result shared by this login's reconnects.
 	retryRequested    bool
 	cancel            context.CancelFunc
 	disconnecting     bool
@@ -257,6 +258,7 @@ func (c *deviceCenter) submit() {
 // All entry points defer credential lookup or prompting until the negotiated
 // method requires it. An explicitly supplied empty CLI password stays empty.
 func (v *viewer) beginSession(p app.Profile, address string, opt session.Options, supplied bool) {
+	v.passwordSaved = nil
 	if !supplied {
 		opt.PromptPassword = v.promptPassword
 		if p.CanUseSavedPassword() {
