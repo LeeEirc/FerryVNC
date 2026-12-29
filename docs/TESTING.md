@@ -25,7 +25,9 @@ go tool nsgo test -target macos -count=1 -run '^(TestDisplayDevice|TestDisplayFi
 
 Mac 原生窗口分别使用命令行解析出的 KasmVNC 配置和 `ferryvnc://` 解析出的 TCP 配置，检查流畅模式、30 FPS 设定上限、实际编码和解码器。关闭客户端解码器后，再连接支持视频的服务端，LibVNCServer 通过 WSS 返回 Tight，KasmVNC 返回 Tight QOI，两者均保留 24 FPS 上限。
 
-回环 RFB 测试覆盖重叠更新、参考帧、单次多帧、奇数尺寸裁剪、重置和 64 个上下文的回收。本轮仅测试 Mac 客户端，未验证 Windows、Linux 客户端或 Apple 原生高性能模式。
+首选 H.264 时，在 TigerVNC 和未启用视频的 KasmVNC 上显示 400 × 336 的[固定图案](../scripts/webvnc-lab/pattern.c)。手动测试从「流畅」切回「高清」，自动测试用模拟负载让画质控制器先降低画质，再进入空闲。恢复高清时保持画面静止，不手动刷新。TigerVNC 的 Tight JPEG 区域由无损 Tight 补刷，KasmVNC 的有损 WebP 区域由 QOI 补刷。两种服务端在推送和拉取模式下均恢复了全部 134,400 个像素，首选编码仍为 H.264。
+
+回环 RFB 测试覆盖手动和自动恢复高清、混合 JPEG 和 H.264 的局部补刷、重叠更新、参考帧、单次多帧、奇数尺寸裁剪、重置和 64 个上下文的回收。本轮仅测试 Mac 客户端，未验证 Windows、Linux 客户端或 Apple 原生高性能模式。
 
 在 M2 上用 FFmpeg 的 `testsrc2` 和 libx264 生成 30 帧低延迟 Baseline 样本。每组先预热再解码 60 帧，取三组平均单帧耗时的中位数。1280 × 720 为 1.11 ms，1920 × 1080 为 2.56 ms，3840 × 2160 为 11.05 ms。仅计解析、软件解码和 BGRX 转换，未包含服务端编码、网络传输、窗口绘制和显示时间。实际会话帧率需单独测量。
 

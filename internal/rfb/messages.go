@@ -109,7 +109,7 @@ func (c *Conn) resize(w, h int, screens []Screen) error {
 	if !c.filesOnly {
 		c.frame = make([]byte, 4*w*h)
 		c.decoder.recycle(nil)
-		c.lossy = nil
+		c.lossyImages, c.lossyVideo = nil, nil
 	}
 	c.width, c.height = w, h
 	return nil
@@ -309,10 +309,16 @@ func (c *Conn) update() error {
 			}
 			// Track in wire order. Publish only after every queued JPEG
 			// has decoded successfully, including overlapping rectangles.
-			if videoLength > 0 || c.decoder.tightLossy(mode) {
-				c.lossy.add(rect)
-			} else if code != 1 {
-				c.lossy.erase(rect)
+			switch {
+			case videoLength > 0:
+				c.lossyImages.erase(rect)
+				c.lossyVideo.add(rect)
+			case c.decoder.tightLossy(mode):
+				c.lossyImages.add(rect)
+				c.lossyVideo.erase(rect)
+			case code != 1:
+				c.lossyImages.erase(rect)
+				c.lossyVideo.erase(rect)
 			}
 			pixels.add(code, mode, w*h)
 			damage = append(damage, rect)
@@ -326,7 +332,10 @@ func (c *Conn) update() error {
 	}
 	if len(damage) > 0 {
 		c.recordFrame(time.Since(started), pixels)
-		c.events = append(c.events, UpdateEvent{Rects: damage, Lossy: c.lossy.bounds()})
+		images := c.lossyImages.bounds()
+		c.events = append(c.events, UpdateEvent{
+			Rects: damage, Lossy: images.Union(c.lossyVideo.bounds()), LossyImages: images,
+		})
 	}
 	// A new framebuffer has no valid base for incremental updates.
 	if !c.filesOnly && c.queueUpdate != nil {
@@ -360,7 +369,8 @@ func (c *Conn) paint(pixels []byte, x, y, w, h int) {
 func (c *Conn) copyRect(rect image.Rectangle, from image.Point) {
 	x, y, w, h := rect.Min.X, rect.Min.Y, rect.Dx(), rect.Dy()
 	sx, sy := from.X, from.Y
-	c.lossy.copyRect(rect, from)
+	c.lossyImages.copyRect(rect, from)
+	c.lossyVideo.copyRect(rect, from)
 	c.display.Lock()
 	defer c.display.Unlock()
 	for i := range h {

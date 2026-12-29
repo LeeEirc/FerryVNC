@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
+	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
+	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 func videoPixel() []byte {
@@ -42,6 +45,12 @@ func (p peer) wantQuality(q display.Quality, ultra bool) {
 		if !slices.Contains(enc, code) {
 			p.t.Fatalf("missing encoding %d in %v", code, enc)
 		}
+	}
+	if q.Preferred == video.H264 {
+		if (enc[0] == 50) != h264.Available() {
+			p.t.Fatalf("unexpected H.264 preference in %v", enc)
+		}
+		q.Preferred = video.Default
 	}
 	got := display.Quality{Compression: -1, JPEG: -1}
 	for _, code := range enc {
@@ -243,6 +252,84 @@ func TestVideoRestoreLossless(t *testing.T) {
 		s.SetVideoPolicy(lossless, true)
 		s.Key('a', true)
 		p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'}) // Raw only. No repair.
+	})
+}
+
+func TestVideoRepairH264Fallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode display.Mode
+	}{{"manual", display.Smooth}, {"idle", display.Auto}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				prefs := display.Preferences{Quality: tc.mode, Encoding: "h264"}
+				s, p := modernSession(t, Options{Display: prefs}, 8, false, nil)
+				q, now := prefs.Controller(), time.Now()
+				if tc.mode == display.Auto {
+					// Two busy one-second windows put Auto into smooth mode.
+					var moving display.Quality
+					for range 21 {
+						moving = q.Observe(now, display.QualitySample{Pixels: 500000, DesktopPixels: 500000, Work: 30 * time.Millisecond})
+						now = now.Add(100 * time.Millisecond)
+					}
+					if moving.JPEG < 0 {
+						t.Fatal("expected Auto to enable JPEG during motion")
+					}
+					s.SetVideoPolicy(moving, true)
+					p.wantQuality(moving, false)
+				}
+				// The server ignores H.264 and stops sending updates after this JPEG.
+				p.Send(append([]byte{150}, videoJPEG(t)...))
+				p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+				synctest.Wait()
+				prefs.Quality = display.HighDefinition
+				restore := prefs.InitialQuality()
+				if tc.mode == display.Auto {
+					restore = q.Idle(now.Add(display.QualityIdle))
+					if restore != prefs.InitialQuality() {
+						t.Fatal("expected Auto to return to HD while retaining H.264")
+					}
+				}
+				s.SetVideoPolicy(restore, true)
+				p.wantQuality(restore, false)
+				p.Want([]byte{3, 0, 0, 1, 0, 0, 0, 1, 0, 1})
+			})
+		})
+	}
+}
+
+func TestVideoRepairMixedH264(t *testing.T) {
+	if !h264.Available() {
+		t.Skip("local FFmpeg not available")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		prefs := display.Preferences{Quality: display.Smooth, Encoding: "h264"}
+		s, p := modernSession(t, Options{Display: prefs}, 8, false, nil)
+		p.Send(append([]byte{150}, videoJPEG(t)...))
+		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+		// The latest frame is H.264 at (0, 0). The JPEG at (1, 0) remains.
+		red, _, _ := testpeer.H264Frames()
+		frame := binary.BigEndian.AppendUint32([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 50}, uint32(len(red)))
+		frame = append(binary.BigEndian.AppendUint32(frame, 1), red...)
+		p.Send(frame)
+		synctest.Wait()
+		prefs.Quality = display.HighDefinition
+		s.SetVideoPolicy(prefs.InitialQuality(), true)
+		p.wantQuality(prefs.InitialQuality(), false)
+		p.Want([]byte{3, 0, 0, 1, 0, 0, 0, 1, 0, 1})
+
+		// Replace the JPEG with video. Only leaving H.264 should repair video.
+		frame[5] = 1
+		p.Send(frame)
+		synctest.Wait()
+		for _, mode := range []display.Mode{display.Smooth, display.HighDefinition} {
+			prefs.Quality = mode
+			s.SetVideoPolicy(prefs.InitialQuality(), true)
+			p.wantQuality(prefs.InitialQuality(), false)
+		}
+		s.SetVideoPolicy(display.HighDefinition.Quality(), true)
+		p.wantQuality(display.HighDefinition.Quality(), false)
+		p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 1})
 	})
 }
 

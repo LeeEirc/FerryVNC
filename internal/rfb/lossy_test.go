@@ -36,16 +36,17 @@ func TestLossyFragmentationAndResize(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range 256 {
-		c.lossy.add(image.Rect(4*i, 0, 4*i+3, 40))
-		c.lossy.erase(image.Rect(4*i+1, 10, 4*i+2, 30))
-		if len(c.lossy) > maxLossyRects || c.lossy.bounds() != image.Rect(0, 0, 4*i+3, 40) {
-			t.Fatalf("lost JPEG coverage or exceeded the region limit at %d: %v", i, c.lossy)
+		c.lossyImages.add(image.Rect(4*i, 0, 4*i+3, 40))
+		c.lossyImages.erase(image.Rect(4*i+1, 10, 4*i+2, 30))
+		if len(c.lossyImages) > maxLossyRects || c.lossyImages.bounds() != image.Rect(0, 0, 4*i+3, 40) {
+			t.Fatalf("lost JPEG coverage or exceeded the region limit at %d: %v", i, c.lossyImages)
 		}
 	}
+	c.lossyVideo.add(image.Rect(0, 40, 1024, 64))
 	if err := c.resize(1024, 80, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !c.lossy.bounds().Empty() {
-		t.Fatal("new framebuffer inherited old JPEG damage")
+	if !c.lossyImages.bounds().Empty() || !c.lossyVideo.bounds().Empty() {
+		t.Fatal("new framebuffer inherited old lossy pixels")
 	}
 }

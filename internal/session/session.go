@@ -422,17 +422,18 @@ func (s *Session) TakeFrameUpdates() ([]image.Rectangle, UpdateCost) {
 }
 
 func (s *Session) redraw(rects []image.Rectangle) {
-	s.invalidate(rects, len(rects) > 0, image.Rectangle{})
+	s.invalidate(rfb.UpdateEvent{Rects: rects}, len(rects) > 0)
 }
 
-func (s *Session) invalidate(rects []image.Rectangle, pixels bool, lossy image.Rectangle) {
+func (s *Session) invalidate(update rfb.UpdateEvent, pixels bool) {
+	rects := update.Rects
 	var stats rfb.FrameStats
 	if pixels && s.conn != nil {
 		stats = s.conn.FrameStats()
 	}
 	s.mu.Lock()
 	if pixels {
-		s.notePixels(lossy, rects)
+		s.notePixels(update)
 		if s.pendingCost.Updates == 0 {
 			s.pendingCost.FirstReady = time.Now()
 		}
@@ -553,9 +554,9 @@ func (s *Session) receive() {
 		case rfb.ContinuousEndEvent:
 			s.continuousEnded()
 		case rfb.UpdateEvent:
-			s.invalidate(e.Rects, true, e.Lossy)
+			s.invalidate(e, true)
 		case rfb.ResizeEvent:
-			s.invalidate([]image.Rectangle{image.Rect(0, 0, e.Width, e.Height)}, false, image.Rectangle{})
+			s.invalidate(rfb.UpdateEvent{Rects: []image.Rectangle{image.Rect(0, 0, e.Width, e.Height)}}, false)
 		case rfb.LayoutEvent:
 			s.updateLayout(e)
 		case rfb.MonitorInfoEvent:

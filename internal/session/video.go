@@ -10,8 +10,8 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
-// Allow the initial refresh plus two follow-ups for in-flight JPEG and
-// CopyRect. Servers can ignore quality hints, so changing JPEG areas must
+// Allow the initial refresh plus two follow-ups for in-flight pixels and
+// CopyRect. Servers can ignore quality hints, so changing lossy areas must
 // never trigger an endless stream of non-incremental requests.
 const maxLosslessRepairs = 3
 
@@ -27,7 +27,7 @@ type videoControl struct {
 	allowPush, active, waitEnd, stopped bool
 	replies                             []rfb.FenceRequestEvent
 	nextProbe                           time.Time
-	lossy, covered                      image.Rectangle
+	lossy, lossyImages, covered         image.Rectangle
 	repairsLeft                         int
 	selected                            *rfb.Screen
 	region                              image.Rectangle
@@ -111,15 +111,27 @@ func (s *Session) queueFrame(resized bool) {
 	}
 }
 
-// Called under Session.mu after each complete pixel update. A JPEG or
+// H.264 is a preference. A peer can still send JPEG or lossy WebP, even
+// alongside video. Removing JPEG hints can only restore the image pixels
+// while the client continues to request video.
+func (v *videoControl) repairArea() image.Rectangle {
+	if v.sent.Preferred == video.H264 {
+		return v.lossyImages
+	}
+	return v.lossy
+}
+
+// Called under Session.mu after each complete pixel update. A lossy image or
 // CopyRect already in flight can land after SetEncodings. Wake the writer
 // even in push mode if the outstanding repair doesn't cover those pixels.
-func (s *Session) notePixels(r image.Rectangle, rects []image.Rectangle) {
+func (s *Session) notePixels(update rfb.UpdateEvent) {
 	v := &s.video
+	v.lossy, v.lossyImages = update.Lossy, update.LossyImages
 	if !v.region.Empty() {
-		r = r.Intersect(v.region)
+		v.lossy = v.lossy.Intersect(v.region)
+		v.lossyImages = v.lossyImages.Intersect(v.region)
 		if !v.regionDeadline.IsZero() {
-			for _, rect := range rects {
+			for _, rect := range update.Rects {
 				if rect.Overlaps(v.region) {
 					v.regionDeadline = time.Time{}
 					break
@@ -127,8 +139,8 @@ func (s *Session) notePixels(r image.Rectangle, rects []image.Rectangle) {
 			}
 		}
 	}
-	v.lossy = r
 	if v.repairsLeft > 0 {
+		r := v.repairArea()
 		v.covered = v.covered.Intersect(r)
 		if !r.In(v.covered) {
 			s.wakeWriter()
@@ -186,7 +198,7 @@ func (s *Session) planVideo() videoBatch {
 		v.region = b.region
 		v.resized = true
 		s.wantUpdate, s.wantFull = true, true
-		v.lossy, v.covered = image.Rectangle{}, image.Rectangle{}
+		v.lossy, v.lossyImages, v.covered = image.Rectangle{}, image.Rectangle{}, image.Rectangle{}
 		v.regionDeadline = time.Time{}
 		if !v.region.Empty() {
 			v.regionDeadline = time.Now().Add(regionRefreshTimeout)
@@ -199,24 +211,23 @@ func (s *Session) planVideo() videoBatch {
 	}
 	if v.desired != v.sent {
 		b.change = true
-		// Removing JPEG hints does not make an active H.264 encoder lossless.
-		if v.desired.JPEG >= 0 || s.conn.PreferredEncoding(v.desired) == video.H264 {
+		leavingVideo := v.desired.Preferred != video.H264 && s.conn.PreferredEncoding(v.sent) == video.H264
+		if v.desired.JPEG >= 0 {
 			v.repairsLeft = 0
-		} else if v.sent.JPEG >= 0 || s.conn.PreferredEncoding(v.sent) == video.H264 {
+		} else if v.sent.JPEG >= 0 || leavingVideo {
 			v.repairsLeft = maxLosslessRepairs
 			v.covered = image.Rectangle{}
 		}
 		v.sent = v.desired
 	}
-	// A JPEG hint alone doesn't require a refresh. Only request regions
-	// still affected by JPEG, once per outstanding area. Manual refresh
-	// and resize requests take precedence and also cover these pixels.
-	if v.repairsLeft > 0 && v.ready && !v.lossy.In(v.covered) {
+	// Only request remaining lossy pixels once per outstanding area.
+	// Manual refresh and resize requests also cover these pixels.
+	if r := v.repairArea(); v.repairsLeft > 0 && v.ready && !r.In(v.covered) {
 		if !s.wantFull {
-			b.repair = v.lossy
+			b.repair = r
 			v.repairsLeft--
 		}
-		v.covered = v.lossy
+		v.covered = r
 	}
 	b.on = cu && v.allowPush && v.ready && !v.waitEnd && !v.stopped
 	b.subscribe = b.on != v.active || b.on && v.resized

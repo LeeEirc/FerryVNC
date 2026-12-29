@@ -91,8 +91,9 @@ func (cfg *Config) progress(message string) {
 
 type Event any
 type UpdateEvent struct {
-	Rects []image.Rectangle
-	Lossy image.Rectangle // Bounds of lossy pixels remaining after this entire update.
+	Rects       []image.Rectangle
+	Lossy       image.Rectangle // Bounds of lossy pixels remaining after this entire update.
+	LossyImages image.Rectangle // Remaining JPEG and lossy WebP pixels, excluding H.264.
 }
 type ResizeEvent struct{ Width, Height int }
 
@@ -162,12 +163,13 @@ type Conn struct {
 	probeUpdates  atomic.Int32
 
 	// Only the reader schedules decode work. Close releases native handles.
-	decoder pixelDecoder
-	h264    h264Stream
-	lossy   lossyRegion
-	jpeg    JPEGDecoder
-	batch   jpegBatch
-	events  []Event
+	decoder     pixelDecoder
+	h264        h264Stream
+	lossyImages lossyRegion
+	lossyVideo  lossyRegion
+	jpeg        JPEGDecoder
+	batch       jpegBatch
+	events      []Event
 }
 
 // Secure reports X.509 TLS, which auxiliary connections must also require.
