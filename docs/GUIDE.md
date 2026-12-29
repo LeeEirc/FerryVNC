@@ -81,6 +81,14 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 收到 `004.000`、`004.001` 或 `005.000` 时，客户端回复 `003.008`，尝试标准 RFB 3.8 直连。连接 RealVNC 时，服务器须允许这种协商并提供兼容的认证方式。暂不支持 RealVNC 云端连接和专有握手。
 
+以下配置已用 [Linux 测试桌面](VNC-MATRIX.md#远端桌面兼容性测试)和 macOS 客户端验证。请根据实际服务端配置选择登录方式。
+
+| 服务端 | 连接设置 |
+| --- | --- |
+| KDE Krfb（X11） | 无人值守访问使用 Krfb 设置的 VNC 密码。普通 VNC 不加密画面，跨网络时可使用 SSH 隧道。 |
+| TigerVNC x0vncserver | 共享现有 X11 桌面。服务端启用 `X509Vnc` 时，可使用严格 TLS 和 VNC 密码。现有显示器可能只允许指定分辨率。 |
+| WayVNC（Sway） | `X509Plain` 需要用户名、密码和受信任的服务器证书。使用 `RA2_256` 时，先核对公钥指纹。是否允许跟随窗口调整分辨率取决于远端输出。 |
+
 如果服务端提供 [UltraVNC Type 17](https://github.com/ultravnc/UltraVNC/blob/main/winvnc/winvnc/vncclient.cpp#L1477-L1519)，客户端可用它声明兼容性。服务端回复 `AuthContinue`（`0xffffffff`）后，客户端在同一连接读取新的安全类型列表并完成登录。收到最终成功状态后才会初始化桌面。
 
 部分支持 UltraVNC 文件传输的服务端也会声明 `003.889`。FerryVNC 回复 `003.008` 后，如果服务端提供 Type 17 和可用的 RSA-AES 或 MS-Logon 认证方式，且未提供 Apple Type 30，就会协商 UltraVNC 文件传输。
@@ -133,9 +141,13 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 ```sh
 ferryvnc --host 192.0.2.10 --port 5901 --username alice
+ferryvnc wayvnc.example.com:5900 --username alice --ca-file /path/to/desktop-ca.pem
+ferryvnc x0.example.com:5900 --ca-file /path/to/desktop-ca.pem
 ferryvnc '[2001:db8::10]:5900'
 ferryvnc --device "测试机"
 ```
+
+普通 VNC 直连使用 `--ca-file` 时，本次连接会启用严格 TLS，仅接受通过证书校验的 VeNCrypt X.509 认证。请使用证书中列出的主机名或 IP 地址。该选项不能与 `--accept-tlsvnc` 同用。传入单张 PEM 或 DER 格式的 CA 公共证书即可，无需私钥。证书不会写入系统信任库，也不能通过 `--device` 或 `ferryvnc://` 链接指定。
 
 `--device` 优先匹配设备 ID，其次精确匹配唯一的设备名称。重名时使用 `FerryVNC/favorites.json` 中的 `ID`。设备模式沿用已保存的地址、用户名、代理、认证设置、自定义 CA 和已核对的指纹，不能再指定主机、端口或用户名。命令行不会保存或更新设备的 VNC 指纹。按地址直连只创建临时会话。
 
@@ -152,7 +164,7 @@ ferryvnc 'ferryvnc://alice@gateway.example.com/websockify?transport=wss'
 
 推荐 WSS。客户端验证网关证书和主机名，私有 CA 可在设备高级选项导入。WS 本身不加密，建议仅在本机或可信隧道内使用。「严格 TLS」单独约束网关后的 VNC 协商。网关需接受二进制 WebSocket 升级，客户端不跟随 HTTP 跳转，也不会代办网页登录。
 
-命令行直连 WSS 或 KasmVNC 时，`--ca-file` 可为本次连接添加一张 PEM 或 DER 格式的私有 CA 证书。该选项不修改系统信任库，不能与 `--device` 或 `ferryvnc://` 链接一起使用。`--accept-tlsvnc` 无法跳过 WSS 证书验证。
+命令行直连 WSS 或 KasmVNC 时，`--ca-file` 用于校验网关证书，不强制内层 RFB 也使用 TLS。`--accept-tlsvnc` 无法跳过 WSS 证书验证。明文 WS 不接受 `--ca-file`。
 
 直接在命令行传入 WS/WSS 地址时可以携带临时网关查询参数。参数不会写入设备或显示在连接详情里，但可能出现在命令历史和进程列表中。不要把密码写在地址内。已保存的设备仅保存网关路径。`ferryvnc://` 链接只接受传输类型和用户名，始终不会读取环境密码或保存的密码。
 

@@ -32,6 +32,7 @@ type clipboard struct {
 	// UI capability checks take only Mutex, never this potentially slow lock.
 	order          sync.Mutex
 	extended, utf8 bool
+	provideLimit   int // Nonzero for peers accepting Provide without Notify.
 	text           string
 	replies        *clipboardQueue // set before Receive starts
 }
@@ -60,10 +61,20 @@ func (clip *clipboard) fits(text string) bool {
 	if len(text) > maxText {
 		return false
 	}
-	if !clip.extended || len(text) < maxText/3 {
+	if !clip.extended {
 		return true
 	}
-	return len(text)+strings.Count(text, "\n")-strings.Count(text, "\r\n")+1 <= maxText-(64<<10)
+	limit := maxText - (64 << 10)
+	if clip.provideLimit > 0 {
+		limit = min(limit, clip.provideLimit)
+	}
+	if len(text) >= limit {
+		return false // Even without any newline expansion the NUL must fit.
+	}
+	if len(text)*2+1 <= limit {
+		return true
+	}
+	return len(text)+strings.Count(text, "\n")-strings.Count(text, "\r\n")+1 <= limit
 }
 
 func (c *Conn) SetClipboard(text string) error {
@@ -78,13 +89,18 @@ func (c *Conn) SetClipboard(text string) error {
 		return ErrClipboardUnsupported
 	}
 	extended, unicode := c.clip.extended, c.clip.utf8
+	reply := clipboardReply{flags: clipNotify | clipText, count: 1}
 	if extended {
 		c.clip.text = text
+		if c.clip.provideLimit > 0 {
+			reply.flags, reply.text = clipProvide|clipText, text
+		}
 	}
 	c.clip.Unlock()
 	if q := c.clip.replies; extended && q != nil {
 		done := make(chan error, 1)
-		err := q.enqueue(clipboardReply{flags: clipNotify | clipText, count: 1, done: done})
+		reply.done = done
+		err := q.enqueue(reply)
 		c.clip.order.Unlock()
 		if err != nil {
 			return err
@@ -95,7 +111,7 @@ func (c *Conn) SetClipboard(text string) error {
 	}
 	c.clip.order.Unlock()
 	if extended {
-		return c.send(clipAction(clipNotify|clipText, nil))
+		return c.replyClipboard(reply.flags, reply.text)
 	}
 	buf := make([]byte, 8, len(text)+8)
 	buf[0] = 6
@@ -162,7 +178,7 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 		if !hasText {
 			return nil, nil
 		}
-		text, err := unpackText(data)
+		text, err := unpackText(flags, data)
 		if err != nil {
 			return nil, err
 		}
@@ -174,12 +190,20 @@ func (c *Conn) clipMessage(flags uint32, data []byte) (Event, error) {
 		if len(data) != 4*bits.OnesCount16(uint16(flags)) {
 			return nil, invalid("clipboard capabilities")
 		}
-		extended := hasText && flags&clipNotify != 0 && flags&clipProvide != 0
 		// LibVNCServer's 3.6 file-transfer mode can accept UTF-8 CutText
 		// even though its capability set omits Notify.
 		legacyUTF8 := c.AdvertisedMinor() == 6 && flags == 0x17000001
+		canProvide := hasText && flags&clipProvide != 0
+		limit := 0
+		if canProvide && flags&clipNotify == 0 && c.negotiated.Minor == 8 {
+			// Krfb/LibVNCServer accepts direct Provide on RFB 3.8.
+			// Preserve legacy CutText for 3.3 and x11vnc's 3.6 banner.
+			// Text is the first format in the caps list.
+			limit = int(min(binary.BigEndian.Uint32(data), uint32(maxText)))
+		}
+		extended := canProvide && (flags&clipNotify != 0 || limit > 0)
 		c.clip.Lock()
-		c.clip.extended, c.clip.utf8 = extended, extended || legacyUTF8
+		c.clip.extended, c.clip.utf8, c.clip.provideLimit = extended, extended || legacyUTF8, limit
 		c.clip.Unlock()
 		return nil, c.replyClipboard(clipCaps|clipRequest|clipPeek|clipNotify|clipProvide|clipText, "")
 	}
@@ -231,7 +255,7 @@ func (r clipboardReply) encode() ([]byte, error) {
 	return clipAction(r.flags, b.Bytes()), nil
 }
 
-func unpackText(data []byte) (string, error) {
+func unpackText(flags uint32, data []byte) (string, error) {
 	// TigerVNC flushes each Provide without closing the zlib stream. Use
 	// a fresh inflater per message so a real end still verifies Adler-32.
 	var inflater blockInflater
@@ -254,8 +278,14 @@ func unpackText(data []byte) (string, error) {
 		return "", invalid("clipboard text length %d", n)
 	}
 	value := raw[4 : 4+n]
-	if value[n-1] != 0 || !utf8.Valid(value) {
+	// NeatVNC 0.9.1 (WayVNC) puts the final NUL just outside the
+	// declared text length. Accept that one extra byte only in a complete,
+	// text-only stream, never from the length field of another format.
+	if value[n-1] != 0 && flags == clipProvide|clipText && stream.ended && len(raw) == int(n)+5 {
+		value = raw[4:]
+	}
+	if value[len(value)-1] != 0 || !utf8.Valid(value) {
 		return "", invalid("expected NUL-terminated UTF-8")
 	}
-	return strings.ReplaceAll(string(value[:n-1]), "\r\n", "\n"), nil
+	return strings.ReplaceAll(string(value[:len(value)-1]), "\r\n", "\n"), nil
 }

@@ -85,6 +85,9 @@ func TestNegotiationErrorUsesOnlyFinalOffer(t *testing.T) {
 		{rfb.Diagnostics{Offered: []uint32{17}, Continue: []uint32{114}}, "SecureVNCPlugin"},
 		{rfb.Diagnostics{Offered: []uint32{16}, Tight: []uint32{129}}, "UnixLogin"},
 		{rfb.Diagnostics{VeNCrypt: []uint32{256}}, "X509Plain"},
+		{rfb.Diagnostics{Negotiated: rfb.Negotiation{AdvertisedMajor: 4, AdvertisedMinor: 1, Minor: 8}}, "标准 VNC 直连"},
+		{rfb.Diagnostics{Offered: []uint32{133, 13}}, "两步认证"},
+		{rfb.Diagnostics{Offered: []uint32{133, 13, 129}}, "没有可用"},
 		{rfb.Diagnostics{Offered: []uint32{129}}, "没有可用"},
 		{rfb.Diagnostics{Offered: []uint32{20, 2}}, "没有可用"},
 	} {

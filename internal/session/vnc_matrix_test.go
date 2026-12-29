@@ -25,8 +25,6 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
-// Only the second, disposable TigerVNC display can receive confirmation.
-// Never reuse this callback for a configurable matrix address.
 func TestTigerVNCMixedTLS(t *testing.T) {
 	if os.Getenv("FERRY_MATRIX_TLS_PROBE") != "1" {
 		t.Skip("requires the isolated TigerVNC container")
@@ -36,11 +34,17 @@ func TestTigerVNCMixedTLS(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	scene := matrixScene(t, ctx)
+	checkTigerMixedTLS(t, ctx, matrixScene(t, ctx), "/home/ubuntu/tlsvnc.sock", "/home/ubuntu/client")
+}
+
+// Only confirm TLSVNC over the private Unix sockets of disposable TigerVNC
+// displays. Never use this callback with configurable matrix addresses.
+func checkTigerMixedTLS(t *testing.T, ctx context.Context, scene io.Writer, socket, passwordFile string) {
+	t.Helper()
 	const vncAuth, tlsVNC = 2, 258
 	var confirmed rfb.Negotiation
 	var diag rfb.Diagnostics
-	s, err := Dial(ctx, "/home/ubuntu/tlsvnc.sock", Options{
+	s, err := Dial(ctx, socket, Options{
 		ViewOnly: true, Auth: rfb.AuthAuto,
 		Dial: func(ctx context.Context, _, path string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
@@ -56,7 +60,7 @@ func TestTigerVNCMixedTLS(t *testing.T) {
 			if !n.AnonymousTLS() || n != confirmed {
 				return "", fmt.Errorf("password requested without TLSVNC confirmation: %v", n)
 			}
-			b, err := os.ReadFile("/home/ubuntu/client")
+			b, err := os.ReadFile(passwordFile)
 			return strings.TrimRight(string(b), "\r\n"), err
 		},
 		Report: func(d rfb.Diagnostics) { diag = d },
@@ -74,7 +78,7 @@ func TestTigerVNCMixedTLS(t *testing.T) {
 }
 
 // TestVNCServerMatrix is opt-in. One invocation opens one shared, view-only
-// session. Only the disposable Linux containers have a local pattern source.
+// session. Only the disposable Linux containers have a pattern source.
 func TestVNCServerMatrix(t *testing.T) {
 	addr, name := os.Getenv("FERRY_MATRIX_ADDR"), os.Getenv("FERRY_MATRIX_SERVER")
 	if addr == "" {
@@ -90,6 +94,64 @@ func TestVNCServerMatrix(t *testing.T) {
 	if name == "" {
 		name = "external"
 	}
+	opt := Options{ViewOnly: true, User: os.Getenv("FERRY_MATRIX_USER"), Auth: rfb.AuthMode(os.Getenv("FERRY_MATRIX_AUTH"))}
+	opt.Web.Transport = os.Getenv("FERRY_MATRIX_TRANSPORT")
+	opt.Web.Path = os.Getenv("FERRY_MATRIX_WEB_PATH")
+	if path := os.Getenv("FERRY_MATRIX_CA_FILE"); path != "" {
+		opt.TLS = matrixTLS(t, path)
+		opt.RequireTLS = opt.Web.Transport == ""
+	}
+	if path := os.Getenv("FERRY_MATRIX_PASSWORD_FILE"); path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opt.Password = strings.TrimRight(string(b), "\r\n")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	var scene io.Writer
+	if os.Getenv("FERRY_MATRIX_SCENE") == "1" {
+		scene = matrixScene(t, ctx)
+	}
+	server := matrixServer{name: name, version: os.Getenv("FERRY_MATRIX_VERSION"), addr: addr, opt: opt}
+	server.measure(t, ctx, scene)
+}
+
+func matrixTLS(t *testing.T, path string) *tls.Config {
+	t.Helper()
+	pem, err := os.ReadFile(path)
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("cannot load test CA")
+	}
+	return &tls.Config{RootCAs: roots}
+}
+
+type matrixServer struct {
+	name, version, addr, wantAuth string
+	opt                           Options
+}
+
+func (m matrixServer) dial(t *testing.T, ctx context.Context) *Session {
+	t.Helper()
+	s, err := Dial(ctx, m.addr, m.opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	n := s.Negotiated()
+	if want := m.wantAuth; want != "" && n.Authentication() != want {
+		t.Fatalf("negotiated %s, want %s", n.Authentication(), want)
+	}
+	if m.opt.Password != "" && !n.UsesPassword() {
+		t.Fatal("server did not require the supplied test password")
+	}
+	return s
+}
+
+func (m matrixServer) measure(t *testing.T, ctx context.Context, scene io.Writer) {
+	var err error
 	count := 30
 	if v := os.Getenv("FERRY_MATRIX_SAMPLES"); v != "" {
 		if count, err = strconv.Atoi(v); err != nil || count < 1 || count > 1000 {
@@ -102,44 +164,14 @@ func TestVNCServerMatrix(t *testing.T) {
 			t.Fatal("FERRY_MATRIX_MAX_P95 must be a positive duration")
 		}
 	}
-	opt := Options{ViewOnly: true, User: os.Getenv("FERRY_MATRIX_USER"), Auth: rfb.AuthMode(os.Getenv("FERRY_MATRIX_AUTH"))}
-	opt.Web.Transport = os.Getenv("FERRY_MATRIX_TRANSPORT")
-	opt.Web.Path = os.Getenv("FERRY_MATRIX_WEB_PATH")
-	if path := os.Getenv("FERRY_MATRIX_CA_FILE"); path != "" {
-		pem, err := os.ReadFile(path)
-		roots := x509.NewCertPool()
-		if err != nil || !roots.AppendCertsFromPEM(pem) {
-			t.Fatal("cannot load test CA")
-		}
-		opt.TLS = &tls.Config{RootCAs: roots}
-	}
-	if path := os.Getenv("FERRY_MATRIX_PASSWORD_FILE"); path != "" {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		opt.Password = strings.TrimRight(string(b), "\r\n")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	var scene io.Writer
 	mode := "refresh"
-	if os.Getenv("FERRY_MATRIX_SCENE") == "1" {
+	if scene != nil {
 		mode = "pattern"
-		scene = matrixScene(t, ctx)
 	}
-
 	start := time.Now()
-	s, err := Dial(ctx, addr, opt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := m.dial(t, ctx)
 	handshake := time.Since(start)
 	n := s.Negotiated()
-	if opt.Password != "" && !n.UsesPassword() {
-		t.Fatal("server did not require the supplied test password")
-	}
 	desktop := matrixDesktop{session: s, scene: scene}
 	desktop.next(t, 0, false)
 	first := time.Since(start)
@@ -214,7 +246,7 @@ func TestVNCServerMatrix(t *testing.T) {
 	}
 
 	var region map[string]string
-	if scene != nil && name == "turbovnc" {
+	if scene != nil && m.name == "turbovnc" {
 		region = map[string]string{"pull": desktop.monitor(t, step, false)}
 		if after.SupportsContinuous {
 			s.SetVideoPolicy(display.HighDefinition.Quality(), true)
@@ -225,7 +257,7 @@ func TestVNCServerMatrix(t *testing.T) {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 	percentile := func(p int) time.Duration { return latencies[(count*p-1)/100] }
 	result, err := json.Marshal(map[string]any{
-		"server": name, "version": os.Getenv("FERRY_MATRIX_VERSION"), "platform": runtime.GOOS + "/" + runtime.GOARCH,
+		"server": m.name, "version": m.version, "platform": runtime.GOOS + "/" + runtime.GOARCH,
 		"mode": mode, "samples": count, "region_probe": region, "width": w, "height": h,
 		"banner": fmt.Sprintf("%d.%d", n.AdvertisedMajor, n.AdvertisedMinor),
 		"rfb":    fmt.Sprintf("3.%d", n.Minor), "auth": n.Authentication(),

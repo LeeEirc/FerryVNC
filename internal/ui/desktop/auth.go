@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -237,6 +238,12 @@ func unsupportedOffer(d rfb.Diagnostics) string {
 		codes := d.Offered
 		if len(d.Continue) > 0 {
 			codes = d.Continue
+		}
+		if n := d.Negotiated; len(codes) == 0 && n.AdvertisedMajor > 3 && n.Minor == 8 {
+			return "服务器未提供 RFB 3.8 认证方式。请向管理员确认是否允许标准 VNC 直连。"
+		}
+		if len(codes) == 2 && slices.Contains(codes, 13) && slices.Contains(codes, 133) {
+			return "服务器仅提供 RA2 和 RA2_256 两步认证。当前版本不支持这两种方式，请使用支持两步认证的客户端。"
 		}
 		if len(codes) == 1 {
 			switch codes[0] {

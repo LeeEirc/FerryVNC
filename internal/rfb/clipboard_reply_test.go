@@ -47,7 +47,7 @@ func TestClipboardReplyOrderAndSnapshot(t *testing.T) {
 		p.Want([]byte{6, 0, 0, 0})
 		n := -int32(binary.BigEndian.Uint32(p.ReadN(4)))
 		p.Want([]byte{16, 0, 0, 1})
-		got, err := unpackText(p.ReadN(int(n) - 4))
+		got, err := unpackText(clipProvide|clipText, p.ReadN(int(n)-4))
 		if err != nil || got != want {
 			t.Fatalf("got %q, %v, want %q", got, err, want)
 		}
@@ -106,6 +106,65 @@ func TestClipboardLocalNotifyOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestClipboardProvideWithoutNotify(t *testing.T) {
+	// Krfb's LibVNCServer accepts Provide directly. The maximum includes
+	// the CR inserted before LF and the final NUL, before compression.
+	for _, queued := range []bool{false, true} {
+		client, server := net.Pipe()
+		client.SetDeadline(time.Now().Add(3 * time.Second))
+		server.SetDeadline(time.Now().Add(3 * time.Second))
+		p := testpeer.New(t, server)
+		c := &Conn{nc: client, negotiated: Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 8, Minor: 8}}
+		ctx, cancel := context.WithCancel(t.Context())
+		if queued {
+			go c.ClipboardWriter(ctx, func(err error) { t.Error(err) })()
+		}
+		caps := func(actions, limit uint32) {
+			t.Helper()
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.clipMessage(clipCaps|clipText|actions, binary.BigEndian.AppendUint32(nil, limit))
+				done <- err
+			}()
+			p.Want(clipAction(clipCaps|clipRequest|clipPeek|clipNotify|clipProvide|clipText, make([]byte, 4)))
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		const actions = clipRequest | clipPeek | clipProvide
+		caps(actions, 9)
+		if !c.UTF8Clipboard() || !c.ClipboardFits("中\n文") || !c.ClipboardFits("中\r\n文") ||
+			c.ClipboardFits("中\n文!") || c.ClipboardFits("123456789") {
+			t.Fatal("wrong direct Provide limit")
+		}
+		if err := c.SetClipboard("中\n文!"); !errors.Is(err, ErrClipboardUnsupported) {
+			t.Fatalf("expected oversize rejection: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- c.SetClipboard("中\n文") }()
+		p.Want([]byte{6, 0, 0, 0})
+		n := -int32(binary.BigEndian.Uint32(p.ReadN(4)))
+		p.Want([]byte{16, 0, 0, 1})
+		if got, err := unpackText(clipProvide|clipText, p.ReadN(int(n)-4)); err != nil || got != "中\n文" {
+			t.Fatalf("unexpected direct Provide: %q, %v", got, err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		caps(actions, 0)
+		if c.UTF8Clipboard() || !errors.Is(c.SetClipboard("文"), ErrClipboardUnsupported) {
+			t.Fatal("zero limit should disable direct Provide")
+		}
+		caps(clipPeek, 9)
+		if c.UTF8Clipboard() {
+			t.Fatal("size alone cannot enable direct Provide")
+		}
+		cancel()
+		client.Close()
+		server.Close()
+	}
 }
 
 func TestClipboardCancelLocalNotify(t *testing.T) {

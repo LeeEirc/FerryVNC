@@ -2,6 +2,22 @@
 
 本文记录 2026-12-25 至 29 日的验收结果。近期改动见[设备编辑、快速连接与窗口焦点](#设备编辑快速连接与窗口焦点)、[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
 
+## Krfb、x0vncserver 和 WayVNC
+
+2026-12-29，使用 macOS arm64 客户端和 NSGo v0.8.0，连接 Linux amd64 上的四个[隔离桌面](VNC-MATRIX.md#远端桌面兼容性测试)。都协商到 RFB 3.8。每个桌面采样 30 轮 1280×720 动态图案，另测画质切换、首选编码切换和全屏刷新。下表是同一轮结果，耗时包含 SSH 转发和图案切换，不能直接换算为上屏帧率。
+
+| 服务端 | 认证方式 | 首帧 | 动态更新 P95 | 调整至 1024×640 |
+| --- | --- | ---: | ---: | --- |
+| Krfb 25.12.3，X11 | VNC 密码 | 496 ms | 186 ms | 服务端拒绝，原画面可继续刷新 |
+| TigerVNC x0vncserver 1.15.0 | X509VNC | 341 ms | 121 ms | Xvfb 不支持该模式，原画面可继续刷新 |
+| WayVNC 0.9.1，Sway | X509Plain | 291 ms | 132 ms | 成功并恢复原尺寸 |
+| WayVNC 0.9.1，Sway | RA2_256 | 400 ms | 129 ms | 成功并恢复原尺寸 |
+
+- 在 macOS 原生独立会话窗口检查首帧、认证方式和加密状态。X.509 连接通过命令行传入实验 CA，RSA-AES 连接核对通过 SSH 单独取得的公钥指纹。
+- x0vncserver 另测软件包默认的 `TLSVnc,VncAuth`。Mac 端使用 GnuTLS 协商到 TLSVNC，按顺序完成身份风险确认、读取测试密码和首帧校验。
+- 四个桌面均通过指定坐标点击、按键和双向中文剪贴板。Krfb 使用 [LibVNCServer 的直接 Provide](https://github.com/LibVNC/libvncserver/blob/LibVNCServer-0.9.15/src/libvncserver/rfbserver.c#L1917-L1923)。WayVNC 使用 [NeatVNC 的文本长度格式](https://github.com/any1/neatvnc/blob/v0.9.1/src/server.c#L1396-L1428)，末尾 NUL 在声明长度之外。交互用例另以竞态检测各重复 5 次。
+- 本轮未连接 RealVNC，也未覆盖 Krfb 的 Wayland 门户、交互式邀请或实体显示器的模式切换。测试结果限于表中的环境和认证组合。
+
 ## 设备编辑、快速连接与窗口焦点
 
 2026-12-29，在 macOS arm64 上使用 NSGo v0.8.0 和本机回环 VNC 对端验证。
