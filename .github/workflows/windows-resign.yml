@@ -1,0 +1,91 @@
+name: Sign an existing Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (e.g. v0.1.0-rc.8)
+        type: string
+        required: true
+      run_id:
+        description: Original FerryVNC release workflow run ID
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    environment:
+      name: SIGNPANEL_URL
+      deployment: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Match the original release workflow, tag and published installer
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && "$RUN_ID" =~ ^[0-9]+$ ]]
+          version=${TAG#v}
+          sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+          source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq \
+            'select(.path == ".github/workflows/ci.yml" and .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")) | .head_sha')
+          test "$source" = "$sha"
+          file="ferryvnc-$version-windows-x64-setup-unsigned.exe"
+          digest=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$file\") | .digest")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8
+        with:
+          name: FerryVNC-${{ steps.release.outputs.version }}-windows_x64-unsigned
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: original
+      - name: Verify the original package
+        env:
+          SHA256: ${{ steps.release.outputs.digest }}
+        run: |
+          name="ferryvnc-$VERSION-windows-x64-setup"
+          echo "$SHA256  original/$name-unsigned.exe" | sha256sum --check -
+          mkdir -p dist/releases
+          cp "original/$name-unsigned.exe" "dist/releases/$name.exe"
+          go test -count=1 ./scripts/signwindows
+      - name: Sign application, uninstaller and installer
+        timeout-minutes: 65
+        env:
+          SIGNPANEL_URL: ${{ secrets.SIGNPANEL_URL || vars.SIGNPANEL_URL }}
+          SIGNPANEL_API_TOKEN: ${{ secrets.SIGNPANEL_API_TOKEN }}
+        run: go run ./scripts/signwindows "$VERSION"
+      - name: Verify signed package and test bundled libraries
+        run: |
+          app="build/signed/FerryVNC-$VERSION-windows_x64"
+          scripts/test-decoders.sh "$app"
+          scripts/test-windows-gnutls.sh "$app"
+          cd build/signed/releases
+          sha256sum --check "ferryvnc-$VERSION-windows-x64-setup.exe.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FerryVNC-${{ steps.release.outputs.version }}-windows_x64
+          path: build/signed/releases/ferryvnc-*-windows-x64-setup.exe*
+          compression-level: 0
+          if-no-files-found: error

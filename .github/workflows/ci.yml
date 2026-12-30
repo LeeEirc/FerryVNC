@@ -176,9 +176,7 @@ jobs:
           SIGNPANEL_URL: ${{ secrets.SIGNPANEL_URL || vars.SIGNPANEL_URL }}
           SIGNPANEL_API_TOKEN: ${{ secrets.SIGNPANEL_API_TOKEN }}
         shell: bash
-        run: |
-          scripts/build.sh windows_x64 -version "$VERSION" -build-number "$GITHUB_RUN_NUMBER" \
-            -output build/signed -sign-command 'pwsh -NoProfile -NonInteractive -File scripts/sign-windows.ps1 -InputFile %1'
+        run: go run ./scripts/signwindows "$VERSION"
       - name: Select installer and test bundled native libraries
         id: package
         shell: bash

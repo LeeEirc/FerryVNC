@@ -531,7 +531,9 @@ Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包�
 
 #### Windows
 
-配置 `SIGNPANEL_URL`（HTTPS 服务根地址，也可放在 Actions Variables 中）和 `SIGNPANEL_API_TOKEN`（仅放在 Secrets 中）。配置齐全后，NSGo 调用 [Windows 签名脚本](../scripts/sign-windows.ps1)，将主程序、需要签名的 DLL、卸载器和安装器逐个提交到该 SignPanel 服务。脚本核对返回文件的大小、SHA-256 和 Authenticode 签名。任一步失败都会回退到完整的未签名包。
+配置 `SIGNPANEL_URL`（HTTPS 服务根地址，也可放在 Actions Variables 中）和 `SIGNPANEL_API_TOKEN`（仅放在 Secrets 中）。[Windows 打包工具](../scripts/signwindows/main.go)从 NSGo 生成的原始安装包中取出主程序 `FerryVNC.exe` 和卸载程序 `Uninstall.exe`，分别签名后重新封装，最后签署安装程序 `*-windows-x64-setup.exe`。第三方 DLL 和许可说明保留原样。[签名脚本](../scripts/sign-windows.ps1)逐个核对返回文件的大小、SHA-256 和 Authenticode 签名。打包工具会重新打开签名后的安装包，核对所有文件。常规发布时，签名失败会回退到完整的未签名包。
+
+要为现有 Release 的未签名 Windows 包补签，可在 `master` 运行 [Sign an existing Windows release](../.github/workflows/windows-resign.yml)，填写版本标签和原发布工作流的运行 ID。工作流校验原提交、标签及发布包摘要，从原构建产物重新打包，完成签名、解码与 GnuTLS 测试后输出安装包和校验文件。该工作流只生成附件，不会修改原标签或 Release。发布时先上传并核对两个新附件，再移除原来的 `-unsigned` 安装包和对应的校验文件。
 
 ## 代码与许可
 
