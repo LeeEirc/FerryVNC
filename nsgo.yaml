@@ -1,5 +1,5 @@
 name: FerryVNC
-id: io.github.leeeirc.ferryvnc
+id: com.ferryvnc.desktop
 version: 0.1.0
 url_schemes: [ferryvnc]
 
