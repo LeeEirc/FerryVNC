@@ -31,19 +31,25 @@ xterm -title FerryVNCEcho -geometry 90x24+0+0 -e sh -c '
     done' &
 terminal=$!
 timeout 10s xdotool search --sync --onlyvisible --name '^FerryVNCEcho$' windowfocus
-x11vnc -display "$DISPLAY" -localhost -autoport 5909 -forever -shared \
-    -passwdfile "$tmp/client" -ultrafilexfer >"$tmp/log" 2>&1 &
-server=$!
-for unused in $(seq 1 100); do
-    port=$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$tmp/log" | head -1)
-    [ -z "$port" ] || break
-    sleep .1
-done
-if [ -z "$port" ] || ! kill -0 "$server"; then
-    echo "x11vnc did not start" >&2
-    exit 1
-fi
-export FERRY_TEST_ADDR="127.0.0.1:$port" FERRY_TEST_REMOTE_DIR="$tmp/files"
+start_x11vnc() {
+    : >"$tmp/log"
+    x11vnc -norc -display "$DISPLAY" -localhost -no6 -noipv6 -rfbportv6 -1 \
+        -autoport 5909 -forever -shared \
+        -passwdfile "$tmp/client" -ultrafilexfer "$@" >"$tmp/log" 2>&1 &
+    server=$!
+    for unused in $(seq 1 100); do
+        port=$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$tmp/log" | head -1)
+        [ -z "$port" ] || break
+        sleep .1
+    done
+    if [ -z "$port" ] || ! kill -0 "$server"; then
+        echo "x11vnc did not start" >&2
+        exit 1
+    fi
+    export FERRY_TEST_ADDR="127.0.0.1:$port"
+}
+start_x11vnc
+export FERRY_TEST_REMOTE_DIR="$tmp/files"
 export FERRY_TEST_PASSWORD_FILE="$tmp/client" FERRY_TEST_REQUIRED=1 FERRY_TEST_SHARED=1
 export FERRY_TEST_ECHO=1 FERRY_TEST_LARGE=${FERRY_TEST_LARGE:-1}
 if [ "${FERRY_UI_LARGE:-0}" = 1 ]; then
@@ -70,3 +76,15 @@ go test -count=1 -timeout 5m -v ./internal/session -run '^TestX11VNCRoundTrip$'
 mkdir "$tmp/ui"
 FERRY_UI_ADDR="$FERRY_TEST_ADDR" FERRY_UI_DIR="$tmp/ui" \
     go test -count=1 -timeout 1m -v ./internal/ui/desktop -run '^TestX11VNCDesktop$'
+
+# Exercise the same desktop over native VeNCrypt. x11vnc now advertises
+# RFB 3.8 instead of 3.6, even though -ultrafilexfer is still present.
+kill "$server"
+wait "$server" || true
+server=
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext 'subjectAltName=IP:127.0.0.1' -keyout "$tmp/key" -out "$tmp/cert" 2>/dev/null
+cat "$tmp/key" "$tmp/cert" >"$tmp/server.pem"
+start_x11vnc -ssl "$tmp/server.pem" -vencrypt force -anontls never
+FERRY_TEST_X11VNC_TLS="$tmp" \
+    go test -count=1 -timeout 2m -v ./internal/session -run '^TestX11VNCNativeTLS$'

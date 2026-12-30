@@ -249,6 +249,9 @@ func negotiationRows(s *session.Session, matched bool) core.Group {
 	protocol := fmt.Sprintf("RFB 3.%d", n.Minor)
 	if extension != "" {
 		protocol += " · " + extension
+	} else if s.X11VNCFiles() {
+		protocol += " · x11vnc 兼容"
+		fullProtocol += " · 手动选择 x11vnc 文件传输"
 	}
 	auth := n.Authentication()
 	switch {

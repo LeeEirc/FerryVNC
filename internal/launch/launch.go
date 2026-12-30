@@ -20,11 +20,12 @@ import (
 const Usage = `用法：
   FerryVNC
   FerryVNC 主机[:端口] [--username 用户名] [--password 密码] [--ca-file 文件 | --accept-tlsvnc]
+  FerryVNC 主机[:端口] --x11vnc-files [--ca-file 文件 | --accept-tlsvnc]
   FerryVNC --host 主机 [--port 端口] [--username 用户名] [--password 密码] [--ca-file 文件 | --accept-tlsvnc]
   FerryVNC wss://主机[:端口]/websockify [--username 用户名] [--password 密码] [--ca-file 文件]
   FerryVNC --protocol kasmvnc https://主机[:端口] [--username 用户名] [--password 密码] [--ca-file 文件]
   FerryVNC kasmvnc://主机[:端口]/websockify [--username 用户名] [--password 密码] [--ca-file 文件]
-  FerryVNC --device 设备名称或ID [--password 密码] [--accept-tlsvnc]
+  FerryVNC --device 设备名称或ID [--password 密码] [--accept-tlsvnc] [--x11vnc-files]
   FerryVNC ferryvnc://[用户名@]主机[:端口]
   FerryVNC ferryvnc://[用户名@]主机[:端口]/websockify?transport=wss
   FerryVNC ferryvnc://[用户名@]主机[:端口]?transport=kasmvnc
@@ -43,6 +44,8 @@ KasmVNC 仅使用 WSS，默认端口 443，默认路径 /websockify。可在 --p
 --password 优先，但可能留在命令历史和进程列表中。链接不接受密码，也不读取环境密码。
 --accept-tlsvnc 仅在本次连接协商到 TLSVNC 时，提前确认无法验证服务器身份的风险。
 仍需 VNC 密码，不强制使用 TLS。仅在可信网络或已验证的加密隧道中使用。链接不接受此选项。
+--x11vnc-files 为本次 TLSVNC 或 X509VNC 连接启用 x11vnc 文件传输兼容模式。
+仅用于已开启 -ultrafilexfer 的 x11vnc。此选项不改变认证方式或证书校验，链接不接受此选项。
 `
 
 type Request struct {
@@ -52,6 +55,7 @@ type Request struct {
 	HasPassword  bool // An explicitly empty password also overrides stored credentials.
 	AcceptTLSVNC bool
 	overrides    displayOptions
+	x11VNCFiles  bool // Apply to a copy of the saved device after lookup.
 }
 
 // Keep an omitted option distinct from an explicit reset to auto until
@@ -88,6 +92,7 @@ var (
 	errURL       = errors.New("连接链接无效，请检查 ferryvnc 地址和传输方式，不要在链接中包含密码")
 	errKasmURL   = errors.New("KasmVNC 请使用 kasmvnc:// 地址，或指定 --protocol kasmvnc 和 https 或 wss 地址，不能带查询参数")
 	errKasmTLS   = errors.New("KasmVNC 不支持 --accept-tlsvnc")
+	errX11Files  = errors.New("--x11vnc-files 需要启用文件传输，并选择支持 TLSVNC 或 X509VNC 的认证方式")
 )
 
 // Parse takes arguments without the executable name. Only ferryvnc links
@@ -116,6 +121,12 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 				return Request{}, errArguments
 			}
 			r.AcceptTLSVNC = true
+			continue
+		case "--x11vnc-files":
+			if inline || r.x11VNCFiles {
+				return Request{}, errArguments
+			}
+			r.x11VNCFiles = true
 			continue
 		case "--host", "--port", "--username", "--device", "--password", "--protocol", "--ca-file",
 			"--quality", "--max-fps", "--encoding":
@@ -150,6 +161,12 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 		}
 		if r.AcceptTLSVNC && r.Profile.Transport == webvnc.KasmVNC {
 			return Request{}, errKasmTLS
+		}
+		if r.x11VNCFiles {
+			if !r.Profile.Files {
+				return Request{}, errX11Files
+			}
+			r.Profile.X11VNCFiles = true
 		}
 	}
 	options := displayOptions{values["--quality"], values["--max-fps"], values["--encoding"]}
@@ -343,6 +360,12 @@ func (r Request) Resolve(profiles []app.Profile) (app.Profile, error) {
 		}
 		if err := r.overrides.apply(&p.Display); err != nil {
 			return app.Profile{}, err
+		}
+		if r.x11VNCFiles {
+			if !p.Normalized().Files || !app.SupportsX11VNCFiles(p.Auth) {
+				return app.Profile{}, errX11Files
+			}
+			p.X11VNCFiles = true
 		}
 	}
 	if r.HasPassword {

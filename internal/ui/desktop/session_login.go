@@ -243,6 +243,7 @@ func (v *viewer) sessionLogin(cx *core.Scope) core.Node {
 		if v.retryWithoutFiles.Get() && p.Files && !p.ViewOnly {
 			card.Children = append(card.Children, button("desktop-only", "仅连接桌面", lucide.Monitor(), func() {
 				p.Files = false
+				p = p.Normalized()
 				submit()
 			}))
 		}

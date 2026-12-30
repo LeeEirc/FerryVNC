@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/nsgo-dev/nsgo/core"
@@ -142,8 +143,13 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 		}
 		if c.viewOnly.Get() {
 			label += " · 只读"
-		} else if c.separateDownloads.Get() {
-			label += " · 独立下载已开启"
+		} else if c.files.Get() {
+			if c.x11VNCFiles.Get() {
+				label += " · x11vnc 兼容"
+			}
+			if c.separateDownloads.Get() {
+				label += " · 独立下载已开启"
+			}
 		}
 		if c.autoReconnect.Get() {
 			label += " · 自动重连"
@@ -190,6 +196,14 @@ func (c *deviceCenter) fileOptions(*core.Scope) core.Node {
 		}),
 		core.Show{When: func() bool { return c.files.Get() && !c.viewOnly.Get() }, Then: func(*core.Scope) core.Node {
 			return core.View{Style: core.Style{Margin: core.Edges{Left: 22}, Gap: 4}, Children: []core.Node{
+				core.Show{When: func() bool { return app.SupportsX11VNCFiles(c.auth.Get()) }, Then: func(*core.Scope) core.Node {
+					return core.Group{
+						toggle("x11vnc-files", "x11vnc 原生 TLS 兼容", c.x11VNCFiles, c.busy.Get),
+						core.Show{When: c.x11VNCFiles.Get, Then: func(*core.Scope) core.Node {
+							return text("仅用于已开启 -ultrafilexfer 的 x11vnc。协商到 TLSVNC 或 X509VNC 后启用，不改变认证设置。", 12, muted)
+						}},
+					}
+				}},
 				toggle("separate-downloads", "独立下载连接（需允许多连接）", c.separateDownloads, c.busy.Get),
 				core.Show{When: c.separateDownloads.Get, Then: func(*core.Scope) core.Node {
 					return text("使用相同凭据再次连接，减少下载时的画面延迟。若服务器不允许共享，可能断开桌面连接。", 12, muted)

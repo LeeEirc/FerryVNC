@@ -184,7 +184,7 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			restart := v.pending
 			v.pending = nil
 			if !v.disconnecting {
-				v.retryWithoutFiles.Set(p.Files && s.Negotiated().UltraVNC)
+				v.retryWithoutFiles.Set(p.Files && !p.ViewOnly && (s.Negotiated().UltraVNC || s.X11VNCFiles()))
 				if errors.Is(s.Err(), session.ErrSeparateDownloads) {
 					v.msg.Set(session.ErrSeparateDownloads.Error())
 				} else if !ready && (errors.Is(s.Err(), io.EOF) || errors.Is(s.Err(), io.ErrUnexpectedEOF)) {

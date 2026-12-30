@@ -188,6 +188,7 @@ func TestKasmVNCForm(t *testing.T) {
 	a.Press("id:advanced")
 	chooseAuth(t, a, "VNC 密码")
 	a.Press("id:tls")
+	a.Press("id:x11vnc-files")
 	a.Press("id:separate-downloads")
 	a.Type("id:password", "temporary")
 	chooseTransport(t, a, "KasmVNC")
@@ -203,7 +204,7 @@ func TestKasmVNCForm(t *testing.T) {
 	if !strings.Contains(a.Find("id:auth-hint").Text, "HTTPS Basic") || !strings.Contains(a.Find("id:transport-hint").Text, "WSS") {
 		t.Fatal("missing secure login and transport hints")
 	}
-	for _, id := range []string{"auth-mode", "tls", "enable-files", "separate-downloads"} {
+	for _, id := range []string{"auth-mode", "tls", "enable-files", "x11vnc-files", "separate-downloads"} {
 		if a.Exists("id:" + id) {
 			t.Fatal("inapplicable KasmVNC setting", id)
 		}
@@ -218,6 +219,10 @@ func TestKasmVNCForm(t *testing.T) {
 	if a.Find("id:port").Text != "80" || a.Find("id:web-path").Text != "" || a.Find("id:auth-current").Text != "自动协商" ||
 		a.Find("id:tls").Props.Checked || a.Find("id:enable-files").Props.Checked || !a.Find("id:auto-reconnect").Props.Checked {
 		t.Fatal("switching back to WS lost shared settings or restored obsolete options")
+	}
+	a.Press("id:enable-files")
+	if a.Find("id:x11vnc-files").Props.Checked {
+		t.Fatal("unexpected x11vnc option after switching back from KasmVNC")
 	}
 }
 

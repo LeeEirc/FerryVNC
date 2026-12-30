@@ -9,6 +9,10 @@ on:
         description: 发布标签（从分支运行时可填，留空使用 nsgo.yaml 的版本，如 v0.1.0）
         type: string
         required: false
+      require_macos_notarization:
+        description: 仅在 macOS 安装包通过 Developer ID 签名和公证验证后发布
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -104,6 +108,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-4-1 xvfb xauth x11vnc xterm xdotool dbus-x11 fonts-noto-cjk patchelf nasm
+      - if: runner.os == 'macOS'
+        run: brew install gnutls
       - run: go test -count=1 ./...
       - run: go vet ./...
       - run: go test -count=20 ./internal/uvft
@@ -127,6 +133,7 @@ jobs:
       - name: Build installers
         id: build
         env:
+          FERRY_MACOS_GNUTLS_SOURCES: '1'
           APPLE_READY: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE != '' }}
           SIGNPANEL_READY: >-
             ${{ runner.os == 'Windows' && (secrets.SIGNPANEL_URL != '' || vars.SIGNPANEL_URL != '') &&
@@ -150,6 +157,16 @@ jobs:
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/build-macos-signed.sh
+      - name: Require a signed and notarized macOS installer
+        if: runner.os == 'macOS' && inputs.require_macos_notarization
+        env:
+          SIGNED: ${{ steps.macos.outcome == 'success' }}
+        run: |
+          if [[ "$SIGNED" != true ]]; then
+            echo "::error::This release requires a verified Developer ID signature."
+            exit 1
+          fi
+          xcrun stapler validate "build/signed/releases/ferryvnc-$VERSION-macos-arm64.dmg"
       - name: Sign Windows installer with SignPanel
         if: steps.build.outputs.windows == 'true'
         id: windows
@@ -180,6 +197,11 @@ jobs:
           app="$output/FerryVNC-$VERSION-${{ matrix.target }}"
           scripts/test-decoders.sh "$app"
           case "${{ matrix.target }}" in
+            macos_arm64)
+              scripts/test-macos-gnutls.sh "$app"
+              sources="ferryvnc-$VERSION-macos-gnutls-sources.zip"
+              cp build/macos-gnutls-sources.zip "$output/releases/$sources"
+              (cd "$output/releases" && shasum -a 256 "$sources" > "$sources.sha256") ;;
             windows_x64)
               scripts/test-windows-gnutls.sh "$app"
               sources="ferryvnc-$VERSION-windows-gnutls-sources.zip"
@@ -226,7 +248,7 @@ jobs:
           prefix="ferryvnc-$VERSION"
           assets=()
           for file in "$prefix"-macos-arm64.dmg "$prefix"-windows-x64-setup.exe "$prefix"-windows-gnutls-sources.zip \
-                      "$prefix"-ffmpeg-sources.zip \
+                      "$prefix"-macos-gnutls-sources.zip "$prefix"-ffmpeg-sources.zip \
                       "$prefix"-linux-{x64,arm64}.{deb,pkg.tar.gz,AppImage,AppImage.zsync}; do
             if [[ "$file" == *.dmg || "$file" == *.exe ]]; then
               unsigned="${file%.*}-unsigned.${file##*.}"

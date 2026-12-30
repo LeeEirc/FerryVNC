@@ -497,6 +497,20 @@ macOS arm64、Linux amd64 和 Windows amd64 的 Go 全量测试、静态检查�
 - 模拟对端测试覆盖取消排队与出队竞争、改名回执丢失、切换用户后再重连、核对原路径和禁止自动重传。
 - 四个构建目录均已核对架构和第三方许可。`dist/releases` 下的 10 项 SHA-256 校验通过。
 
+### x11vnc 原生 TLS 文件传输
+
+macOS arm64 客户端连接 Debian 13 上的 x11vnc 0.9.17 与 LibVNCServer 0.9.15，使用 RFB 3.8、VeNCrypt、`-shared -ultrafilexfer` 和「x11vnc 原生 TLS 兼容」。服务端只提供 TLSVNC（258）与 X509VNC（261），桌面为 1290 × 970 的 Xfce 会话。
+
+| 验证方式 | 结果 |
+| --- | --- |
+| X509VNC 公网直连 | 导入专用 CA 后按 IP 严格校验。单连接和独立下载均通过，独立连接实际收到文件数据。 |
+| TLSVNC 经 SSH 隧道连接同一端口 | 使用桌面连接传输，未另建匿名下载连接。 |
+| TigerVNC 1.15.0 对照 | TLSVNC 收到桌面首帧，未开启 x11vnc 兼容模式时文件功能保持关闭。 |
+
+以上三组文件往返均使用 1,048,577 字节的随机数据和中文文件名。目录列表、上传、下载、删除及传输后刷新通过，本机原件、服务器落盘文件、下载件的 SHA-256 一致。另用本机临时签名的 macOS 应用包连接上述两种服务，确认收到画面，匿名 TLS 加载了包内 GnuTLS。
+
+在一次性 Linux 环境运行 `scripts/test-x11vnc.sh` 可复测原生 TLS。脚本生成临时证书，在回环地址验证两种认证、中文文件往返、下载通道选择、关闭文件传输和只读模式。x11vnc 0.9.17 两种认证均通过。Ubuntu 24.04 的 x11vnc 0.9.16 即使声明 TLSVNC，也可能在握手时报告 `no shared cipher`。脚本仅在该旧版本出现这一服务端错误时跳过匿名 TLS 用例。
+
 ### UltraVNC 兼容性
 
 运行 `go test -race -count=1 ./internal/rfb ./internal/session ./internal/uvft ./internal/app ./internal/ui/desktop`。模拟对端覆盖 Apple 3.889、Type 17 续接认证、异常状态、RA2ne 两种凭据格式、文件权限拒绝、Unicode 目录协商和独立连接不匹配。Apple 屏幕共享仍需实机验证。
@@ -778,7 +792,7 @@ go tool nsgo test -target macos -run 'TestProxyForm|TestSSHHostConfirmation|Test
 
 ### Linux 隔离测试
 
-[测试脚本](../scripts/test-x11vnc.sh) 会发送键鼠事件并写入文件。使用一次性 Linux 环境和非特权账号，准备 x11vnc、Xvfb、xauth、xterm、xdotool、openssl 和 coreutils。原生 GTK 测试另需 GTK、dbus-run-session 和 GNU time。脚本创建独立显示、临时口令、聚焦的终端、回环服务和测试目录，退出时清理。
+[测试脚本](../scripts/test-x11vnc.sh) 会发送键鼠事件并写入文件。使用一次性 Linux 环境和非特权账号，准备支持 SSL 的 x11vnc、GnuTLS 运行库、Xvfb、xauth、xterm、xdotool、openssl 和 coreutils。原生 GTK 测试另需 GTK、dbus-run-session 和 GNU time。脚本创建独立显示、临时口令、聚焦的终端、回环服务和测试目录，退出时清理。
 
 ```sh
 scripts/test-x11vnc.sh

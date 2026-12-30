@@ -119,7 +119,7 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 
 若本机无法加载 GnuTLS，自动协商和「VNC 密码」仍可选用服务端提供的普通 VNC。若因此连接到未加密的桌面，首帧出现时会提醒，展开「协商详情」可查看原因。指定 TLSNone、TLSVNC 或 TLSPlain 时，缺库会直接提示失败。**一旦开始 TLS 握手，握手或登录失败都不会改用明文重试。**
 
-- macOS 可通过 Homebrew 安装 `gnutls`，也可使用 MacPorts 的 `/opt/local/lib/libgnutls.30.dylib`。公证版启用了 Hardened Runtime，[库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)可能阻止加载外置 GnuTLS。请在连接信息中核对实际加密方式。
+- macOS arm64 安装包自带 GnuTLS 和依赖，优先从应用的 `Contents/Frameworks` 加载。开发版也可使用 Homebrew 或 MacPorts 的 GnuTLS。旧版应用若提示缺少运行库，即使 Homebrew 已安装，仍可能受 Hardened Runtime 的[库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)限制。请使用带内置运行库的完整应用包。
 - Linux 需能加载 `libgnutls.so.30`。
 - Windows x64 安装包自带 `libgnutls-30.dll` 和依赖。请保留程序同目录的所有 DLL。缺失、损坏或架构不匹配时，请重新安装完整的 FerryVNC。程序不会从当前工作目录或 `PATH` 查找这些库。
 
@@ -143,11 +143,14 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 ferryvnc --host 192.0.2.10 --port 5901 --username alice
 ferryvnc wayvnc.example.com:5900 --username alice --ca-file /path/to/desktop-ca.pem
 ferryvnc x0.example.com:5900 --ca-file /path/to/desktop-ca.pem
+ferryvnc desktop.example.com:5904 --x11vnc-files --ca-file /path/to/desktop-ca.pem
 ferryvnc '[2001:db8::10]:5900'
 ferryvnc --device "测试机"
 ```
 
 普通 VNC 直连使用 `--ca-file` 时，本次连接会启用严格 TLS，仅接受通过证书校验的 VeNCrypt X.509 认证。请使用证书中列出的主机名或 IP 地址。该选项不能与 `--accept-tlsvnc` 同用。传入单张 PEM 或 DER 格式的 CA 公共证书即可，无需私钥。证书不会写入系统信任库，也不能通过 `--device` 或 `ferryvnc://` 链接指定。
+
+`--x11vnc-files` 为本次直连或已启用文件传输的 `--device` 指定 [x11vnc 原生 TLS 兼容模式](X11VNC.md#原生-tls-文件传输)。它不修改收藏、认证方式或证书校验策略，不能通过 `ferryvnc://` 链接设置。
 
 `--device` 优先匹配设备 ID，其次精确匹配唯一的设备名称。重名时使用 `FerryVNC/favorites.json` 中的 `ID`。设备模式沿用已保存的地址、用户名、代理、认证设置、自定义 CA 和已核对的指纹，不能再指定主机、端口或用户名。命令行不会保存或更新设备的 VNC 指纹。按地址直连只创建临时会话。
 
@@ -365,7 +368,7 @@ Windows 上，普通字符和 Shift 组合优先按当前窗口的键盘布局�
 
 打开工具栏的「更多」菜单，可选择「发送文本」「接收文本」或「自动同步文本」。「发送文本」将本机剪贴板文本加入发送队列，远端不会确认粘贴结果。若剪贴板为空或只有图片，客户端会提示没有可发送的文本，远端剪贴板保持不变。「接收文本」把最近收到的远端文本复制到本机。远端仅支持 Latin-1 时，客户端会拦截中文并提示。中文可通过 UTF-8 剪贴板传输，输入法透传尚未验证。
 
-使用 x11vnc 文件传输模式（RFB 3.6）时，服务刚启动后的首次复制可能延迟约 15 秒。如果还没收到文本，点一次「接收文本」即可等待，最晚等到进入桌面后 25 秒。期间可点「取消接收」。若本机剪贴板已有新变化，或系统无法确认是否变化，客户端会保留本机内容，提示再次点击接收。收到旧文本时可查阅 [x11vnc 剪贴板排错](X11VNC.md#剪贴板排错)。
+使用 x11vnc 文件传输模式（RFB 3.6 或原生 TLS 兼容模式）时，服务刚启动后的首次复制可能延迟约 15 秒。如果还没收到文本，点一次「接收文本」即可等待，最晚等到进入桌面后 25 秒。期间可点「取消接收」。若本机剪贴板已有新变化，或系统无法确认是否变化，客户端会保留本机内容，提示再次点击接收。收到旧文本时可查阅 [x11vnc 剪贴板排错](X11VNC.md#剪贴板排错)。
 
 「自动同步文本」默认关闭，仅对本次连接生效。开启后每 500 毫秒检查一次，只同步新复制的非空文本，两边同时变化时本机优先。为缩短键鼠等待时间，自动同步限 32 KiB，超过时会提示手动发送或接收。系统提供剪贴板变更序号时，重新复制相同文本也会被识别。复制密码等敏感内容前请先关闭。
 
@@ -390,7 +393,7 @@ GDK_BACKEND=wayland ./dist/FerryVNC-0.1.0-linux_x64/FerryVNC
 ## 文件传输
 
 1. 在 UltraVNC 服务端允许文件传输。使用 x11vnc 时启用 `-ultrafilexfer`，参见 [x11vnc 参数与配置指南](X11VNC.md)。
-2. 「高级选项」中的「UltraVNC 文件传输」默认开启，已有收藏沿用保存的设置。可控制的会话通过 Type 17 续接认证或识别到历史 3.6 后，「文件」按钮才可用。首次打开时查询服务端权限，拒绝访问后仍可使用桌面。未协商 Type 17 的 RFB 3.8 和 3.889 会话不会发送文件探测请求。
+2. 「高级选项」中的「UltraVNC 文件传输」默认开启，已有收藏沿用保存的设置。客户端自动识别 Type 17 和历史 RFB 3.6。若 x11vnc 通过原生 TLS 声明 RFB 3.8，请额外勾选「x11vnc 原生 TLS 兼容」。仅在协商到 TLSVNC 或 X509VNC 后使用此兼容模式。其他未声明 UltraVNC 的连接默认不会发送文件请求。首次打开面板时查询服务器权限。
 3. 点击工具栏的文件夹图标打开右侧面板。点击目录进入，或点击路径栏输入绝对路径后按回车。路径栏两侧可返回上一级、刷新目录。
 4. 路径栏下方依次是「上传」「下载」「新建目录」和「传输限速」。在上传菜单中选择「上传文件…」或「上传文件夹…」，两者均可多选。要下载，点击文件名或勾选目录左侧的方框，再点击下载图标。单个文件可另存，其他情况选择保存目录。
 5. 选中单个项目后，点击铅笔图标可重命名，点击废纸篓图标并确认可永久删除。WinVNC 只能删除文件，避免服务端递归删除整个目录。x11vnc 还可删除空目录。操作前会复查名称、类型和长度，无法识别同名同长度的替换。请避免其他程序同时写入或修改该目录。
@@ -417,7 +420,7 @@ GDK_BACKEND=wayland ./dist/FerryVNC-0.1.0-linux_x64/FerryVNC
 
 ### 高级选项
 
-独立下载在后台连接，等待时即可查看和操作桌面。文件面板会显示「独立下载连接中」。此时发起的下载会等候连接结果，最多约 5 秒，可以取消。第二条连接尚未接通时，桌面断线仍按原有自动重连设置处理。若服务器在第二次登录时断开了桌面连接，请选择「仅连接桌面」或关闭独立下载后重试。
+x11vnc 使用 X509VNC 时可以启用独立下载。匿名 TLSVNC 会话仅使用桌面连接传输文件。独立下载在后台连接，等待时即可查看和操作桌面。文件面板会显示「独立下载连接中」。此时发起的下载会等候连接结果，最多约 5 秒，可以取消。第二条连接尚未接通时，桌面断线仍按原有自动重连设置处理。若服务器在第二次登录时断开了桌面连接，请选择「仅连接桌面」或关闭独立下载后重试。
 
 默认只建立一条连接。若大文件下载时画面滞后，且服务端允许多个客户端同时登录（x11vnc 使用 `-shared`），可展开「高级选项」，开启「独立下载连接」。客户端在同一地址再次登录，优先沿用桌面连接的认证方式和 VeNCrypt 子类型，即使在连接桌面时补填过用户名。两条连接的协议、认证方式和 UltraVNC 协商结果必须一致。使用 RSA-AES 时还须匹配主连接已确认的公钥。此选项默认关闭，关闭文件传输后会重置。第二条连接失败时，若原桌面仍在线，后续下载自动改走桌面连接。中断的任务需手动处理。详见[验证与排错](X11VNC.md#验证与排错)。
 
@@ -470,11 +473,13 @@ go tool nsgo dev
 
 使用 Bash 运行脚本。直接运行 `go tool nsgo build` 可构建不附带原生库的开发版。打包时，[构建脚本](../scripts/build-ffmpeg.sh)单独使用 C 工具链编译 FFmpeg 动态库，只启用 H.264 解析和解码，保留画面格式转换。默认使用 4 个编译任务，可用 `FERRY_FFMPEG_JOBS` 调整。
 
-- macOS 需安装 Xcode Command Line Tools。
+- macOS 打包需安装 Xcode Command Line Tools、Python 3 和 Apple 芯片版 Homebrew 的 GnuTLS（`brew install gnutls`）。
 - Linux 需安装 GCC、Make、`ar`、支持 xz 的 `tar`、`patchelf`，x64 还需要 NASM。跨架构打包时需安装目标平台对应的交叉编译器，例如 `aarch64-linux-gnu-gcc`。
 - Windows 先在 [MSYS2 UCRT64](https://www.msys2.org/) 中安装 `make diffutils tar xz curl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm`，运行 `scripts/build-ffmpeg.sh windows_x64 > /dev/null`。随后在 Git Bash 中运行表中的打包命令，需要 Python 3 和 `7z` 或 `7zz`。解压 Zstandard 包时优先使用 `zstd`，也可使用支持该格式的 7-Zip。
 
 FFmpeg 动态库使用 [LGPL 2.1 或更高版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)，安装包中的 `THIRD_PARTY_NOTICES.txt` 包含许可文本、源码地址和编译参数。[发布附件](https://github.com/LeeEirc/FerryVNC/releases)中的 `ferryvnc-<版本>-ffmpeg-sources.zip` 提供四个目标共用的原始源码、构建脚本和许可。解压后可在根目录运行 `bash scripts/build-ffmpeg.sh <目标>` 重新生成动态库。
+
+[macOS 依赖脚本](../scripts/macos-gnutls.py)收集 GnuTLS 和非系统动态库依赖，改用包内相对路径，由 NSGo 一并签名。在发布构建中设置 `FERRY_MACOS_GNUTLS_SOURCES=1`，生成随附的 `ferryvnc-<版本>-macos-gnutls-sources.zip`。本机可运行 `scripts/test-macos-gnutls.sh dist/FerryVNC-<版本>-macos_arm64` 检查依赖路径和匿名 TLS 握手。
 
 [Windows 依赖脚本](../scripts/windows-gnutls.py)从 [MSYS2 UCRT64](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-gnutls) 获取固定版本的 GnuTLS 和依赖，每次使用前核对 SHA-256。缓存位于 `build/gnutls/`。NSGo 会将清单中的 DLL 放在主程序旁，并将许可和来源写入第三方声明。发布时另附 `ferryvnc-<版本>-windows-gnutls-sources.zip`，包含 GnuTLS 等库的上游源码、补丁和构建配方，使用客户端无需下载此文件。
 
@@ -488,15 +493,15 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 
 ## 发布
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、FFmpeg 和 Windows GnuTLS 源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
+[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、FFmpeg、macOS 与 Windows GnuTLS 源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
 
 - **推送标签** — `v1.2.3`、`1.2.3` 和 `v1.2.3-rc.1` 等版本标签决定构建版本。其他标签沿用 [nsgo.yaml](../nsgo.yaml) 中的版本。预发布版本标记为 **Pre-release**。
-- **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。
+- **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。勾选「仅在 macOS 安装包通过 Developer ID 签名和公证验证后发布」后，签名或公证票据验证未通过会阻止本次发布。默认保留未签名包回退。
 - **重复发布** — 已有同名 Release，或从分支手动发布时标签已存在，工作流会给新标签和安装包版本追加构建号。例如 `v1.2.3-build.42`，同一次运行的第 2 次尝试为 `v1.2.3-build.42.2`。原版本的预发布状态不变。若仍重名或新标签在构建期间被占用，发布停止，保留已有标签和附件。
 
 ### 安装包签名
 
-Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包，再在独立目录 `build/signed/` 尝试签名。未配置签名、签名或验签失败、已启用的公证失败或超时时，工作流发出警告，改用该平台的原始安装包。**只有未签名的安装包、对应的 `.sha256` 文件及 Actions 产物名带 `-unsigned`**。标签、Release 标题和 Linux 文件名保持不变。原始构建、解码测试、Windows 包内 GnuTLS 握手测试和发布文件校验仍须通过。
+Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包，再在独立目录 `build/signed/` 尝试签名。未配置签名、签名或验签失败、已启用的公证失败或超时时，工作流发出警告，改用该平台的原始安装包。**只有未签名的安装包、对应的 `.sha256` 文件及 Actions 产物名带 `-unsigned`**。标签、Release 标题和 Linux 文件名保持不变。原始构建、解码测试、macOS 和 Windows 包内 GnuTLS 握手测试和发布文件校验仍须通过。
 
 | 平台 | 签名成功 | 未签名 |
 | --- | --- | --- |

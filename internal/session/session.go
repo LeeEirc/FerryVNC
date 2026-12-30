@@ -40,6 +40,9 @@ type Options struct {
 	// It runs only on the desktop connection, on a password challenge.
 	PromptPassword    func(context.Context, error) (string, error)
 	RequireTLS, Files bool
+	// X11VNCFiles opts a known x11vnc server into the legacy file protocol
+	// when its VeNCrypt frontend replaces the RFB 3.6 greeting with 3.8.
+	X11VNCFiles bool
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
 	ViewOnly          bool
 	TLS               *tls.Config
@@ -87,6 +90,7 @@ type Session struct {
 	dispatch             sync.Mutex
 	buttons              byte
 	wake                 chan struct{}
+	x11vnc               bool
 	files                *uvft.Client
 	limits               uvft.Limits
 	editTarget, editNote string
@@ -262,12 +266,14 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		s.frameInterval = time.Second / time.Duration(opt.Display.FPS())
 	}
 	s.video = videoControl{allowPush: opt.Display.AllowPush(s.frameInterval), desired: initial, sent: initial}
-	unverified := conn.Negotiated().AnonymousTLS() || conn.Negotiated().MSLogon()
+	n := conn.Negotiated()
+	s.x11vnc = x11vncFiles(n, opt.Files && opt.X11VNCFiles)
+	unverified := n.AnonymousTLS() || n.MSLogon()
 	if _, ok := conn.RA2Identity(); ok || unverified {
 		s.temporaryTrust = true
 	}
 	s.ctx, s.cancel = context.WithCancelCause(ctx)
-	if opt.Files && conn.Negotiated().UltraVNC {
+	if opt.Files && (n.UltraVNC || s.x11vnc) {
 		// Limit the amount of file data already queued ahead of a click.
 		conn.SetWriteBuffer(uvft.BlockSize)
 		s.files = uvft.NewClient(s.ctx, conn, &s.limits, s.flushInput)
@@ -303,13 +309,23 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	return s, nil
 }
 
-// Both channels use the same dialect. A plain RFB 3.8 server may use
-// extension numbers for something else; never assume it speaks UVFT.
+// A TLS subtype identifies authentication, not support for message 7. Do
+// not guess from the desktop name or change the negotiated WinVNC flags.
+func x11vncFiles(n rfb.Negotiation, explicit bool) bool {
+	if n.AdvertisedMajor != 3 || n.KasmVNC {
+		return false
+	}
+	return n.AdvertisedMinor == 6 ||
+		explicit && n.AdvertisedMinor == 8 && n.Minor == 8 && !n.UltraVNC && (n.TLSVNC() || n.X509VNC())
+}
+
+// Both channels use the desktop's dialect. The auxiliary handshake must
+// match its protocol and security type before the connection is used.
 func (s *Session) readFileMessage(typ byte, r io.Reader) (rfb.Event, error) {
-	if !s.conn.Negotiated().UltraVNC {
+	if s.files == nil {
 		return nil, fmt.Errorf("%w: unexpected message %d", rfb.ErrProtocol, typ)
 	}
-	if s.conn.AdvertisedMinor() == 6 {
+	if s.x11vnc {
 		return uvft.ReadServer(typ, r)
 	}
 	return uvft.ReadUltraServer(typ, r)
@@ -377,7 +393,7 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 				return
 			}
 			if msg, ok := event.(uvft.Message); ok {
-				if conn.AdvertisedMinor() == 6 && msg.Kind == uvft.Header && msg.Size != uvft.Failure {
+				if s.x11vnc && msg.Kind == uvft.Header && msg.Size != uvft.Failure {
 					s.mu.Lock()
 					s.answerProbe = answer
 					s.mu.Unlock()
@@ -578,9 +594,11 @@ func (s *Session) ClipboardSnapshot() (string, uint64) {
 	return s.clipboard, s.clipboardRevision
 }
 
-// MayDelayClipboard identifies the RFB 3.6 banner used by x11vnc in
-// UltraVNC mode, even when file transfer is disabled on the client.
-func (s *Session) MayDelayClipboard() bool { return s.conn.AdvertisedMinor() == 6 }
+// X11VNCFiles reports the x11vnc dialect, independently of file permissions.
+func (s *Session) X11VNCFiles() bool { return s.x11vnc }
+
+// x11vnc can delay clipboard polling even when file access is disabled.
+func (s *Session) MayDelayClipboard() bool { return s.x11vnc }
 
 func (s *Session) FilesAvailable() bool {
 	return s.files != nil && !s.files.Disabled()

@@ -1,6 +1,6 @@
 # x11vnc 参数与配置指南
 
-[返回 FerryVNC 使用指南](GUIDE.md#文件传输) · [参数速查](#参数速查) · [从零配置](#从零配置) · [验证与排错](#验证与排错)
+[返回 FerryVNC 使用指南](GUIDE.md#文件传输) · [原生 TLS](#原生-tls-文件传输) · [参数速查](#参数速查) · [从零配置](#从零配置) · [验证与排错](#验证与排错)
 
 ## 已有 x11vnc 服务
 
@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 仅操作桌面 | 无需文件传输参数 | 直接连接，不打开「文件」即可 |
 | 浏览目录、上传和下载 | `-ultrafilexfer` | 新建连接默认开启「UltraVNC 文件传输」 |
+| 原生 TLSVNC 或 X509VNC 文件传输 | `-ultrafilexfer -ssl server.pem -vencrypt force -anontls never` | 勾选「UltraVNC 文件传输」和「x11vnc 原生 TLS 兼容」 |
 | 大文件下载时减少画面延迟 | `-ultrafilexfer -shared` | 展开「高级选项」，勾选「独立下载连接」 |
 
 已有收藏沿用保存的设置。若收藏中关闭了「UltraVNC 文件传输」，需手动开启才能使用文件功能和独立下载。
@@ -19,6 +20,29 @@
 **独立下载默认关闭。** 开启时，FerryVNC 用同一组凭据登录同一主机和端口两次。画面、键鼠、目录浏览和上传走第一条连接，第二条连接用于下载，平时不请求画面。独立下载进行中或刚结束时，若输入后画面长时间未更新，客户端可能在第二条连接上短暂请求低色深画面，以便 x11vnc 完成[链路测速](https://github.com/LibVNC/x11vnc/blob/0.9.17/src/rates.c#L453-L593)。这些像素直接丢弃，不会显示。无需另填下载地址或开放新端口。
 
 请先确认服务允许[共享桌面](https://www.rfc-editor.org/rfc/rfc6143.html#section-7.3.1)，否则第二次登录可能失败或断开原连接。已实测通过的组合为 x11vnc 0.9.17 和 LibVNCServer 0.9.15，其他版本可按下文验证。
+
+## 原生 TLS 文件传输
+
+x11vnc 0.9.17 同时启用 `-ssl` 和 `-ultrafilexfer` 时，VeNCrypt 会向客户端声明 RFB 3.8。只有确认服务端是已开启文件传输的 x11vnc 时，才勾选「高级选项 → UltraVNC 文件传输 → x11vnc 原生 TLS 兼容」。该选项默认关闭，可以随设备保存。相同的 TLS 认证也可出现在不支持文件传输的服务器上。
+
+在目标 X11 会话中使用普通账号启动服务。以下示例假设已有 VNC 密码文件及专用 PEM 文件，后者包含服务器私钥和证书。私钥留在服务端。仅在需要远程连接的接口上监听，并按实际环境配置访问范围。
+
+```sh
+x11vnc -norc -display "$DISPLAY" -rfbport 5904 \
+  -rfbauth "$HOME/.vnc/ferry.passwd" -ssl "$HOME/.vnc/server.pem" \
+  -vencrypt force -anontls never -ultrafilexfer -shared -forever -noprimary
+```
+
+- **X509VNC**　客户端用 TCP 直连证书列出的域名或 IP，启用「仅允许受信任的 TLS 连接」。使用私有 CA 时导入签发服务器证书的 CA 公钥证书。支持独立下载，第二条连接同样校验证书。
+- **TLSVNC**　仅在可信网络或已验证的 SSH 隧道中使用。选择 TLSVNC，确认服务器身份无法验证的提示。文件与画面共用同一连接。服务端的 `-anontls never` 关闭旧的 ANONTLS 握手，仍可通过 VeNCrypt 协商 TLSVNC。
+
+命令行使用 `--x11vnc-files`，例如下面的私有 CA 连接。这个选项只影响文件协议，实际认证方式由协商结果决定。
+
+```sh
+ferryvnc desktop.example.com:5904 --ca-file /path/to/desktop-ca.pem --x11vnc-files
+```
+
+连接后在「连接信息」确认 RFB 3.8、x11vnc 兼容和实际认证方式。打开「文件」时客户端才会查询文件权限。只读模式和关闭文件传输的会话均不发送文件请求。
 
 ## 参数速查
 
@@ -87,7 +111,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:15900:127.0.0.1:5900 user@server
 | 现象 | 检查方法 |
 | --- | --- |
 | x11vnc 无法打开显示 | 在目标 X11 桌面的终端运行 `echo "$DISPLAY"`，确认显示号和启动用户。由服务管理器启动时还要检查 `-auth` 路径。 |
-| 能看桌面，但「文件」不可用 | 检查 x11vnc 是否通过 `-ultrafilexfer` 启用 RFB 3.6，并确认收藏已开启文件传输且未勾选只读查看。其他服务端的协商条件见[文件传输](GUIDE.md#文件传输)。 |
+| 能看桌面，但「文件」不可用 | 检查 x11vnc 是否启用了 `-ultrafilexfer`，并确认收藏已开启文件传输且未勾选只读查看。若显示 RFB 3.8 和 TLSVNC 或 X509VNC，请开启「x11vnc 原生 TLS 兼容」并重新连接。其他服务端的协商条件见[文件传输](GUIDE.md#文件传输)。 |
 | 打开「文件」后被拒绝 | 可收起面板继续操作桌面。若服务端遇到未知文件请求时主动断开连接，重新输入密码并选择「仅连接桌面」。 |
 | 独立下载连接失败或桌面断开 | 若桌面仍在线，后续下载自动走主连接。桌面断开时请先关闭该选项再重连。确认 `-shared` 生效，两次登录指向同一桌面，代理也允许并发连接。 |
 | 服务刚启动时，独立下载模式下输入回显延迟 | 先用默认单连接对照。局域网可在隔离环境试用 [`-speeds lan`](https://manpages.debian.org/trixie/x11vnc/x11vnc.1.en.html#speeds) 指定调度参数。参见 [4K 回显实测](TESTING.md#4k-连续传输与回显)，实际效果随网络和负载变化。 |

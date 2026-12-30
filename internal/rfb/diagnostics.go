@@ -76,6 +76,11 @@ func (n Negotiation) TLSVNC() bool {
 	return n.VeNCrypt && n.SecurityType == subTLSVNC
 }
 
+// X509VNC is VNC password authentication inside certificate-based TLS.
+func (n Negotiation) X509VNC() bool {
+	return n.VeNCrypt && n.SecurityType == subX509VNC
+}
+
 // EncryptsDesktop describes the negotiated RFB stream, independent of
 // certificate trust and any external proxy or tunnel.
 func (n Negotiation) EncryptsDesktop() bool {

@@ -28,7 +28,7 @@ type Client struct {
 	shared             bool
 	limits             *Limits
 	receiving          atomic.Pointer[context.Context] // only while awaiting download blocks
-	ultra              bool                            // negotiated WinVNC, not x11vnc's 3.6 banner
+	ultra              bool                            // WinVNC Type 17 uses a different dialect from x11vnc
 	unicodeDir         atomic.Bool                     // published after a complete Unicode directory listing
 	stall              <-chan time.Time                // reader only
 	stopOnce           sync.Once

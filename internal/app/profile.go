@@ -30,6 +30,7 @@ type Profile struct {
 	TLS, Files        bool
 	ViewOnly          bool                `json:",omitempty"`
 	AutoReconnect     bool                `json:",omitempty"`
+	X11VNCFiles       bool                `json:",omitempty"`
 	SeparateDownloads bool                `json:",omitempty"`
 	Proxy             proxy.Config        `json:",omitzero"`
 	Display           display.Preferences `json:",omitzero"`
@@ -97,6 +98,12 @@ func (p Profile) Validate() error {
 	return err
 }
 
+// SupportsX11VNCFiles reports whether the selected login can negotiate
+// TLSVNC or X509VNC. The session checks the actual handshake separately.
+func SupportsX11VNCFiles(auth rfb.AuthMode) bool {
+	return auth.SupportsTLS() || auth == rfb.AuthTLSVNC
+}
+
 // Normalized also handles favorites saved before file options were dependent.
 func (p Profile) Normalized() Profile {
 	p.Name = strings.TrimSpace(p.Name)
@@ -104,6 +111,7 @@ func (p Profile) Normalized() Profile {
 		p.WebPath = p.webEndpoint().EscapedPath()
 	}
 	p.Files = p.Files && !p.ViewOnly && p.Transport != webvnc.KasmVNC
+	p.X11VNCFiles = p.X11VNCFiles && p.Files && SupportsX11VNCFiles(p.Auth)
 	p.SeparateDownloads = p.SeparateDownloads && p.Files
 	return p
 }
@@ -148,6 +156,7 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 	p = p.Normalized()
 	return address, session.Options{
 		Web: p.webEndpoint(), Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS, TLS: tlsConfig,
-		ViewOnly: p.ViewOnly, Files: p.Files, SeparateDownloads: p.SeparateDownloads, Display: p.Display,
+		ViewOnly: p.ViewOnly, Display: p.Display,
+		Files: p.Files, X11VNCFiles: p.X11VNCFiles, SeparateDownloads: p.SeparateDownloads,
 	}, nil
 }

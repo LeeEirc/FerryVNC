@@ -83,6 +83,41 @@ func TestLaunchPasswords(t *testing.T) {
 	}
 }
 
+func TestX11VNCFilesOption(t *testing.T) {
+	for _, target := range []string{"desktop:5904", "wss://desktop/websockify"} {
+		r, err := Parse([]string{"--x11vnc-files", target}, nil)
+		if err != nil || !r.Profile.Files || !r.Profile.X11VNCFiles || r.AcceptTLSVNC || r.Profile.TLS {
+			t.Fatalf("unexpected options for %s: %+v %v", target, r, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"desktop", "--x11vnc-files=true"}, {"--x11vnc-files", "desktop", "--x11vnc-files"},
+		{"ferryvnc://desktop?x11vnc-files=true"}, {"ferryvnc://desktop", "--x11vnc-files"},
+		{"kasmvnc://desktop", "--x11vnc-files"},
+	} {
+		if r, err := Parse(args, nil); err == nil || r != (Request{}) {
+			t.Errorf("accepted invalid file option: %v", args)
+		}
+	}
+	r, err := Parse([]string{"--device", "desktop", "--x11vnc-files", "--accept-tlsvnc"}, nil)
+	if err != nil || !r.AcceptTLSVNC {
+		t.Fatal("device launch did not preserve separate TLS consent", err)
+	}
+	devices := []app.Profile{{ID: "desktop", Host: "desktop", Port: "5904", Files: true}}
+	p, err := r.Resolve(devices)
+	if err != nil || !p.X11VNCFiles || devices[0].X11VNCFiles {
+		t.Fatal("x11vnc preference must apply only to the launched copy", err)
+	}
+	devices[0].ViewOnly = true
+	if _, err := r.Resolve(devices); err == nil {
+		t.Fatal("x11vnc option should not override a read-only device")
+	}
+	devices[0].ViewOnly, devices[0].Files = false, false
+	if _, err := r.Resolve(devices); err == nil {
+		t.Fatal("x11vnc option should not enable file transfer on a desktop-only device")
+	}
+}
+
 func TestWebSocketCommand(t *testing.T) {
 	const query = "token=a%2Fb%3D%3D&route=one+two&route=three"
 	for _, tc := range []struct {

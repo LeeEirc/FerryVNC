@@ -89,8 +89,8 @@ type connectionDraft struct {
 	ca                                  *core.Signal[string]
 	auth                                *core.Signal[rfb.AuthMode]
 	tls, files, viewOnly, autoReconnect *core.Signal[bool]
-	advanced, separateDownloads         *core.Signal[bool]
-	remember                            *core.Signal[bool]
+	advanced, remember                  *core.Signal[bool]
+	x11VNCFiles, separateDownloads      *core.Signal[bool]
 	editing                             *core.Signal[*app.Profile]
 }
 
@@ -104,13 +104,16 @@ func newDraft(cx *core.Scope) connectionDraft {
 		ca:   core.NewSignal(cx, ""),
 		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
 		viewOnly: core.NewSignal(cx, false), autoReconnect: core.NewSignal(cx, false),
-		advanced: core.NewSignal(cx, false), separateDownloads: core.NewSignal(cx, false),
-		remember: core.NewSignal(cx, false),
-		editing:  core.NewSignal[*app.Profile](cx, nil),
+		advanced: core.NewSignal(cx, false), remember: core.NewSignal(cx, false),
+		x11VNCFiles: core.NewSignal(cx, false), separateDownloads: core.NewSignal(cx, false),
+		editing: core.NewSignal[*app.Profile](cx, nil),
 	}
 	cx.Effect(func() {
 		if !d.files.Get() {
 			d.separateDownloads.Set(false)
+		}
+		if !d.files.Get() || !app.SupportsX11VNCFiles(d.auth.Get()) {
+			d.x11VNCFiles.Set(false)
 		}
 	})
 	return d
@@ -128,6 +131,7 @@ func (c *deviceCenter) profile() app.Profile {
 		Auth:     c.auth.Get(),
 		ViewOnly: c.viewOnly.Get(), AutoReconnect: c.autoReconnect.Get(),
 		Proxy:             c.proxy.config(),
+		X11VNCFiles:       c.x11VNCFiles.Get(),
 		SeparateDownloads: c.separateDownloads.Get(),
 	}.Normalized()
 	if c.canImportCA() {
@@ -190,7 +194,8 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.files.Set(p.Files)
 	c.proxy.load(p.Proxy)
 	c.advanced.Set(p.Display != (display.Preferences{}) || p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto ||
-		p.TLS || p.CAPEM != "" || p.ViewOnly || p.AutoReconnect || (p.Files && p.SeparateDownloads))
+		p.TLS || p.CAPEM != "" || p.ViewOnly || p.AutoReconnect || (p.Files && (p.X11VNCFiles || p.SeparateDownloads)))
+	c.x11VNCFiles.Set(p.Files && p.X11VNCFiles)
 	c.separateDownloads.Set(p.Files && p.SeparateDownloads)
 	c.retryWithoutFiles.Set(false)
 	c.password.Set("")

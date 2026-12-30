@@ -47,6 +47,7 @@ func (c *deviceCenter) setTransport(mode string) {
 		c.auth.Set(rfb.AuthAuto)
 		c.tls.Set(false)
 		c.files.Set(false)
+		c.x11VNCFiles.Set(false)
 		c.separateDownloads.Set(false)
 		c.retryWithoutFiles.Set(false)
 	} else if mode == "" || (previous == webvnc.KasmVNC && mode != "wss") {

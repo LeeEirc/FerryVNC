@@ -253,6 +253,8 @@ func filesButton(p *filePanel, readOnly, compact bool) base.Button {
 		files.Tooltip = text("请启用文件传输并连接支持 UltraVNC 文件传输的服务器", 13, ink)
 		if readOnly {
 			files.Tooltip = text("只读模式下无法使用文件传输", 13, ink)
+		} else if n := p.s.Negotiated(); !n.UltraVNC && !p.s.X11VNCFiles() && (n.TLSVNC() || n.X509VNC()) {
+			files.Tooltip = text("若 x11vnc 已开启 -ultrafilexfer，请在高级选项中勾选「x11vnc 原生 TLS 兼容」后重连", 13, ink)
 		}
 	} else {
 		if compact {

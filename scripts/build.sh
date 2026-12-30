@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build installers with TurboJPEG, H.264 and the Windows GnuTLS runtime.
+# Build installers with TurboJPEG, H.264 and native GnuTLS on macOS and Windows.
 #   scripts/build.sh                       # current desktop
 #   scripts/build.sh macos_arm64
 #   scripts/build.sh linux_x64,linux_arm64 -version 0.1.0
@@ -102,7 +102,9 @@ for target in "${requested[@]}"; do
       licenses: [$dir/LICENSE.md, $dir/README.ijg]
 EOF
   scripts/build-ffmpeg.sh "$target" >> "$manifest"
-  if [[ $target == windows_x64 ]]; then
+  if [[ $target == macos_arm64 ]]; then
+    python3 scripts/macos-gnutls.py "$dir/gnutls" >> "$manifest"
+  elif [[ $target == windows_x64 ]]; then
     python=$(command -v python3 || command -v python) || { echo "Windows packaging requires Python 3" >&2; exit 1; }
     "$python" scripts/windows-gnutls.py "$dir/gnutls" >> "$manifest"
   fi

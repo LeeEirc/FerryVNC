@@ -151,7 +151,11 @@ func capabilityDetails(s *session.Session, p app.Profile) string {
 	}
 	var features []string
 	if s.FilesAvailable() {
-		features = append(features, "UltraVNC 文件传输")
+		files := "UltraVNC 文件传输"
+		if s.X11VNCFiles() && !s.Negotiated().UltraVNC {
+			files += "（手动选择 x11vnc）"
+		}
+		features = append(features, files)
 	}
 	if s.UTF8Clipboard() {
 		features = append(features, "UTF-8 剪贴板")
