@@ -243,6 +243,9 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			if rate.Interval() != before {
 				s.SetFrameInterval(interval())
 			}
+			if status.AppleHighPerformance {
+				continue
+			}
 			pixels, area := view.Motion(frame.Size, dirty)
 			apply(quality.Observe(now, display.QualitySample{
 				RTT: rtt, Work: wire, Bytes: cost.Bytes, Pixels: pixels, DesktopPixels: area,

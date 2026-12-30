@@ -5,6 +5,7 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/h264"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -46,6 +47,24 @@ func displaySummary(p display.Preferences) string {
 
 func (c *deviceCenter) displayDraft() display.Preferences {
 	return display.Preferences{Quality: display.Mode(c.quality.Get()), MaxFPS: display.ParseFPS(c.maxFPS.Get()), Encoding: c.encoding.Get()}
+}
+
+func (c *deviceCenter) directTCP() bool {
+	return c.transport.Get() == "" && c.proxy.kind.Get() == ""
+}
+
+func (c *deviceCenter) applePerformanceOption(*core.Scope) core.Node {
+	return core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
+		toggle("apple-high-performance", "Apple 高性能屏幕共享（HEVC）", c.appleHighPerformance, c.busy.Get),
+		core.Show{When: c.appleHighPerformance.Get, Then: func(*core.Scope) core.Node {
+			return core.Text{TestID: "apple-high-performance-hint", Class: muted, Style: hintType, ContentFunc: func() string {
+				if auth := c.auth.Get(); c.tls.Get() || auth != rfb.AuthAuto && auth != rfb.AuthApple {
+					return "高性能模式需使用自动协商或 Apple 屏幕共享认证，且不支持严格 TLS。按当前设置将使用标准 VNC。"
+				}
+				return "远端显示器可能变黑。仅 macOS 客户端可播放声音。不支持时自动回退到标准 VNC，标准 Apple 认证不加密画面。"
+			}}
+		}},
+	}}
 }
 
 func (c *deviceCenter) displayFields() core.View {

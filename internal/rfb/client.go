@@ -37,9 +37,11 @@ func invalid(format string, args ...any) error {
 type JPEGDecoder func([]byte) (image.Image, error)
 
 type Config struct {
-	KasmVNC bool // HTTPS Basic login was completed by the transport.
-	Auth    AuthMode
-	User    string
+	AppleHighPerformance bool // Opt in to Apple media on a direct desktop connection.
+	ViewOnly             bool
+	KasmVNC              bool // HTTPS Basic login was completed by the transport.
+	Auth                 AuthMode
+	User                 string
 	// PromptUsername supplies a missing username only if the negotiated
 	// login needs one, after any required server identity checks.
 	PromptUsername func(context.Context) (string, error)
@@ -137,6 +139,7 @@ type Negotiation struct {
 // A Conn has one Receive loop. Input and snapshots may run concurrently.
 type Conn struct {
 	updateExtensions
+	apple       *appleDesktop
 	video       videoStats
 	preferred   video.Codec
 	input       videoReader
@@ -183,6 +186,9 @@ func (c *Conn) RA2Identity() (RA2Identity, bool) { return c.ra2, c.ra2.SecurityT
 
 func (c *Conn) Close() error {
 	err := c.nc.Close()
+	if c.apple != nil {
+		c.apple.close()
+	}
 	c.batch.close()
 	c.h264.close()
 	return err
@@ -218,8 +224,8 @@ func (c *Conn) Frame(visit func([]byte, int, int)) {
 	visit(c.frame, c.width, c.height)
 }
 
-// Dial owns the socket. Only a subtype negotiation failure can cause a
-// second attempt. Both attempts take the same route and use the same host.
+// Dial owns the socket. A failed optional Apple media attempt can retry
+// in standard RFB. A VeNCrypt subtype retry remains scoped to that path.
 func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 	if cfg == nil {
 		cfg = &Config{}
@@ -233,6 +239,7 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 	}
 	host, _, _ := net.SplitHostPort(address)
 	var retry loginRetry
+	var standard bool
 	for {
 		cfg.progress("正在建立连接…")
 		socket, err := open(ctx, "tcp", address)
@@ -242,12 +249,24 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 			}
 			return nil, err
 		}
-		h := handshake{ctx: ctx, conn: socket, host: host, cfg: cfg, retry: retry}
+		h := handshake{ctx: ctx, conn: socket, host: host, cfg: cfg, retry: retry, standard: standard}
 		c, err := h.start()
 		if err == nil {
 			return c, nil
 		}
 		socket.Close()
+		if !standard && errors.Is(err, errAppleUnavailable) && ctx.Err() == nil {
+			standard = true
+			cfg.progress("高性能模式不可用，正在连接标准 VNC…")
+			if h.negotiated.AppleHighPerformance() {
+				// Never offer a Mac account password to a different login
+				// family after establishing the authenticated control stream.
+				fallback := *cfg
+				fallback.Auth, fallback.User = AuthApple, h.appleUser
+				cfg = &fallback
+			}
+			continue
+		}
 		if retry.method != 0 || h.retry.method == 0 || cfg.tlsOnly() || !errors.Is(err, errRetryPlain) {
 			return nil, err
 		}
@@ -282,6 +301,8 @@ type handshake struct {
 	host                  string
 	version, major, minor int
 	retry                 loginRetry
+	standard              bool
+	appleUser             string
 	secure                bool
 	negotiated            Negotiation
 	diag                  Diagnostics
@@ -289,7 +310,11 @@ type handshake struct {
 }
 
 func (h *handshake) deadline() error {
-	limit := time.Now().Add(30 * time.Second)
+	return h.limitHandshake(30 * time.Second)
+}
+
+func (h *handshake) limitHandshake(timeout time.Duration) error {
+	limit := time.Now().Add(timeout)
 	if end, ok := h.ctx.Deadline(); ok && end.Before(limit) {
 		limit = end
 	}
@@ -355,13 +380,22 @@ func (h *handshake) start() (result *Conn, err error) {
 	stop := context.AfterFunc(h.ctx, func() { raw.SetDeadline(time.Now()) })
 	c, err := h.negotiate()
 	if !stop() || h.ctx.Err() != nil {
+		if c != nil && c.apple != nil {
+			c.Close()
+		}
 		return nil, h.ctx.Err()
 	}
 	if err != nil {
 		return nil, err
 	}
 	if err := raw.SetDeadline(time.Time{}); err != nil {
+		if c != nil && c.apple != nil {
+			c.Close()
+		}
 		return nil, err
+	}
+	if c.apple != nil {
+		c.apple.control.StartStreaming()
 	}
 	return c, nil
 }
@@ -404,6 +438,9 @@ func (h *handshake) negotiate() (*Conn, error) {
 		h.version = 3 // Includes x11vnc's UltraVNC-compatible 3.6 banner.
 	default:
 		return nil, invalid("unsupported version 3.%d", h.minor)
+	}
+	if h.cfg.AppleHighPerformance && !h.cfg.NoFramebuffer && h.canUseApple() {
+		return h.openApple()
 	}
 	if _, err := fmt.Fprintf(h.conn, "RFB 003.%03d\n", h.version); err != nil {
 		return nil, err

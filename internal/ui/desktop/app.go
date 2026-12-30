@@ -86,6 +86,7 @@ type connectionDraft struct {
 	name, host, port, user, password    *core.Signal[string]
 	transport, webPath                  *core.Signal[string]
 	quality, maxFPS, encoding           *core.Signal[string]
+	appleHighPerformance                *core.Signal[bool]
 	ca                                  *core.Signal[string]
 	auth                                *core.Signal[rfb.AuthMode]
 	tls, files, viewOnly, autoReconnect *core.Signal[bool]
@@ -100,7 +101,8 @@ func newDraft(cx *core.Scope) connectionDraft {
 		name:  core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
 		transport: core.NewSignal(cx, ""), webPath: core.NewSignal(cx, ""),
 		quality: core.NewSignal(cx, ""), maxFPS: core.NewSignal(cx, ""), encoding: core.NewSignal(cx, ""),
-		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
+		appleHighPerformance: core.NewSignal(cx, false),
+		user:                 core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
 		ca:   core.NewSignal(cx, ""),
 		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
 		viewOnly: core.NewSignal(cx, false), autoReconnect: core.NewSignal(cx, false),
@@ -128,9 +130,10 @@ func (c *deviceCenter) profile() app.Profile {
 		Display:  c.displayDraft(),
 		Auth:     c.auth.Get(),
 		ViewOnly: c.viewOnly.Get(), AutoReconnect: c.autoReconnect.Get(),
-		Proxy:             c.proxy.config(),
-		X11VNCFiles:       c.x11VNCFiles.Get(),
-		SeparateDownloads: c.separateDownloads.Get(),
+		Proxy:                c.proxy.config(),
+		X11VNCFiles:          c.x11VNCFiles.Get(),
+		SeparateDownloads:    c.separateDownloads.Get(),
+		AppleHighPerformance: c.directTCP() && c.appleHighPerformance.Get(),
 	}.Normalized()
 	if c.canImportCA() {
 		p.CAPEM = c.ca.Get()
@@ -178,6 +181,7 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.webPath.Set(p.WebPath)
 	c.quality.Set(string(p.Display.Quality))
 	c.encoding.Set(p.Display.Encoding)
+	c.appleHighPerformance.Set(p.AppleHighPerformance)
 	fps := ""
 	if p.Display.MaxFPS != 0 {
 		fps = strconv.Itoa(p.Display.MaxFPS)
@@ -191,7 +195,7 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.autoReconnect.Set(p.AutoReconnect)
 	c.files.Set(p.Files)
 	c.proxy.load(p.Proxy)
-	c.advanced.Set(p.Display != (display.Preferences{}) || p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto ||
+	c.advanced.Set(p.AppleHighPerformance || p.Display != (display.Preferences{}) || p.Proxy.Kind != "" || p.Auth != rfb.AuthAuto ||
 		p.TLS || p.CAPEM != "" || p.ViewOnly || p.AutoReconnect || (p.Files && (p.X11VNCFiles || p.SeparateDownloads)))
 	c.x11VNCFiles.Set(p.Files && p.X11VNCFiles)
 	c.separateDownloads.Set(p.Files && p.SeparateDownloads)

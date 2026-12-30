@@ -14,6 +14,7 @@ const (
 	Raw
 	RRE
 	H264
+	HEVC
 	codecCount
 )
 
@@ -21,7 +22,7 @@ func (c Codec) String() string {
 	if c >= codecCount {
 		return "?"
 	}
-	return [...]string{"", "Tight", "ZRLE", "Zlib", "Hextile", "Raw", "RRE", "H.264"}[c]
+	return [...]string{"", "Tight", "ZRLE", "Zlib", "Hextile", "Raw", "RRE", "H.264", "HEVC"}[c]
 }
 
 // Areas counts source pixels, including overlapping rectangles, at 32 bpp

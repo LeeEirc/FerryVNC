@@ -170,7 +170,7 @@ func (c *deviceCenter) authHint() string {
 	mode := c.auth.Get()
 	switch mode {
 	case rfb.AuthApple:
-		return "请填写 Mac 用户名和密码。VNC 画面未加密。"
+		return "请填写 Mac 用户名和密码。标准 Apple 认证不加密桌面画面。"
 	case rfb.AuthMSLogon:
 		return "请填写 Windows 用户名和密码。仅加密登录信息，无法验证服务器身份。"
 	case rfb.AuthTight:

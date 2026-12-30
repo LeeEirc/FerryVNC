@@ -123,6 +123,49 @@ func TestX11VNCFilesOption(t *testing.T) {
 	}
 }
 
+func TestAppleHighPerformanceOption(t *testing.T) {
+	const option = "--apple-high-performance"
+	r, err := Parse([]string{option, "studio.local", "--username", "alice", "--encoding=tight"}, nil)
+	if err != nil || !r.Profile.AppleHighPerformance || r.Profile.User != "alice" ||
+		r.Profile.Display.Encoding != "tight" || r.Profile.Auth != rfb.AuthAuto || r.AcceptTLSVNC {
+		t.Fatalf("unexpected Apple launch options: %+v, %v", r, err)
+	}
+	for _, args := range [][]string{
+		{"studio", option + "=true"}, {option, "studio", option},
+		{"ferryvnc://studio?apple-high-performance=true"}, {"ferryvnc://studio", option},
+	} {
+		if r, err := Parse(args, nil); err == nil || r != (Request{}) {
+			t.Errorf("accepted invalid Apple option: %v", args)
+		}
+	}
+	r, err = Parse([]string{"--device", "studio", option}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := app.Profile{ID: "studio", Host: "studio.local", Port: "5900"}
+	for _, saved := range []app.Profile{
+		device,
+		{ID: device.ID, Host: device.Host, Port: "443", Transport: "wss", WebPath: "/vnc"},
+		{ID: device.ID, Host: device.Host, Port: device.Port, TLS: true, Auth: rfb.AuthVeNCrypt},
+		{ID: device.ID, Host: device.Host, Port: device.Port, Proxy: proxy.Config{Kind: proxy.SOCKS5, Host: "proxy.local", Port: "1080"}},
+	} {
+		devices := []app.Profile{saved}
+		want := saved
+		want.AppleHighPerformance = true
+		if got, err := r.Resolve(devices); err != nil || got != want || devices[0] != saved {
+			t.Fatalf("Apple override changed saved settings or fallback route: %+v, %v", got, err)
+		}
+	}
+	r, err = Parse([]string{"--device", "studio"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.AppleHighPerformance = true
+	if got, err := r.Resolve([]app.Profile{device}); err != nil || got != device {
+		t.Fatalf("saved Apple preference was reset: %+v, %v", got, err)
+	}
+}
+
 func TestWebSocketCommand(t *testing.T) {
 	const query = "token=a%2Fb%3D%3D&route=one+two&route=three"
 	for _, tc := range []struct {

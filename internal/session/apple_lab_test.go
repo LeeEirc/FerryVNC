@@ -1,0 +1,160 @@
+package session_test
+
+import (
+	"context"
+	"net/netip"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/apple/sound"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
+)
+
+// Only the isolated peer from scripts/apple-lab may receive synthetic input.
+func TestAppleScreenSharingLab(t *testing.T) {
+	addr := os.Getenv("FERRY_LAB_ADDR")
+	if addr == "" {
+		t.Skip("requires scripts/apple-lab")
+	}
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil || !ap.Addr().IsLoopback() {
+		t.Fatal("expected a loopback peer")
+	}
+	p := app.Profile{Host: ap.Addr().String(), Port: strconv.Itoa(int(ap.Port())), User: "viewer", AppleHighPerformance: true}
+	addr, opt, err := p.Connection(os.Getenv("FERRY_LAB_PASSWORD"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := os.Getenv("FERRY_LAB_MODE")
+	var lookups []uint32
+	if mode == "timeout" {
+		// Ensure the saved SRP password isn't reused as a Type 30 credential.
+		opt.Password = ""
+		opt.SavedPassword = func(n rfb.Negotiation) (string, error) {
+			lookups = append(lookups, n.SecurityType)
+			if n.AppleHighPerformance() {
+				return os.Getenv("FERRY_LAB_PASSWORD"), nil
+			}
+			return "legacy-test-only", nil
+		}
+	}
+	var reports []rfb.Diagnostics
+	opt.Report = func(d rfb.Diagnostics) {
+		t.Log(d.Stage, d.Failure, d.Negotiated.Authentication())
+		reports = append(reports, d)
+	}
+	limit, frames := 12*time.Second, uint64(45)
+	if mode == "motion" {
+		frames = 120
+	}
+	if os.Getenv("FERRY_LAB_LONG") == "1" && mode == "audio" {
+		limit, frames = 55*time.Second, 1100
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
+	defer cancel()
+	started := time.Now()
+	s, err := app.Dial(ctx, addr, opt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	n := s.Negotiated()
+	if mode == "timeout" {
+		elapsed := time.Since(started)
+		if len(lookups) != 2 || lookups[0] != 36 || lookups[1] != 30 {
+			t.Fatalf("credential scopes %v", lookups)
+		}
+		if len(reports) != 2 || !reports[0].Negotiated.AppleHighPerformance() || reports[0].Failure == "" ||
+			n.Minor != 8 || n.SecurityType != 30 || !s.VideoStatus().AppleFallback || elapsed < 4*time.Second || elapsed > 10*time.Second {
+			t.Fatalf("unexpected fallback after %v: %+v", elapsed, reports)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-s.Done():
+			t.Fatal(s.Err())
+		case <-s.Frames():
+			s.Frame(func(b []byte, w, h int) {
+				if w != 1 || h != 1 || b[0] != 12 || b[1] != 34 || b[2] != 56 {
+					t.Fatal("wrong fallback pixel")
+				}
+			})
+		}
+		t.Logf("verified standard RFB 3.8 type 30 pixel after %s", elapsed)
+		return
+	}
+	if !n.AppleHighPerformance() || !n.EncryptsDesktop() || s.VideoStatus().AppleFallback || n.SecurityType != 36 {
+		t.Fatal(n)
+	}
+	s.Key('t', true)
+	s.Key('t', false)
+	s.Pointer(11, 12, 0)
+	if err := s.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	var red, blue int
+	var first time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-s.Done():
+			t.Fatal(s.Err())
+		case <-s.Frames():
+			s.TakeFrameUpdates()
+			st := s.VideoStatus()
+			if mode == "motion" {
+				if first.IsZero() {
+					first = time.Now()
+				}
+				s.Frame(func(b []byte, w, h int) {
+					if w != 1920 || h != 1080 {
+						t.Fatalf("expected Full HD, got %dx%d", w, h)
+					}
+					i := 4 * ((h/2)*w + w/2)
+					switch {
+					case b[i+2] > 210 && b[i] < 40:
+						red++
+					case b[i] > 210 && b[i+2] < 40:
+						blue++
+					default:
+						t.Fatalf("unexpected centre pixel %v", b[i:i+3])
+					}
+				})
+			}
+			if st.Updates < frames {
+				continue
+			}
+			codec, _ := st.Encodings()
+			if codec != "HEVC" || st.Preferred != "HEVC" {
+				t.Fatal(codec)
+			}
+			audio := sound.Available() && (mode == "audio" || mode == "motion")
+			if (audio && st.AudioPackets < frames/2) || (!audio && st.AudioPackets != 0) {
+				t.Fatalf("expected audio %t, received %d", audio, st.AudioPackets)
+			}
+			if mode == "motion" {
+				if red < 20 || blue < 20 {
+					t.Fatalf("too few colour changes, red=%d blue=%d", red, blue)
+				}
+				t.Logf("1080p HEVC frames=%d red=%d blue=%d audio=%d elapsed since first=%s", st.Updates, red, blue, st.AudioPackets, time.Since(first))
+				return
+			}
+			s.Frame(func(b []byte, w, h int) {
+				if w != 128 || h != 64 || len(b) != 4*w*h {
+					t.Fatalf("bad dimensions %dx%d", w, h)
+				}
+				for i := 0; i < len(b); i += 4 {
+					if b[i] > 15 || b[i+1] > 15 || b[i+2] < 240 {
+						t.Fatalf("BGR at %d: %v", i, b[i:i+3])
+					}
+				}
+			})
+			t.Logf("%s %s frames=%d audio=%d verified red pixels=%d", time.Since(started), codec, st.Updates, st.AudioPackets, 128*64)
+			return
+		}
+	}
+}

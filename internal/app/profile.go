@@ -14,26 +14,27 @@ import (
 
 // Password deliberately has no place in the persisted schema.
 type Profile struct {
-	ID                string `json:",omitempty"`
-	Starred           bool   `json:",omitempty"`
-	LastConnected     int64  `json:",omitempty"` // Unix seconds, zero before the first successful session.
-	Name              string `json:",omitempty"`
-	Host, Port, User  string
-	Transport         string         `json:",omitempty"`
-	WebPath           string         `json:",omitempty"`
-	WebQuery          string         `json:"-"` // CLI-only. Never persist gateway queries.
-	Auth              rfb.AuthMode   `json:",omitempty"`
-	Identity          ServerIdentity `json:",omitzero"`
-	CAPEM             string         `json:",omitempty"`
-	RememberPassword  bool           `json:",omitempty"`
-	PasswordPending   bool           `json:",omitempty"` // Opted in, awaiting a successful credential write.
-	TLS, Files        bool
-	ViewOnly          bool                `json:",omitempty"`
-	AutoReconnect     bool                `json:",omitempty"`
-	X11VNCFiles       bool                `json:",omitempty"`
-	SeparateDownloads bool                `json:",omitempty"`
-	Proxy             proxy.Config        `json:",omitzero"`
-	Display           display.Preferences `json:",omitzero"`
+	ID                   string `json:",omitempty"`
+	Starred              bool   `json:",omitempty"`
+	LastConnected        int64  `json:",omitempty"` // Unix seconds, zero before the first successful session.
+	Name                 string `json:",omitempty"`
+	Host, Port, User     string
+	Transport            string         `json:",omitempty"`
+	WebPath              string         `json:",omitempty"`
+	WebQuery             string         `json:"-"` // CLI-only. Never persist gateway queries.
+	Auth                 rfb.AuthMode   `json:",omitempty"`
+	Identity             ServerIdentity `json:",omitzero"`
+	CAPEM                string         `json:",omitempty"`
+	RememberPassword     bool           `json:",omitempty"`
+	PasswordPending      bool           `json:",omitempty"` // Opted in, awaiting a successful credential write.
+	TLS, Files           bool
+	ViewOnly             bool                `json:",omitempty"`
+	AppleHighPerformance bool                `json:",omitempty"`
+	AutoReconnect        bool                `json:",omitempty"`
+	X11VNCFiles          bool                `json:",omitempty"`
+	SeparateDownloads    bool                `json:",omitempty"`
+	Proxy                proxy.Config        `json:",omitzero"`
+	Display              display.Preferences `json:",omitzero"`
 }
 
 func (p Profile) webEndpoint() webvnc.Endpoint {
@@ -150,7 +151,7 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 	p = p.Normalized()
 	return address, session.Options{
 		Web: p.webEndpoint(), Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS, TLS: tlsConfig,
-		ViewOnly: p.ViewOnly, Display: p.Display,
+		ViewOnly: p.ViewOnly, Display: p.Display, AppleHighPerformance: p.AppleHighPerformance,
 		Files: p.Files, X11VNCFiles: p.X11VNCFiles, SeparateDownloads: p.SeparateDownloads,
 	}, nil
 }

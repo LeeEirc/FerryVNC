@@ -10,8 +10,59 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
+	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 )
+
+func TestAppleReconnectAuth(t *testing.T) {
+	hp := rfb.Negotiation{Minor: 889, SecurityType: 36}
+	standard := rfb.Negotiation{Minor: 8, SecurityType: 30}
+	auto := session.Options{AppleHighPerformance: true}
+	for _, tc := range []struct {
+		name string
+		opt  session.Options
+		prev rfb.Negotiation
+		want rfb.AuthMode
+	}{
+		{"high performance", auto, hp, rfb.AuthApple},
+		{"Apple fallback", auto, standard, rfb.AuthApple},
+		{"ordinary Apple", session.Options{}, standard, rfb.AuthAuto},
+		{"ordinary VNC fallback", auto, rfb.Negotiation{Minor: 8, SecurityType: 2}, rfb.AuthAuto},
+		{"explicit login", session.Options{AppleHighPerformance: true, Auth: rfb.AuthVNC}, rfb.Negotiation{Minor: 8, SecurityType: 2}, rfb.AuthVNC},
+	} {
+		if got := reconnectAuth(tc.opt, tc.prev); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// The endpoint no longer advertises Apple. Neither an ordinary VNC
+	// challenge nor a no-auth session should be selected on this retry.
+	client, server := net.Pipe()
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	cfg := rfb.Config{Auth: reconnectAuth(auto, hp), User: "viewer", AppleHighPerformance: true,
+		Password: func(rfb.Negotiation) (string, error) {
+			t.Error("unexpected password request")
+			return "", rfb.ErrAuth
+		}}
+	result := make(chan error, 1)
+	go func() {
+		_, err := rfb.NewConn(ctx, client, &cfg)
+		client.Close()
+		result <- err
+	}()
+	peer := testpeer.New(t, server)
+	peer.Send([]byte("RFB 003.008\n"))
+	peer.Want([]byte("RFB 003.008\n"))
+	peer.Send([]byte{2, 2, 1})
+	if n, err := peer.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		t.Fatal("selected a different login family")
+	}
+	if err := <-result; !errors.Is(err, rfb.ErrSecurity) {
+		t.Fatal("expected incompatible authentication", err)
+	}
+}
 
 func TestRetryBudget(t *testing.T) {
 	if Retry(0).AfterFailure(io.EOF) != 0 {

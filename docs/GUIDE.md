@@ -77,7 +77,7 @@ SSH 服务器需允许到 VNC 目标的 TCP 转发。SSH 只加密到代理这�
 
 开启「仅允许受信任的 TLS 连接」后，仅接受通过 X.509 校验的连接。可选自动协商、VNC 密码或 VeNCrypt。此时选择「VNC 密码」只接受 X509VNC。
 
-FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用服务端提供的安全类型列表。Apple `003.889` 使用 3.8 握手，可通过用户名和密码进行 Apple 屏幕共享认证（Type 30）。历史 UltraVNC `003.006` 使用 3.3 握手。
+FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用服务端提供的安全类型列表。Apple `003.889` 默认使用 3.8 握手，可通过用户名和密码进行 Apple 屏幕共享认证（Type 30）。启用 [Apple 高性能屏幕共享](#apple-高性能屏幕共享) 后会优先尝试 3.889 和 Apple SRP（Type 36）。历史 UltraVNC `003.006` 使用 3.3 握手。
 
 收到 `004.000`、`004.001` 或 `005.000` 时，客户端回复 `003.008`，尝试标准 RFB 3.8 直连。连接 RealVNC 时，服务器须允许这种协商并提供兼容的认证方式。暂不支持 RealVNC 云端连接和专有握手。
 
@@ -175,6 +175,23 @@ ferryvnc 'ferryvnc://gateway.example.com/websockify?transport=wss&quality=saver&
 
 首选编码向服务端表达偏好，服务端仍可选择其他兼容编码。Tight 可使用 JPEG，ZRLE 适合无损画面，Raw 占用带宽较多。使用 `ws://` 或 `wss://` 直连时请使用命令行选项，地址的查询参数会原样发送给网关。`ferryvnc://` 的画面参数只供客户端使用。
 
+### Apple 高性能屏幕共享
+
+**实验功能，默认关闭。** 在直连设备的「高级选项」中勾选「Apple 高性能屏幕共享（HEVC）」，认证方式选「自动协商」或「Apple 屏幕共享」。输入远端 Mac 的用户名和密码。命令行可用以下方式启动，第二条命令只覆盖本次连接。连接链接不能开启此选项。
+
+```sh
+ferryvnc studio.local --username alice --apple-high-performance
+ferryvnc --device "工作室 Mac" --apple-high-performance
+```
+
+按 [Apple 的使用说明](https://support.apple.com/zh-cn/guide/mac-help/mchl1883115d/mac)，高性能共享需要 Apple 芯片和 macOS 14 或更高版本。请先在远端开启屏幕共享，并确保两端可直连，除 RFB 控制连接外还需允许媒体使用 UDP（默认 5900 至 5902）。**连接当前用户的会话可能使远端实体屏幕变黑**，请先与使用者确认。FerryVNC 已在本机与独立服务端[完成互通测试](TESTING.md#apple-高性能屏幕共享)，尚未验证 macOS 自带的屏幕共享服务。
+
+- 通过 RFB 3.889 和 Apple SRP（Type 36）登录，使用加密控制连接协商 SRTP 音视频。当前支持单个 SDR 桌面、8 位 HEVC 4:2:0 和 4:4:4，使用 FFmpeg 软件解码。未实现 Type 33、HDR 或多虚拟显示器选择。
+- macOS 客户端用系统音频队列播放 AAC-ELD-SBR（48 kHz 双声道）。服务端不提供音频、输出设备不可用或使用其他系统的客户端时，视频仍可独立工作。标准 VNC 回退不提供此音频通道。
+- 「连接信息」→「连接诊断」可查看 HEVC 和 SRTP 推送，「性能详情」显示声音状态。普通 VNC 的首选编码只用于标准会话，切换首选编码不会改变已建立的 HEVC 流。
+- 使用代理、WebSocket、严格 TLS、其他指定认证方式或缺少 HEVC 解码器时，沿用原连接设置。服务端不支持高性能协商、拒绝媒体或媒体协商后约 5 秒未解出首帧时，会尝试标准 VNC。认证或完整性校验失败时停止，不用其他方式重试登录。
+- 高性能登录成功后再回退，只允许标准 Apple 认证（Type 30）。**标准 Apple 认证不加密桌面画面**，请在可信网络内使用。如需严格校验证书，请继续使用严格 TLS。
+
 ### H.264 视频
 
 「画面模式」和「首选编码」都选「自动」即可。首帧请求无损图像，连续约两秒有大面积变化时，客户端会尝试 H.264。画面静止约三秒后，客户端切回无损编码并补刷有损区域。阅读细小文字时可选「高清」和自动编码。
@@ -189,11 +206,11 @@ ferryvnc 'ferryvnc://alice@desktop.example.com?transport=kasmvnc&quality=smooth&
 
 - TCP 和标准 WS/WSS 网关使用 [RFB Open H.264](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#open-h264-encoding) 编码 50。网关后的 VNC 服务端也需要支持该编码。已通过 [LibVNCServer 实验桌面](../scripts/webvnc-lab/README.md#标准-open-h264-测试) 验证这三种连接。
 - 独立 KasmVNC 使用[自己的视频矩形格式](https://github.com/kasmtech/KasmVNC/blob/v1.5.2/common/rfb/encoders/SoftwareEncoder.cxx)，编码 17。已在 1.5.2 上验证 AVC 软件编码。服务端需安装可用的 FFmpeg 库并启用 `encoding.video_streaming_mode.codec: h264`，详见[实验环境](../scripts/webvnc-lab/README.md#h264-视频测试)。
-- 当前使用 FFmpeg 软件解码，未启用 GPU 硬解。暂不支持 Apple 原生高性能屏幕共享、HEVC 或 AV1。
+- 当前使用 FFmpeg 软件解码，未启用 GPU 硬解。HEVC 仅用于 Apple 高性能屏幕共享。暂不支持 AV1。
 
-客户端按低延迟 8 位 YUV 4:2:0 视频流解码。单个视频区域的宽、高上限各为 8192 像素，同一连接最多保留 64 个解码上下文，总面积不超过 16,777,216 像素。Open H.264 单次更新中每个视频区域最多包含 16 MiB 数据和 256 帧。
+H.264 按低延迟 8 位 YUV 4:2:0 视频流解码。单个视频区域的宽、高上限各为 8192 像素，同一连接最多保留 64 个解码上下文，总面积不超过 16,777,216 像素。Open H.264 单次更新中每个视频区域最多包含 16 MiB 数据和 256 帧。
 
-桌面安装包自带精简版 FFmpeg 8.1.4。客户端通过 purego 按需优先加载包内的 `avcodec`、`avutil` 和 `swscale`，无需安装 FFmpeg 命令行工具。直接用 Go 或 NSGo 构建的开发版可使用同一套 FFmpeg 5 至 8 的动态库及依赖，需包含 H.264 解析器和解码器。更换库后请重启客户端。
+桌面安装包自带精简版 FFmpeg 8.1.4。客户端通过 purego 按需优先加载包内的 `avcodec`、`avutil` 和 `swscale`，无需安装 FFmpeg 命令行工具。直接用 Go 或 NSGo 构建的开发版可使用同一套 FFmpeg 5 至 8 的动态库及依赖，需包含 H.264 解析器和解码器。使用 Apple 高性能模式还需包含 HEVC 解码器。更换库后请重启客户端。
 
 | 系统 | 动态库位置 |
 | --- | --- |
@@ -481,7 +498,7 @@ go tool nsgo dev
 | Linux x64、arm64 | `scripts/build.sh linux_x64,linux_arm64` | DEB、Arch 包、AppImage |
 | Windows x64 | `scripts/build.sh windows_x64` | EXE |
 
-使用 Bash 运行脚本。直接运行 `go tool nsgo build` 可构建不附带原生库的开发版。打包时，[构建脚本](../scripts/build-ffmpeg.sh)单独使用 C 工具链编译 FFmpeg 动态库，只启用 H.264 解析和解码，保留画面格式转换。默认使用 4 个编译任务，可用 `FERRY_FFMPEG_JOBS` 调整。
+使用 Bash 运行脚本。直接运行 `go tool nsgo build` 可构建不附带原生库的开发版。打包时，[构建脚本](../scripts/build-ffmpeg.sh)单独使用 C 工具链编译 FFmpeg 动态库，启用 H.264 解析、H.264 和 HEVC 解码，保留画面格式转换。默认使用 4 个编译任务，可用 `FERRY_FFMPEG_JOBS` 调整。
 
 - macOS 打包需安装 Xcode Command Line Tools、Python 3 和 Apple 芯片版 Homebrew 的 GnuTLS（`brew install gnutls`）。
 - Linux 需安装 GCC、Make、`ar`、支持 xz 的 `tar`、`patchelf`，x64 还需要 NASM。跨架构打包时需安装目标平台对应的交叉编译器，例如 `aarch64-linux-gnu-gcc`。
@@ -546,7 +563,8 @@ Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包�
 ## 代码与许可
 
 - [internal/rfb](../internal/rfb) 按 [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143.html) 和 [RFB 扩展规范](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst) 实现握手、认证、画面解码、键鼠和剪贴板。RFB 协议由本仓库使用 Go 独立实现，不依赖外部 RFB 模块或 LibVNCClient。[internal/anontls](../internal/anontls) 仅在使用匿名 TLS 时加载 GnuTLS。
-- [internal/h264](../internal/h264) 按需加载 FFmpeg，通过同一套视频解码器处理 Open H.264 和 KasmVNC 的 AVC 数据。使用 Go 构建标签 `no_h264` 可关闭该功能。
+- [internal/apple](../internal/apple) 处理 Apple 高性能控制、媒体协商、HEVC 分片重组和 macOS 音频播放。
+- [internal/h264](../internal/h264) 按需加载 FFmpeg，处理 Open H.264、KasmVNC 的 AVC 数据及 Apple HEVC 图像。使用 Go 构建标签 `no_h264` 可关闭两种视频解码器。
 - [internal/session](../internal/session) 管理连接、输入和任务队列。[internal/uvft](../internal/uvft) 实现 WinVNC 和 x11vnc 兼容的 UltraVNC File Transfer v2 子集。每条连接按完整报文串行写入。x11vnc 和 LibVNCServer 仅用于服务端互通验证。
 - [internal/app](../internal/app) 负责设备保存、搜索、收藏、最近连接、身份确认和重连策略。[internal/display](../internal/display) 负责帧率调节、画面分块、缩放和坐标换算。以上各包均不依赖 NSGo。
 - [internal/ui/desktop](../internal/ui/desktop) 实现 NSGo 桌面界面，负责窗口、控件、键鼠事件、系统剪贴板、文件选择器和画面绘制。替换框架时，可在 [main.go](../main.go) 中接入新的界面包，复用上述逻辑。

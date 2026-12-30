@@ -101,7 +101,7 @@ func (a AuthMode) allows(method uint32) bool {
 // UsesPassword reports whether this session authenticated with a password.
 func (n Negotiation) UsesPassword() bool {
 	switch n.SecurityType {
-	case secVNC, secApple, secRA2, secRA2_256, secRA2ne, secRA2ne256, subX509VNC, subX509Plain, subTLSVNC, subTLSPlain:
+	case secVNC, secApple, secAppleSRP, secRA2, secRA2_256, secRA2ne, secRA2ne256, subX509VNC, subX509Plain, subTLSVNC, subTLSPlain:
 		return true
 	default:
 		return isMSLogon(n.SecurityType)

@@ -13,24 +13,36 @@ type decoder struct {
 	codec, parser, scale uintptr
 	input, unit          *packet
 	picture              *frame
-	matrix, full         int32
+	matrix, full, format int32
 	codedW, codedH       int32
 	rows                 []byte
 }
 
 func (l *library) newDecoder(w, h int) (Decoder, error) {
-	const codecH264 = 27 // AV_CODEC_ID_H264
+	return l.create(w, h, l.codec, true)
+}
+
+func (l *library) newHEVC(w, h int) (Decoder, error) {
+	return l.create(w, h, l.hevc, false)
+}
+
+func (l *library) create(w, h int, codec uintptr, avc bool) (Decoder, error) {
+	if codec == 0 {
+		return nil, ErrUnavailable
+	}
 	d := &decoder{lib: l, w: int32(w), h: int32(h)}
-	d.codec = l.allocContext(l.codec)
-	d.parser = l.parserInit(codecH264)
+	d.codec = l.allocContext(codec)
+	if avc {
+		d.parser = l.parserInit(27) // AV_CODEC_ID_H264
+	}
 	d.input, d.unit = l.allocPacket(), l.allocPacket()
 	d.picture = l.allocFrame()
 	// Bound allocation before decoding an SPS, allowing for aligned macroblocks.
 	// Frame threading would retain the first picture until another update.
 	limit := int64(max(256, (w+63)&^63)) * int64(max(256, (h+63)&^63))
-	if d.codec == 0 || d.parser == 0 || d.input == nil || d.unit == nil || d.picture == nil ||
+	if d.codec == 0 || avc && d.parser == 0 || d.input == nil || d.unit == nil || d.picture == nil ||
 		l.setInt(d.codec, "max_pixels", limit, 0) < 0 || l.setInt(d.codec, "threads", 1, 0) < 0 ||
-		l.openCodec(d.codec, l.codec, 0) < 0 {
+		l.openCodec(d.codec, codec, 0) < 0 {
 		d.Close()
 		return nil, ErrUnavailable
 	}
@@ -69,6 +81,12 @@ func (d *decoder) Decode(src, dst []byte) error {
 	defer l.unrefPacket(d.input)
 	data := unsafe.Slice(d.input.data, len(src))
 	copy(data, src)
+	if d.parser == 0 {
+		if l.send(d.codec, d.input) < 0 || l.receive(d.codec, d.picture) < 0 {
+			return errFrame
+		}
+		return d.convert(dst)
+	}
 	frames := 0
 	boundary := false
 	for {
@@ -103,8 +121,7 @@ func (d *decoder) Decode(src, dst []byte) error {
 		}
 		data = data[n:]
 	}
-	f := d.picture
-	if frames == 0 || f.width < d.w || f.height < d.h || (f.format != l.yuv420 && f.format != l.yuvj420) {
+	if frames == 0 {
 		return errFrame
 	}
 	return d.convert(dst)
@@ -112,6 +129,15 @@ func (d *decoder) Decode(src, dst []byte) error {
 
 func (d *decoder) convert(dst []byte) error {
 	l, f := d.lib, d.picture
+	if f.width < d.w || f.height < d.h || f.format < 0 {
+		return errFrame
+	}
+	format := l.yuv420
+	if d.parser == 0 && (f.format == l.yuv444 || f.format == l.yuvj444) {
+		format = l.yuv444
+	} else if f.format != l.yuv420 && f.format != l.yuvj420 {
+		return errFrame
+	}
 	var space, colourRange int64
 	l.getInt(d.codec, "colorspace", 0, &space)
 	l.getInt(d.codec, "color_range", 0, &colourRange)
@@ -122,16 +148,17 @@ func (d *decoder) convert(dst []byte) error {
 		matrix = 5 // SWS_CS_DEFAULT
 	}
 	var full int32
-	if colourRange == 2 || f.format == l.yuvj420 {
+	if colourRange == 2 || f.format == l.yuvj420 || f.format == l.yuvj444 {
 		full = 1
 	}
-	if d.scale == 0 || d.matrix != matrix || d.full != full || d.codedW != f.width || d.codedH != f.height {
+	if d.scale == 0 || d.format != format || d.matrix != matrix || d.full != full || d.codedW != f.width || d.codedH != f.height {
 		if d.scale != 0 {
 			l.freeScale(d.scale)
 		}
 		// Convert at decoded size, even for an odd-width RFB crop. Using
 		// the crop width here would change the chroma sampling positions.
-		d.scale = l.getScale(f.width, f.height, l.yuv420, f.width, f.height, l.bgra, 2, 0, 0, 0)
+		d.format = format
+		d.scale = l.getScale(f.width, f.height, format, f.width, f.height, l.bgra, 2, 0, 0, 0)
 		coeff := l.coefficients(matrix)
 		if d.scale == 0 || coeff == 0 || l.setColors(d.scale, coeff, full, coeff, 1, 0, 1<<16, 1<<16) < 0 {
 			return errFrame

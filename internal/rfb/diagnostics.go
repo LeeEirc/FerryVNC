@@ -44,6 +44,8 @@ func failureReason(err error) string {
 		return "需要用户名"
 	case errors.Is(err, ErrAuth):
 		return "登录未通过"
+	case errors.Is(err, errAppleUnavailable):
+		return "高性能模式不可用，尝试标准 VNC"
 	case errors.Is(err, errRetryPlain):
 		return "将重连并尝试其他认证方式"
 	case errors.Is(err, ErrSecurity):
@@ -87,7 +89,7 @@ func (n Negotiation) CanSelectX11VNCFiles() bool {
 // EncryptsDesktop describes the negotiated RFB stream, independent of
 // certificate trust and any external proxy or tunnel.
 func (n Negotiation) EncryptsDesktop() bool {
-	return (RA2Identity{SecurityType: n.SecurityType}).FullEncryption() ||
+	return n.AppleHighPerformance() || (RA2Identity{SecurityType: n.SecurityType}).FullEncryption() ||
 		n.VeNCrypt && n.SecurityType >= subTLSNone && n.SecurityType <= subX509Plain
 }
 
@@ -108,6 +110,8 @@ func SecurityName(code uint32) string {
 		return "UltraVNC"
 	case secVeNCrypt:
 		return "VeNCrypt"
+	case secAppleSRP:
+		return "Apple SRP"
 	case secApple:
 		return "Apple 屏幕共享"
 	case 13:

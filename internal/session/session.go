@@ -38,8 +38,9 @@ type Options struct {
 	PromptUsername func(context.Context) (string, error)
 	// PromptPassword receives the saved credential lookup error, if any.
 	// It runs only on the desktop connection, on a password challenge.
-	PromptPassword    func(context.Context, error) (string, error)
-	RequireTLS, Files bool
+	PromptPassword       func(context.Context, error) (string, error)
+	RequireTLS, Files    bool
+	AppleHighPerformance bool
 	// X11VNCFiles explicitly selects the file dialect of a known x11vnc
 	// server with a standard RFB greeting, independent of its login method.
 	X11VNCFiles bool
@@ -60,6 +61,7 @@ type Options struct {
 }
 
 type Session struct {
+	appleFallback        bool
 	transport            string
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
@@ -133,7 +135,8 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	}
 	quality := opt.Display.InitialQuality()
 	cfg := rfb.Config{
-		InitialQuality: &quality,
+		InitialQuality:       &quality,
+		AppleHighPerformance: opt.AppleHighPerformance, ViewOnly: opt.ViewOnly,
 		QueryEncodings: opt.Display.Quality == display.Auto && opt.Display.Encoding == "",
 		QueueUpdate:    s.queueFrame, AllowCopyRect: s.allowCopyRect,
 		Report: opt.Report, Progress: opt.Progress,
@@ -167,7 +170,13 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 			return opt.User, err
 		}
 	}
+	var storedApple bool
 	cfg.Password = func(n rfb.Negotiation) (string, error) {
+		// A saved SRP password is scoped to that login type. A second
+		// handshake must consult the credential store for its own method.
+		if storedApple && !n.AppleHighPerformance() {
+			opt.Password, storedApple = "", false
+		}
 		if opt.Password != "" {
 			return opt.Password, nil
 		}
@@ -178,6 +187,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 				// Only reuse the credential accepted on this connection. The
 				// background login must not reopen the store or prompt the UI.
 				opt.Password = password
+				storedApple = n.AppleHighPerformance()
 			}
 			if err == nil || opt.PromptPassword == nil || dial.Err() != nil {
 				return password, err
@@ -260,6 +270,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		return nil, err
 	}
 	s.conn = conn
+	s.appleFallback = opt.AppleHighPerformance && !conn.Negotiated().AppleHighPerformance()
 	initial := conn.FrameStats().Requested
 	// Leave unconfigured non-UI consumers unpaced. The viewer sets its
 	// own interval as soon as its window is ready.

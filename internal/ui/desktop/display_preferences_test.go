@@ -26,6 +26,70 @@ func chooseDisplay(t *testing.T, a *nsgotest.App, field, label string) {
 	}
 }
 
+func TestAppleHighPerformanceForm(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("in-memory device list")
+	}
+	var saved []app.Profile
+	a := startUI(t, func(cx *core.Scope) core.Node {
+		c := newDeviceCenter(cx, nil, nil)
+		c.save = func(next []app.Profile) error { saved = next; return nil }
+		return c.view()
+	})
+	const option, hint = "id:apple-high-performance", "id:apple-high-performance-hint"
+	a.Press("id:add-device")
+	a.Type("id:host", "studio.local")
+	a.Press("id:advanced")
+	if a.Find(option).Props.Checked || a.Exists(hint) {
+		t.Fatal("Apple screen sharing must be opt-in")
+	}
+	a.Press(option)
+	if got := a.Find(hint).Text; !strings.Contains(got, "显示器可能变黑") ||
+		!strings.Contains(got, "标准 VNC") || !strings.Contains(got, "macOS") {
+		t.Errorf("incomplete high performance warning %q", got)
+	}
+	a.Press("id:advanced")
+	if !a.Exists("role:button 高级选项 · Apple 高性能") {
+		t.Fatal("collapsed form hid high performance mode")
+	}
+	a.Press("id:update-favorite")
+	if len(saved) != 1 || !saved[0].AppleHighPerformance || saved[0].Display != (display.Preferences{}) {
+		t.Fatal("saving Apple preference changed fallback display settings")
+	}
+	a.Press("role:button studio.local:5900")
+	a.Press("id:detail-connect")
+	if !a.Find(option).Props.Checked {
+		t.Fatal("saved Apple preference was not restored")
+	}
+	a.Press("id:tls")
+	if !strings.Contains(a.Find(hint).Text, "严格 TLS") || !a.Find("id:tls").Props.Checked {
+		t.Fatal("strict TLS must take precedence")
+	}
+	a.Press("id:tls")
+	chooseAuth(t, a, "VNC 密码")
+	if !strings.Contains(a.Find(hint).Text, "自动协商") {
+		t.Fatal("missing authentication compatibility hint")
+	}
+	chooseAuth(t, a, "Apple 屏幕共享")
+	if !strings.Contains(a.Find(hint).Text, "显示器可能变黑") {
+		t.Fatal("Apple screen sharing should be eligible")
+	}
+	a.Press("id:proxy-ssh")
+	if a.Exists(option) {
+		t.Fatal("high performance offered over a proxy")
+	}
+	a.Press("id:proxy-direct")
+	chooseTransport(t, a, "WSS")
+	if a.Exists(option) {
+		t.Fatal("high performance offered over a gateway")
+	}
+	a.Press("id:new")
+	a.Press("id:advanced")
+	if a.Find(option).Props.Checked {
+		t.Fatal("new connection inherited a device's Apple preference")
+	}
+}
+
 func TestDisplayDevice(t *testing.T) {
 	a := startUI(t, func(cx *core.Scope) core.Node {
 		c := newDeviceCenter(cx, nil, nil)

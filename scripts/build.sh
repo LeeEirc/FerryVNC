@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build installers with TurboJPEG, H.264 and native GnuTLS on macOS and Windows.
+# Build installers with TurboJPEG, H.264/HEVC and native GnuTLS on macOS and Windows.
 #   scripts/build.sh                       # current desktop
 #   scripts/build.sh macos_arm64
 #   scripts/build.sh linux_x64,linux_arm64 -version 0.1.0

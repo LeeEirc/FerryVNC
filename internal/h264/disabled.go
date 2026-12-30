@@ -2,4 +2,4 @@
 
 package h264
 
-func load() factory { return nil }
+func load() codecs { return codecs{} }

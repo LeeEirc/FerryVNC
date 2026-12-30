@@ -47,6 +47,7 @@ go test -c -o "$probe/jpeg.test.exe" ./internal/turbojpeg
 grep -q '^--- PASS: TestDecoder ' "$tmp/jpeg.log"
 go test -c -o "$probe/h264.test.exe" ./internal/h264
 FERRY_REQUIRE_FFMPEG=1 "$probe/h264.test.exe" -test.v -test.timeout=60s \
-  -test.run '^Test(BundledFFmpeg|DecoderReferenceFrames)$' | tee "$tmp/h264.log"
+  -test.run '^Test(BundledFFmpeg|DecoderReferenceFrames|HEVC)$' | tee "$tmp/h264.log"
 grep -q '^--- PASS: TestBundledFFmpeg ' "$tmp/h264.log"
+grep -q '^--- PASS: TestHEVC ' "$tmp/h264.log"
 grep -q '^--- PASS: TestDecoderReferenceFrames ' "$tmp/h264.log"

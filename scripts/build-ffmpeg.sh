@@ -44,7 +44,7 @@ compile() (
     --disable-debug --disable-doc --disable-network
     --disable-gpl --disable-nonfree --disable-version3
     --enable-avutil --enable-avcodec --enable-swscale
-    --enable-decoder=h264 --enable-parser=h264
+    --enable-decoder=h264,hevc --enable-parser=h264
   )
   case "$target" in
     macos_arm64)
@@ -76,7 +76,7 @@ compile() (
   # A change of defaults must not silently add formats, parsers or encoders.
   local enabled
   enabled=$(awk '$1 == "#define" && $3 == 1 {print $2}' config_components.h)
-  if [[ $enabled != $'CONFIG_H264_DECODER\nCONFIG_H264_PARSER' ]]; then
+  if [[ $enabled != $'CONFIG_H264_DECODER\nCONFIG_HEVC_DECODER\nCONFIG_H264_PARSER' ]]; then
     echo "Unexpected FFmpeg components: $enabled" >&2
     exit 1
   fi

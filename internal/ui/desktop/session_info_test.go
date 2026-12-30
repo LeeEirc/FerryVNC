@@ -21,6 +21,7 @@ func TestSessionNegotiation(t *testing.T) {
 		{rfb.Negotiation{AdvertisedMajor: 4, AdvertisedMinor: 1, Minor: 8, SecurityType: 5, RA2Subtype: 2}, "RFB 3.8（服务端 4.1）", "RA2 · 仅密码", ""},
 		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 6, Minor: 3, SecurityType: 1, UltraVNC: true}, "RFB 3.3（服务端 3.6）", "无认证", "UltraVNC"},
 		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 7, Minor: 7, SecurityType: 2}, "RFB 3.7", "VNC 密码", ""},
+		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 889, Minor: 889, SecurityType: 36}, "RFB 3.889", "Apple SRP", "Mac 高性能"},
 		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 889, Minor: 8, SecurityType: 30}, "RFB 3.8（服务端 3.889）", "Apple 屏幕共享", "Apple"},
 		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 889, Minor: 8, SecurityType: 2}, "RFB 3.8（服务端 3.889）", "VNC 密码", "Apple"},
 		{rfb.Negotiation{AdvertisedMajor: 3, AdvertisedMinor: 9, Minor: 8, SecurityType: 6}, "RFB 3.8（服务端 3.9）", "RA2ne", ""},

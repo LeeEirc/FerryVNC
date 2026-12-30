@@ -44,7 +44,9 @@ ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fp
 
 Save a [display mode, frame rate limit and preferred encoding](docs/GUIDE.md#画面偏好) per device in Advanced Options. Use More → Encoding and Frame Rate to adjust a live session without reconnecting. Command-line and in-session changes leave the saved device unchanged. The server chooses the actual encoding.
 
-With both quality and encoding set to Auto, FerryVNC tries [H.264](docs/GUIDE.md#h264-视频) during sustained motion across a large area and requests lossless updates when the screen settles. This works with RFB Open H.264 and standalone KasmVNC with AVC software encoding enabled. Desktop installers include a minimal [FFmpeg](https://ffmpeg.org/) software decoder. No separate installation is needed. Conventional VNC encodings remain available if the server does not support video. Apple High Performance Screen Sharing remains unsupported.
+With both quality and encoding set to Auto, FerryVNC tries [H.264](docs/GUIDE.md#h264-视频) during sustained motion across a large area and requests lossless updates when the screen settles. This works with RFB Open H.264 and standalone KasmVNC with AVC software encoding enabled. Desktop installers include a minimal [FFmpeg](https://ffmpeg.org/) software decoder. No separate installation is needed. Conventional VNC encodings remain available if the server does not support video.
+
+[Apple High Performance Screen Sharing](docs/GUIDE.md#apple-高性能屏幕共享) is experimental. Enable it under Advanced options for a direct Mac connection or use `--apple-high-performance`. It uses HEVC video and plays remote audio on macOS. If the server or media path is unavailable at startup, FerryVNC tries standard VNC. The remote display may go dark. Only local interoperability has been tested.
 
 Scripts can set `FERRYVNC_PASSWORD` for one launch. A browser or another app can open a temporary session with `ferryvnc://alice@192.0.2.10:5900`. Links reject embedded passwords and never read passwords from the environment or credential store.
 

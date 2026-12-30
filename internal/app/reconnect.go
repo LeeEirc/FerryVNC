@@ -7,6 +7,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/LeeEirc/FerryVNC/internal/webvnc"
 )
@@ -54,7 +55,18 @@ func (p Profile) ReconnectOptions(s *session.Session, opt session.Options) (sess
 		return session.Options{}, false
 	}
 	opt.RequireTLS = s.Secure()
+	opt.Auth = reconnectAuth(opt, s.Negotiated())
 	return opt, true
+}
+
+// A reconnect may reuse an interactively entered Mac account password.
+// Keep both SRP and its standard Apple fallback (type 30) in the Apple
+// login family even if the next server greeting or security list changes.
+func reconnectAuth(opt session.Options, n rfb.Negotiation) rfb.AuthMode {
+	if opt.Auth == rfb.AuthAuto && (n.AppleHighPerformance() || opt.AppleHighPerformance && n.SecurityType == 30) {
+		return rfb.AuthApple
+	}
+	return opt.Auth
 }
 
 // Restrict retries to transport failures.

@@ -21,6 +21,9 @@ func (info sessionInfo) videoReport(cx *core.Scope, metrics *core.Signal[session
 		return primary
 	}})
 	update := infoRow("更新", core.Text{TestID: "frame-update", ContentFunc: func() string {
+		if metrics.Get().video.AppleHighPerformance {
+			return "SRTP 推送"
+		}
 		if metrics.Get().video.Continuous {
 			return "连续推送"
 		}
@@ -63,6 +66,17 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	status := m.video
 	primary, others := status.Encodings()
 	var lines []string
+	if status.AppleHighPerformance {
+		audio := "未接收"
+		if status.AudioPackets > 0 {
+			audio = "AAC-ELD · 48 kHz 立体声"
+		}
+		lines = append(lines, "HEVC 解码  FFmpeg", "声音  "+audio)
+		return deliveryReport(m, p, lines)
+	}
+	if status.AppleFallback {
+		lines = append(lines, "Mac 高性能不可用，已回退标准 VNC")
+	}
 	if len(others) != 0 {
 		lines = append(lines, "其他编码  "+strings.Join(others, "、"))
 	}
@@ -129,6 +143,11 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 		}
 	}
 	lines = append(lines, "Fence  "+fence, "延迟测量  优先使用 Fence，直连时缺少样本则使用 TCP")
+	return deliveryReport(m, p, lines)
+}
+
+func deliveryReport(m sessionMetrics, p *presentationStats, lines []string) string {
+	status := m.video
 	if m.channels != "" {
 		lines = append(lines, m.channels)
 	}
@@ -144,7 +163,11 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 		lines = append(lines, "帧间隔  P95 "+milliseconds(p95)+" · P99 "+milliseconds(p99))
 	}
 	if status.Bytes > 0 {
-		lines = append(lines, "读取等待  "+milliseconds(status.Receive)+" · 解码合成  "+milliseconds(status.Decode))
+		decode := "解码合成  " + milliseconds(status.Decode)
+		if !status.AppleHighPerformance {
+			decode = "读取等待  " + milliseconds(status.Receive) + " · " + decode
+		}
+		lines = append(lines, decode)
 		if p.count > 0 {
 			lines = append(lines, "渲染提交  "+milliseconds(p.submit)+" · 排队 "+milliseconds(p.wait))
 		}

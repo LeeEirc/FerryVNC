@@ -1,6 +1,35 @@
 # FerryVNC 测试与验收
 
-本文记录 2026-12-25 至 30 日的验收结果。近期改动见[独立下载期间的桌面更新](#独立下载期间的桌面更新)、[设备编辑、快速连接与窗口焦点](#设备编辑快速连接与窗口焦点)、[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+本文记录 2026-12-25 至 30 日的验收结果。近期改动见 [Apple 高性能屏幕共享](#apple-高性能屏幕共享)、[独立下载期间的桌面更新](#独立下载期间的桌面更新)、[设备编辑、快速连接与窗口焦点](#设备编辑快速连接与窗口焦点)、[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
+
+## Apple 高性能屏幕共享
+
+2026-12-30，macOS arm64。FerryVNC 根据 [iShareScreen 的协议说明](https://github.com/renegadelink/iShareScreen/blob/9ab40d3a3151524f954cff9d6239d891197c1705/docs/apple_vnc_rfc.md) 和 [Swipt 的互通行为](https://github.com/swipt-automation/swipt/tree/ac88fcf6d46d5c207829d41defa9fcd0dcc90e50/internal/rfb) 独立实现客户端。测试用独立进程运行 Swipt 服务端，适配器提供自行生成的测试图和静音包。FerryVNC 不依赖这两个项目。以下结果仅覆盖本机回环，未与远端 Mac 的内置屏幕共享服务互通，也未验证实体屏幕变化、真实桌面帧率或音画同步。
+
+| 场景 | 检查结果 |
+| --- | --- |
+| RFB 3.889、Type 36、加密控制和 SRTP | 带竞态检测的一轮约 38.3 秒，解出 1,100 帧 HEVC，音频队列接收 3,436 个包。核对末帧 128 × 64 全部像素，服务端收到了键盘和指针事件 |
+| 1920 × 1080 动态画面 | 用本机测试版随附的 FFmpeg 解码 4:4:4 码流。从首帧到第 120 帧 3.96 秒，中心色块红、蓝各 60 帧，音频 398 包。仅测回环收流和解码 |
+| 不提供声音 | 解出 45 帧，音频包计数为零，画面和输入正常 |
+| 已登录但没有视频首帧 | 非竞态构建约 5.1 秒后自动重连，模拟标准对端确认 3.8 和 Type 30，客户端读到预期的 Raw 像素。模拟器核对标准认证报文格式，Type 30 凭据内容另由 `TestAppleLoginWireFormat` 验证 |
+| 标准 3.8、缺少 Type 36 或禁用 HEVC | TCP 回环收到标准像素，普通 3.8 直接复用首条连接。严格 TLS 不启用 Apple 模式，SRP 认证错误不重试 |
+| 原生窗口 | 核对实际画布尺寸与红色像素，连接信息显示 Apple SRP、HEVC、SRTP 和 AAC-ELD，窗口键鼠事件送达独立服务端 |
+| 音频输出 | macOS 离线解出 480 帧双声道 PCM，只有左声道有测试信号。向默认设备送入静音帧，两轮均回收全部 8 个缓冲区 |
+| 媒体单测 | HEVC 4:2:0 和 4:4:4、四个分带共享参考帧、分片重组、序号回绕、NACK 补包、切换分辨率和密钥、丢弃未通过校验的媒体包 |
+
+在仓库根目录执行以下命令。互通脚本要求单独的 Swipt 工作树，本次使用 `ac88fcf6d46d5c207829d41defa9fcd0dcc90e50`。脚本会在该工作树内临时编译[测试适配器](../scripts/apple-lab/peer.go)，监听 127.0.0.1，使用临时随机密码，退出时清理适配器和服务端进程。Go 首次构建可能需要下载模块。窗口测试使用本机安装的 FFmpeg。动态测试还需带 libx265 的 FFmpeg 命令行工具，脚本在临时目录生成 60 帧动态测试图并循环发送。
+
+```sh
+go test -race -count=1 ./internal/apple/... ./internal/h264 ./internal/rfb ./internal/session ./internal/app
+CGO_ENABLED=0 go test -tags no_h264 -count=1 ./internal/rfb ./internal/session
+FERRY_TEST_AUDIO_DEVICE=1 go test -v -count=1 ./internal/apple/sound
+scripts/build-ffmpeg.sh macos_arm64
+swipt=/path/to/swipt
+CGO_ENABLED=0 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
+GOFLAGS=-race FERRY_LAB_LONG=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
+CGO_ENABLED=0 FERRY_LAB_MOTION=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
+FERRY_LAB_UI=1 scripts/apple-lab/run.sh "$swipt"
+```
 
 ## 首帧与会话内画面设置
 

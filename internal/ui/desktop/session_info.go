@@ -85,6 +85,8 @@ func negotiationDetails(n rfb.Negotiation) (protocol, auth, extension string) {
 		extension = "KasmVNC"
 	case n.UltraVNC || n.MSLogon():
 		extension = "UltraVNC"
+	case n.AppleHighPerformance():
+		extension = "Mac 高性能"
 	case n.AdvertisedMinor == 889 || n.SecurityType == 30:
 		extension = "Apple"
 	}
@@ -133,6 +135,8 @@ func rfbSecurity(s *session.Session, matched bool) string {
 		return "仅登录加密"
 	}
 	switch {
+	case s.Negotiated().AppleHighPerformance():
+		return "Apple 加密控制 · SRTP 音视频"
 	case s.Negotiated().AnonymousTLS():
 		return "TLS（未验证身份）"
 	case s.Negotiated().MSLogon():

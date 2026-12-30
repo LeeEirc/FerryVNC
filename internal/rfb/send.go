@@ -21,10 +21,13 @@ func (c *Conn) sendLocked(msg []byte) error {
 	if c.txErr != nil {
 		return c.txErr
 	}
-	if err := c.nc.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	var writer io.Writer = c.nc
+	if c.apple != nil {
+		writer = c.apple.control
+	} else if err := c.nc.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
 	}
-	n, err := c.nc.Write(msg)
+	n, err := writer.Write(msg)
 	if c.traffic != nil && n > 0 {
 		c.traffic.sent.Add(uint64(n))
 	}
@@ -83,8 +86,8 @@ func (c *Conn) updateRequest(incremental bool) []byte {
 	return c.regionMessage(3, incremental, image.Rectangle{})
 }
 
-func (c *Conn) RequestChanges() error { return c.send(c.updateRequest(true)) }
-func (c *Conn) Refresh() error        { return c.send(c.updateRequest(false)) }
+func (c *Conn) RequestChanges() error { return c.RequestRegion(image.Rectangle{}, true) }
+func (c *Conn) Refresh() error        { return c.RequestRegion(image.Rectangle{}, false) }
 
 // RefreshRegion requests fresh pixels without changing the continuous
 // subscription. A concurrent resize can invalidate the queued rectangle.
@@ -96,6 +99,12 @@ func (c *Conn) RefreshRegion(r image.Rectangle) error {
 func (c *Conn) RequestRegion(r image.Rectangle, incremental bool) error {
 	c.tx.Lock()
 	defer c.tx.Unlock()
+	if c.apple != nil {
+		if !incremental {
+			return c.apple.media.RequestKeyframe()
+		}
+		return nil
+	}
 	return c.sendLocked(c.regionMessage(3, incremental, r))
 }
 

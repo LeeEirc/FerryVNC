@@ -52,22 +52,27 @@ type library struct {
 	setColors    func(uintptr, uintptr, int32, uintptr, int32, int32, int32, int32) int32
 	scale        func(uintptr, **byte, *int32, int32, int32, **byte, *int32) int32
 
-	codec                 uintptr
+	codec, hevc           uintptr
+	yuv444, yuvj444       int32
 	bgra, yuv420, yuvj420 int32
 }
 
 // Bind only a complete, matching trio in one installation directory. Keep
 // successful handles open for the process lifetime, as for TurboJPEG.
-func load() factory {
+func load() codecs {
 	exe, _ := os.Executable()
 	for _, dir := range directories(exe) {
 		for version := 62; version >= 59; version-- {
 			if lib := bind(dir, version); lib != nil {
-				return lib.newDecoder
+				c := codecs{avc: lib.newDecoder}
+				if lib.hevc != 0 {
+					c.hevc = lib.newHEVC
+				}
+				return c
 			}
 		}
 	}
-	return nil
+	return codecs{}
 }
 
 func bind(dir string, version int) *library {
@@ -129,6 +134,15 @@ func bind(dir string, version int) *library {
 		return nil
 	}
 	probe.Close()
+	l.hevc = l.findDecoder("hevc")
+	l.yuv444, l.yuvj444 = l.pixelFormat("yuv444p"), l.pixelFormat("yuvj444p")
+	if l.hevc != 0 {
+		if h, err := l.newHEVC(64, 64); err == nil {
+			h.Close()
+		} else {
+			l.hevc = 0
+		}
+	}
 	handles = nil
 	return &l
 }

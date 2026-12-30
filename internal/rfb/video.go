@@ -126,6 +126,9 @@ func validQuality(q EncodingQuality) bool {
 }
 
 func (c *Conn) SetEncodingQuality(q EncodingQuality) error {
+	if c.apple != nil {
+		return nil
+	}
 	if c.filesOnly || !validQuality(q) {
 		return errors.New("rfb: invalid framebuffer encoding settings")
 	}
@@ -160,9 +163,10 @@ func (r *videoReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-var encodingNames = [...]string{"Raw", "CopyRect", "RRE", "Hextile", "Zlib", "Tight", "Tight JPEG", "ZRLE", "Tight WebP", "Tight QOI", "H.264"}
+var encodingNames = [...]string{"Raw", "CopyRect", "RRE", "Hextile", "Zlib", "Tight", "Tight JPEG", "ZRLE", "Tight WebP", "Tight QOI", "H.264", "HEVC"}
 
 const h264Index = 10
+const hevcIndex = 11
 
 type pixelCounts [len(encodingNames)]uint64
 
@@ -216,6 +220,7 @@ func (s FrameStats) AddAreas(a *video.Areas) {
 	a[video.Tight] += s.latest[5] + s.latest[6] + s.latest[8] + s.latest[9]
 	a[video.ZRLE] += s.latest[7]
 	a[video.H264] += s.latest[h264Index]
+	a[video.HEVC] += s.latest[hevcIndex]
 }
 
 // Encodings returns the largest encoding by area in the last pixel update,

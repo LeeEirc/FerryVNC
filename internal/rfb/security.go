@@ -28,6 +28,7 @@ const (
 	secUltra         = 17
 	secVeNCrypt      = 19
 	secApple         = 30
+	secAppleSRP      = 36
 	secMSLogonII     = 113
 	secMSLogonIII    = 118
 	secMSLogonIV     = 119

@@ -32,4 +32,5 @@ func TestBundledFFmpeg(t *testing.T) {
 		t.Fatalf("cannot load the bundled H.264 decoder from %s", dir)
 	}
 	checkReferenceFrames(t, lib.newDecoder)
+	checkHEVC(t, lib.newHEVC)
 }

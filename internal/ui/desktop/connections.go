@@ -142,6 +142,9 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 		if kind := c.proxy.kind.Get(); kind != "" {
 			label += " · " + proxyName(kind)
 		}
+		if c.directTCP() && c.appleHighPerformance.Get() {
+			label += " · Apple 高性能"
+		}
 		if c.viewOnly.Get() {
 			label += " · 只读"
 		} else if c.files.Get() {
@@ -177,6 +180,7 @@ func (c *deviceCenter) advancedOptions(cx *core.Scope) core.Node {
 		core.Dynamic(c.proxyOptions),
 		core.Show{When: c.isKasmVNC, Then: c.kasmAuthOptions, Else: c.authOptions},
 		c.displayFields(),
+		core.Show{When: c.directTCP, Then: c.applePerformanceOption},
 		core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
 			row(22, toggle("view-only", "只读查看", c.viewOnly, c.busy.Get), toggle("auto-reconnect", "自动重连", c.autoReconnect, c.busy.Get)),
 			core.Show{When: c.autoReconnect.Get, Then: func(*core.Scope) core.Node {

@@ -19,6 +19,9 @@ func validSize(w, h int) bool {
 // Receive processes complete wire messages. A single update can carry both
 // pseudo-rectangles (cursor, screen layout) and changed pixels.
 func (c *Conn) Receive() (Event, error) {
+	if c.apple != nil {
+		return c.apple.receive(c)
+	}
 	for len(c.events) == 0 {
 		kind, err := c.r.ReadByte()
 		if err != nil {

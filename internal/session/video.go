@@ -85,6 +85,9 @@ func (s *Session) allowCopyRect(dst, src image.Rectangle) bool {
 // SetVideoPolicy coalesces rapid menu and controller changes. No login,
 // connection restart, or pixel format change is needed.
 func (s *Session) SetVideoPolicy(q display.Quality, allowPush bool) {
+	if s.conn.Negotiated().AppleHighPerformance() {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.video.desired != q || s.video.allowPush != allowPush {
@@ -267,7 +270,9 @@ func (b videoBatch) send(c *rfb.Conn) error {
 }
 
 type VideoStatus struct {
-	KasmVNC bool
+	KasmVNC                             bool
+	AppleHighPerformance, AppleFallback bool
+	AudioPackets                        uint64
 	rfb.FrameStats
 	Region                                        image.Rectangle
 	RegionFallback                                bool
@@ -284,13 +289,19 @@ type VideoStatus struct {
 // CanTryH264 allows a bounded trial on peers that do not publish a list.
 // The server may encode the whole desktop even for a small dirty region.
 func (v VideoStatus) CanTryH264(size image.Point) bool {
-	return (!v.H264Known || v.H264Supported) && h264.ValidSize(size.X, size.Y) && h264.Available()
+	return !v.AppleHighPerformance && (!v.H264Known || v.H264Supported) && h264.ValidSize(size.X, size.Y) && h264.Available()
 }
 
 func (s *Session) VideoStatus() VideoStatus {
 	status := VideoStatus{FrameStats: s.conn.FrameStats(), KasmVNC: s.conn.Negotiated().KasmVNC}
 	status.H264Supported, status.H264Known = s.conn.H264Support()
+	status.AppleHighPerformance = s.conn.Negotiated().AppleHighPerformance()
+	status.AppleFallback = s.appleFallback
 	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()
+	if status.AppleHighPerformance {
+		status.AudioPackets = s.conn.AppleAudioPackets()
+		status.Preferred = "HEVC"
+	}
 	status.Started = s.conn.UpdatesStarted()
 	status.PendingJPEG = s.conn.PendingJPEG()
 	status.SupportsContinuous, status.SupportsFence = s.conn.UpdateSupport()
