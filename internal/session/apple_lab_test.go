@@ -140,7 +140,20 @@ func TestAppleScreenSharingLab(t *testing.T) {
 			if codec != "HEVC" || st.Preferred != "HEVC" {
 				t.Fatal(codec)
 			}
+			t.Logf("decoder=%s audioUnavailable=%t", st.VideoDecoder, st.AudioUnavailable)
+			if want := os.Getenv("FERRY_LAB_DECODER"); want != "" && st.VideoDecoder != want {
+				t.Fatalf("decoder %s, want %s", st.VideoDecoder, want)
+			}
 			audio := sound.Available() && (mode == "audio" || mode == "motion" || mode == "dual")
+			if audio && os.Getenv("FERRY_TEST_NO_AUDIO_DEVICE") == "1" {
+				if !st.AudioUnavailable {
+					t.Fatal("missing output device not reported")
+				}
+				audio = false
+			}
+			if audio && st.AudioUnavailable {
+				t.Fatal("audio output failed")
+			}
 			if (audio && st.AudioPackets < frames/2) || (!audio && st.AudioPackets != 0) {
 				t.Fatalf("expected audio %t, received %d", audio, st.AudioPackets)
 			}

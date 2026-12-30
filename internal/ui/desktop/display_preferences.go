@@ -65,7 +65,7 @@ func (c *deviceCenter) applePerformanceOption(*core.Scope) core.Node {
 				if auth := c.auth.Get(); c.tls.Get() || auth != rfb.AuthAuto && auth != rfb.AuthApple {
 					return "高性能模式需使用自动协商或 Apple 屏幕共享认证，且不支持严格 TLS。按当前设置将使用标准 VNC。"
 				}
-				return "远端显示器可能变黑。仅 macOS 客户端可播放声音。不支持时自动回退到标准 VNC，标准 Apple 认证不加密画面。"
+				return "远端显示器可能变黑。本机音频不可用时仍可查看画面。高性能模式不可用时自动回退到标准 VNC，标准 Apple 认证不加密画面。"
 			}}
 			return row(12, displays, hint)
 		}},

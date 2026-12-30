@@ -49,7 +49,7 @@ func TestAppleHighPerformanceForm(t *testing.T) {
 		t.Fatal("a new Apple connection must default to a single display")
 	}
 	if got := a.Find(hint).Text; !strings.Contains(got, "显示器可能变黑") ||
-		!strings.Contains(got, "标准 VNC") || !strings.Contains(got, "macOS") {
+		!strings.Contains(got, "标准 VNC") || !strings.Contains(got, "音频不可用") {
 		t.Errorf("incomplete high performance warning %q", got)
 	}
 	chooseDisplay(t, a, "apple-displays", "2 台")

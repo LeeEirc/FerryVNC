@@ -33,6 +33,7 @@ type h264Context struct {
 
 type h264Stream struct {
 	advertised atomic.Bool
+	backend    string // reader only
 	payload    []byte // reader only, never held under mu during socket I/O
 
 	mu       sync.Mutex // Close can race with Receive
@@ -135,7 +136,7 @@ func (s *h264Stream) decode(rect image.Rectangle, screen int, dst []byte) error 
 			ctx.rect = rect
 			copy(s.contexts[i:], s.contexts[i+1:])
 			s.contexts[len(s.contexts)-1] = ctx
-			return ctx.decoder.Decode(s.payload, dst)
+			return s.decodeFrame(ctx.decoder, dst)
 		}
 	}
 	if len(s.contexts) == maxH264Contexts {
@@ -151,7 +152,15 @@ func (s *h264Stream) decode(rect image.Rectangle, screen int, dst []byte) error 
 	}
 	s.contexts = append(s.contexts, h264Context{rect: rect, screen: screen, decoder: dec})
 	s.area += area
-	return dec.Decode(s.payload, dst)
+	return s.decodeFrame(dec, dst)
+}
+
+func (s *h264Stream) decodeFrame(dec h264.Decoder, dst []byte) error {
+	if err := dec.Decode(s.payload, dst); err != nil {
+		return err
+	}
+	s.backend = h264.Backend(dec)
+	return nil
 }
 
 func (c *Conn) readH264(rect image.Rectangle, n, screen int) error {

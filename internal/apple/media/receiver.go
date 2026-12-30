@@ -35,6 +35,8 @@ type streams struct {
 	audioPort, videoPort int
 	offerW, offerH       int
 	generation           uint64
+	stopped              chan struct{}
+	closeOnce            sync.Once
 }
 
 // VideoFormat identifies a decoder configuration. A new generation needs a
@@ -172,7 +174,10 @@ func (r *Receiver) start(audio, video int) ([]byte, error) {
 	if r.current != nil && r.current.cfg.width == 0 {
 		return nil, nil // duplicate announcement while waiting for an answer
 	}
-	s := &streams{offerW: r.width, offerH: r.height, audioPort: audio, videoPort: video}
+	s := &streams{
+		offerW: r.width, offerH: r.height, audioPort: audio, videoPort: video,
+		stopped: make(chan struct{}),
+	}
 	s.video.authFailed, s.audio.authFailed = &r.authFailed, &r.authFailed
 	offer, err := s.offer(r.width, r.height, r.sound)
 	if err != nil {
@@ -211,10 +216,13 @@ func (r *Receiver) start(audio, video int) ([]byte, error) {
 }
 
 func (s *streams) close() {
-	_ = s.video.conn.Close()
-	if s.audio.conn != nil {
-		_ = s.audio.conn.Close()
-	}
+	s.closeOnce.Do(func() {
+		close(s.stopped)
+		_ = s.video.conn.Close()
+		if s.audio.conn != nil {
+			_ = s.audio.conn.Close()
+		}
+	})
 }
 
 func (r *Receiver) Close() {
@@ -312,19 +320,78 @@ func (r *Receiver) Run(ctx context.Context, deliver func(*rtp.Packet, bool) erro
 		if !active {
 			continue
 		}
-		var wg sync.WaitGroup
-		if s.cfg.audioID != 0 {
-			wg.Go(func() { _ = s.audio.receive(true, deliver) })
-		}
-		err := s.video.receive(false, deliver)
-		s.close()
-		wg.Wait()
+		err := s.play(ctx, deliver)
 		r.mu.Lock()
 		r.playing = nil
 		same := s == r.current
 		r.mu.Unlock()
 		if same {
 			return err
+		}
+	}
+}
+
+const maxQueuedPackets = 128 // at most 8 MiB of UDP payloads
+
+// Read, authenticate and reorder the next burst while a picture is decoding.
+// A second limit for small updates allows two pictures' worth of markers
+// across all tiles. A full queue blocks the producer until the decoder catches
+// up or the generation ends, keeping fragments and reference frames in order.
+func (s *streams) play(ctx context.Context, deliver func(*rtp.Packet, bool) error) (err error) {
+	video := make(chan *rtp.Packet, maxQueuedPackets)
+	markers := make(chan struct{}, 2*s.cfg.tiles)
+	enqueue := func(p *rtp.Packet, _ bool) error {
+		if p.Marker {
+			select {
+			case markers <- struct{}{}:
+			case <-s.stopped:
+				return net.ErrClosed
+			}
+		}
+		select {
+		case video <- p:
+			return nil
+		case <-s.stopped:
+			return net.ErrClosed
+		}
+	}
+
+	var wg sync.WaitGroup
+	if s.cfg.audioID != 0 {
+		wg.Go(func() { _ = s.audio.receive(true, deliver) })
+	}
+	var readErr error
+	wg.Go(func() {
+		readErr = s.video.receive(false, enqueue)
+		s.close()
+	})
+	defer func() {
+		s.close()
+		wg.Wait()
+		if err == nil {
+			err = readErr
+		}
+	}()
+	for {
+		select {
+		case <-s.stopped:
+			return nil
+		case p := <-video:
+			// A resize or shutdown may have happened during the last
+			// callback. Discard the backlog even if both cases were ready.
+			select {
+			case <-s.stopped:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			if p.Marker {
+				<-markers
+			}
+			if err := deliver(p, false); err != nil {
+				return err
+			}
 		}
 	}
 }

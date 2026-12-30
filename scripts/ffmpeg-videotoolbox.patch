@@ -1,0 +1,29 @@
+--- a/libavcodec/videotoolbox.c
++++ b/libavcodec/videotoolbox.c
+@@ -845,5 +845,3 @@
+     CFDictionarySetValue(config_info,
+-                         codec_type == kCMVideoCodecType_HEVC ?
+-                            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder :
+-                            kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
++                         kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
+                          kCFBooleanTrue);
+@@ -1026,4 +1024,18 @@
+         return AVERROR_INVALIDDATA;
+-    case 0:
++    case 0: {
++        // Verify every new session, including decoder reconfiguration.
++        CFTypeRef hardware = NULL;
++        int verified;
++        status = VTSessionCopyProperty(videotoolbox->session,
++                                        kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
++                                        NULL, &hardware);
++        verified = status == noErr && hardware == kCFBooleanTrue;
++        if (hardware)
++            CFRelease(hardware);
++        if (!verified) {
++            videotoolbox_stop(avctx);
++            return AVERROR(ENOSYS);
++        }
+         return 0;
++    }
+     default:

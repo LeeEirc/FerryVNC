@@ -5,6 +5,7 @@ package h264
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/ebitengine/purego"
 )
@@ -55,6 +56,8 @@ type library struct {
 	codec, hevc           uintptr
 	yuv444, yuvj444       int32
 	bgra, yuv420, yuvj420 int32
+	nv12, nv24, vuyx      int32
+	hw                    *hardwareLibrary
 }
 
 // Bind only a complete, matching trio in one installation directory. Keep
@@ -76,6 +79,17 @@ func load() codecs {
 }
 
 func bind(dir string, version int) *library {
+	lib := bindVariant(dir, version, "")
+	if lib == nil && runtime.GOOS == "linux" && version == 62 {
+		// Without libva the dynamic loader rejects the accelerated
+		// libraries before we can even probe the device. Try the
+		// independent software trio from the same installation.
+		lib = bindVariant(dir, version, "-sw")
+	}
+	return lib
+}
+
+func bindVariant(dir string, version int, suffix string) *library {
 	var l library
 	parts := []struct {
 		name      string
@@ -105,7 +119,7 @@ func bind(dir string, version int) *library {
 		}
 	}()
 	for _, part := range parts {
-		lib, err := openLibrary(filepath.Join(dir, filename(part.name, part.major)))
+		lib, err := openLibrary(filepath.Join(dir, filename(part.name+suffix, part.major)))
 		if err != nil {
 			return nil
 		}
@@ -142,6 +156,12 @@ func bind(dir string, version int) *library {
 		} else {
 			l.hevc = 0
 		}
+	}
+	// System libraries need only the software API. The bundled FFmpeg 8
+	// also provides a version-matched AVCodecContext setup function.
+	if version == 62 && suffix == "" {
+		l.nv12, l.nv24, l.vuyx = l.pixelFormat("nv12"), l.pixelFormat("nv24"), l.pixelFormat("vuyx")
+		l.hw = bindHardware(handles[0], handles[1])
 	}
 	handles = nil
 	return &l

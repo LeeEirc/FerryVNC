@@ -107,7 +107,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-1 xvfb xauth x11vnc xterm xdotool dbus-x11 fonts-noto-cjk patchelf nasm
+          sudo apt-get install -y libgtk-4-1 xvfb xauth x11vnc xterm xdotool dbus-x11 fonts-noto-cjk patchelf nasm libva-dev libpulse0
       - if: runner.os == 'macOS'
         run: brew install gnutls
       - run: go test -count=1 ./...
@@ -206,9 +206,12 @@ jobs:
               cp build/gnutls/sources.zip "$output/releases/$sources"
               (cd "$output/releases" && sha256sum "$sources" > "$sources.sha256") ;;
             linux_x64)
-              # All four targets use the same unmodified archive and recipe.
+              sources="ferryvnc-$VERSION-fdk-aac-sources.zip"
+              cp build/audio/fdk-aac-sources.zip "$output/releases/$sources"
+              (cd "$output/releases" && sha256sum "$sources" > "$sources.sha256")
+              # Include every local FFmpeg change required to rebuild the libraries.
               sources="ferryvnc-$VERSION-ffmpeg-sources.zip"
-              zip -q -0 "$output/releases/$sources" scripts/build-ffmpeg.sh build/ffmpeg/source.tar.xz
+              zip -q -0 "$output/releases/$sources" scripts/build-ffmpeg.sh scripts/ffmpeg-videotoolbox.patch internal/h264/ffmpeg/ferry_hw.c build/ffmpeg/source.tar.xz
               zip -q -j "$output/releases/$sources" build/ffmpeg/linux_x64/COPYING.LGPLv2.1
               (cd "$output/releases" && sha256sum "$sources" > "$sources.sha256") ;;
           esac
@@ -246,7 +249,7 @@ jobs:
           prefix="ferryvnc-$VERSION"
           assets=()
           for file in "$prefix"-macos-arm64.dmg "$prefix"-windows-x64-setup.exe "$prefix"-windows-gnutls-sources.zip \
-                      "$prefix"-macos-gnutls-sources.zip "$prefix"-ffmpeg-sources.zip \
+                      "$prefix"-macos-gnutls-sources.zip "$prefix"-ffmpeg-sources.zip "$prefix"-fdk-aac-sources.zip \
                       "$prefix"-linux-{x64,arm64}.{deb,pkg.tar.gz,AppImage,AppImage.zsync}; do
             if [[ "$file" == *.dmg || "$file" == *.exe ]]; then
               unsigned="${file%.*}-unsigned.${file##*.}"
@@ -278,5 +281,6 @@ jobs:
             options+=(--prerelease)
           fi
           notes="FerryVNC includes [FFmpeg](https://ffmpeg.org/) libraries under [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)."
-          notes+=" The attached \`$prefix-ffmpeg-sources.zip\` contains the corresponding source and build script."
+          notes+=" The attached \`$prefix-ffmpeg-sources.zip\` contains the corresponding source, changes and build script."
+          notes+=" Windows and Linux include FDK-AAC for Apple Screen Sharing audio. The corresponding sources and packaging files are in \`$prefix-fdk-aac-sources.zip\`."
           gh release create "${options[@]}" --title "FerryVNC $TAG" --notes "$notes" --generate-notes -- "$TAG" "${assets[@]}"

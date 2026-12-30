@@ -45,9 +45,9 @@ ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fp
 
 在设备的「高级选项」中可保存[画面模式、帧率上限和首选编码](docs/GUIDE.md#画面偏好)。连接后可在「更多 → 编码与帧率」中直接调整，无需重新登录。命令行和窗口里的临时设置只影响本次会话，实际编码由服务端选择。
 
-画面模式和首选编码均为自动时，持续大面积变化会触发 [H.264 视频](docs/GUIDE.md#h264-视频)试用，静止后恢复无损画面。支持 RFB Open H.264 和启用 AVC 软件编码的独立 KasmVNC。桌面安装包自带精简版 [FFmpeg](https://ffmpeg.org/) 软件解码库，无需另行安装。服务端不支持时仍可使用常规 VNC 编码。
+画面模式和首选编码均为自动时，持续大面积变化会触发 [H.264 视频](docs/GUIDE.md#h264-视频)试用，静止后恢复无损画面。支持 RFB Open H.264 和启用 AVC 软件编码的独立 KasmVNC。桌面安装包自带 [FFmpeg](https://ffmpeg.org/)。H.264 和 HEVC 优先使用 macOS VideoToolbox、Windows D3D11VA 或 Linux VA-API，设备或格式不支持时自动切换到软件解码。服务端不支持时仍可使用常规 VNC 编码。
 
-Windows、macOS 和 Linux 客户端具备 HEVC 解码能力时，均可直连 Mac 使用实验性的 [Apple 高性能屏幕共享](docs/GUIDE.md#apple-高性能屏幕共享)。目前仅 macOS 客户端可播放远端声音。在「高级选项」中勾选此模式，或指定 `--apple-high-performance`。远端 Mac 的实体屏幕可能变黑。启动时高性能模式不可用会尝试标准 VNC。
+Windows、macOS 和 Linux 客户端具备 HEVC 解码能力时，均可直连 Mac 使用实验性的 [Apple 高性能屏幕共享](docs/GUIDE.md#apple-高性能屏幕共享)。三端均支持此模式下的远端声音。Linux 需使用 PulseAudio 或启用 PulseAudio 兼容服务的 PipeWire。在「高级选项」中勾选此模式，或指定 `--apple-high-performance`。远端 Mac 的实体屏幕可能变黑。启动时高性能模式不可用会尝试标准 VNC。
 
 默认请求一台虚拟显示器。可将「虚拟显示器」设为「2 台」，或加上 `--apple-displays 2`。远端 Mac 返回双屏布局后，即可分窗查看。
 

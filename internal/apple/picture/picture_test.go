@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/binary"
+	"image"
 	"testing"
 
 	"github.com/LeeEirc/FerryVNC/internal/h264"
@@ -258,5 +259,37 @@ func TestHEVC(t *testing.T) {
 				t.Fatalf("strip %d: unexpected BGR %v", strip, got[i:i+3])
 			}
 		}
+	}
+}
+
+func TestPublishSwap(t *testing.T) {
+	d, _ := synthetic(t, 1, 4)
+	raw := push(t, d, single(100, 1, 0, 19, 42))
+	first, changed := d.Publish(nil)
+	if &first[0] != &raw[0] || changed != image.Rect(0, 0, 1, 4) {
+		t.Fatal("copied single band", changed)
+	}
+	push(t, d, single(100, 2, 1, 1, 25))
+	if first[0] != 42 {
+		t.Fatal("mutated visible buffer")
+	}
+	second, _ := d.Publish(first)
+	if second[0] != 25 || &d.screen[0] != &first[0] {
+		t.Fatal("expected buffer reuse")
+	}
+}
+func TestPublishStrips(t *testing.T) {
+	d, _ := synthetic(t, 2, 3)
+	push(t, d, single(100, 1, 0, 19, 10))
+	push(t, d, single(101, 1, 1, 1, 20))
+	dst, changed := d.Publish(nil)
+	if len(dst) != 12 || dst[0] != 10 || dst[11] != 20 || changed != image.Rect(0, 0, 1, 3) {
+		t.Fatal(dst, changed)
+	}
+	dst[0] = 99
+	push(t, d, single(101, 2, 2, 1, 30))
+	next, changed := d.Publish(dst)
+	if &next[0] != &dst[0] || next[0] != 99 || next[11] != 30 || changed != image.Rect(0, 2, 1, 3) {
+		t.Fatal(next, changed)
 	}
 }

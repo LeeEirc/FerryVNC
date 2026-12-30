@@ -4,11 +4,13 @@ package h264
 
 import (
 	"math"
+	"os"
 	"unsafe"
 )
 
 type decoder struct {
 	lib                  *library
+	hw                   *hardwareContext
 	w, h                 int32
 	codec, parser, scale uintptr
 	input, unit          *packet
@@ -19,19 +21,43 @@ type decoder struct {
 }
 
 func (l *library) newDecoder(w, h int) (Decoder, error) {
-	return l.create(w, h, l.codec, true)
+	return l.preferHardware(w, h, l.codec, true)
 }
 
 func (l *library) newHEVC(w, h int) (Decoder, error) {
-	return l.create(w, h, l.hevc, false)
+	return l.preferHardware(w, h, l.hevc, false)
 }
 
-func (l *library) create(w, h int, codec uintptr, avc bool) (Decoder, error) {
+func (l *library) preferHardware(w, h int, codec uintptr, avc bool) (Decoder, error) {
+	software := func() (Decoder, error) {
+		d, err := l.create(w, h, codec, avc, false)
+		if err != nil {
+			return nil, err
+		}
+		return d, nil
+	}
+	// Avoid opening a GPU session for tiny RFB damage rectangles.
+	if l.hw != nil && w >= 128 && h >= 64 && os.Getenv("FERRY_DISABLE_HWACCEL") != "1" {
+		if d, err := l.create(w, h, codec, avc, true); err == nil {
+			return &accelerated{current: d, software: software, avc: avc, pixels: w * h}, nil
+		}
+	}
+	return software()
+}
+
+func (l *library) create(w, h int, codec uintptr, avc, hardware bool) (*decoder, error) {
 	if codec == 0 {
 		return nil, ErrUnavailable
 	}
 	d := &decoder{lib: l, w: int32(w), h: int32(h)}
 	d.codec = l.allocContext(codec)
+	if hardware {
+		var err error
+		if d.hw, err = l.setupHardware(d.codec, codec); err != nil {
+			l.freeContext(&d.codec)
+			return nil, err
+		}
+	}
 	if avc {
 		d.parser = l.parserInit(27) // AV_CODEC_ID_H264
 	}
@@ -63,7 +89,15 @@ func (d *decoder) Close() {
 	l.freePacket(&d.input)
 	l.freeFrame(&d.picture)
 	l.freeContext(&d.codec)
+	d.hw.close()
 	d.rows = nil
+}
+
+func (d *decoder) backendName() string {
+	if d.hw != nil {
+		return d.hw.name()
+	}
+	return "FFmpeg"
 }
 
 // Decode all access units in order but convert only the final picture.
@@ -129,11 +163,20 @@ func (d *decoder) Decode(src, dst []byte) error {
 
 func (d *decoder) convert(dst []byte) error {
 	l, f := d.lib, d.picture
+	if d.hw != nil {
+		var err error
+		f, err = d.hw.download(f)
+		if err != nil {
+			return err
+		}
+	}
 	if f.width < d.w || f.height < d.h || f.format < 0 {
 		return errFrame
 	}
 	format := l.yuv420
-	if d.parser == 0 && (f.format == l.yuv444 || f.format == l.yuvj444) {
+	if d.hw != nil && (f.format == l.nv12 || d.parser == 0 && (f.format == l.nv24 || f.format == l.vuyx)) {
+		format = f.format
+	} else if d.parser == 0 && (f.format == l.yuv444 || f.format == l.yuvj444) {
 		format = l.yuv444
 	} else if f.format != l.yuv420 && f.format != l.yuvj420 {
 		return errFrame

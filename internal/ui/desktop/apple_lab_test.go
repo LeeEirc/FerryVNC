@@ -95,8 +95,12 @@ func TestAppleSessionWindowLab(t *testing.T) {
 		a.Press("id:protocol-diagnostics")
 		a.Press("id:video-details")
 		a.WaitUntil(3*time.Second, func() bool {
+			audio := "AAC-ELD"
+			if os.Getenv("FERRY_TEST_NO_AUDIO_DEVICE") == "1" {
+				audio = "本机音频不可用"
+			}
 			return a.Find("id:frame-encoding").Text == "HEVC" && a.Find("id:frame-update").Text == "SRTP 推送" &&
-				(!sound.Available() || strings.Contains(a.Find("id:frame-report").Text, "AAC-ELD"))
+				(!sound.Available() || strings.Contains(a.Find("id:frame-report").Text, audio))
 		})
 		if screenshots {
 			a.ScrollIntoView("id:frame-report")

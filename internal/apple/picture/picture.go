@@ -5,6 +5,7 @@ package picture
 import (
 	"encoding/binary"
 	"errors"
+	"image"
 
 	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/pion/rtp"
@@ -114,19 +115,20 @@ type frame struct {
 
 // Decoder uses one shared reference history. Bands may reference pictures
 // on other SSRCs and must reach FFmpeg in decoding order. The video reader
-// serializes Push and Close and copies the borrowed pixels before returning.
+// serializes Push, Publish and Close.
 type Decoder struct {
-	base     uint32
-	bound    bool
-	bands    []band
-	codec    h264.Decoder
-	reopen   func() (h264.Decoder, error)
-	pending  map[uint16]frame
-	next     uint16
-	synced   bool
-	seen     uint
-	screen   []byte
-	tileSize int
+	base        uint32
+	bound       bool
+	bands       []band
+	codec       h264.Decoder
+	reopen      func() (h264.Decoder, error)
+	pending     map[uint16]frame
+	next        uint16
+	synced      bool
+	seen, dirty uint
+	width       int
+	screen      []byte
+	tileSize    int
 }
 
 func New(w, h, n int, base uint32) (*Decoder, error) {
@@ -150,7 +152,7 @@ func newDecoder(w, h, n int, base uint32, open func(int, int) (h264.Decoder, err
 	// extend past its visible rows. Reserve room for that padding.
 	size := w * rows * 4
 	return &Decoder{
-		base: base, bound: n > 1 && base != 0, bands: make([]band, n),
+		width: w, base: base, bound: n > 1 && base != 0, bands: make([]band, n),
 		codec: codec, reopen: reopen, pending: make(map[uint16]frame),
 		screen: make([]byte, w*h*4, n*size), tileSize: size,
 	}, nil
@@ -162,10 +164,41 @@ func (d *Decoder) reset() {
 	clear(d.bands)
 	clear(d.pending)
 	d.synced = false
-	d.seen = 0
+	d.seen, d.dirty = 0, 0
 }
 
-// Push returns borrowed BGRX pixels valid until the next Push. On a gap,
+func (d *Decoder) Backend() string { return h264.Backend(d.codec) }
+
+// Publish transfers a completed picture to the display. Call after Push
+// returns pixels, with exclusive access to the previous display buffer.
+// Full frames exchange buffers. For dependent bands, keep a private canvas
+// and copy only modified strips, excluding any padding in the last strip.
+func (d *Decoder) Publish(previous []byte) ([]byte, image.Rectangle) {
+	stride := d.width * 4
+	if len(previous) != len(d.screen) {
+		previous = make([]byte, len(d.screen))
+		d.dirty = (1 << len(d.bands)) - 1
+	}
+	if len(d.bands) == 1 {
+		next := d.screen
+		d.screen = previous
+		return next, image.Rect(0, 0, d.width, len(next)/stride)
+	}
+	var changed image.Rectangle
+	for i := range d.bands {
+		if d.dirty&(1<<i) == 0 {
+			continue
+		}
+		start := i * d.tileSize
+		end := min(start+d.tileSize, len(d.screen))
+		copy(previous[start:end], d.screen[start:end])
+		changed = changed.Union(image.Rect(0, start/stride, d.width, end/stride))
+	}
+	d.dirty = 0
+	return previous, changed
+}
+
+// Push returns borrowed BGRX pixels valid until Publish or the next Push. On a gap,
 // discard incomplete pictures and wait for a fresh random access point.
 func (d *Decoder) Push(p *rtp.Packet) ([]byte, error) {
 	if p.PayloadType != 100 {
@@ -238,7 +271,7 @@ func (d *Decoder) finish(i int, marker bool) ([]byte, error) {
 
 func (d *Decoder) submit(i int, data []byte, don uint16, intra bool) ([]byte, error) {
 	if intra && i == 0 {
-		d.next, d.synced, d.seen = don, true, 0
+		d.next, d.synced, d.seen, d.dirty = don, true, 0, 0
 		// Other bands can finish before the base IDR. Keep only pictures
 		// immediately following it, including across a 16-bit DON wrap.
 		for k := range d.pending {
@@ -279,6 +312,7 @@ func (d *Decoder) submit(i int, data []byte, don uint16, intra bool) ([]byte, er
 			return nil, err
 		}
 		d.seen |= 1 << f.index
+		d.dirty |= 1 << f.index
 		if d.seen == (1<<len(d.bands))-1 {
 			out = d.screen[:len(d.screen):len(d.screen)]
 		}

@@ -205,6 +205,7 @@ type FrameStats struct {
 	Bytes           uint64        // cumulative, pixel updates only
 	Updates         uint64        // fully decoded pixel updates
 	Receive, Decode time.Duration // last pixel update, excluding idle time
+	VideoDecoder    string        // actual backend of the last decoded H.264 or HEVC frame
 	JPEGDecoder     string        // actual backend for the last update containing JPEG
 	JPEGWorkers     int           // peak occupied JPEG slots, including ordered paint waits
 	latest, total   pixelCounts
@@ -296,6 +297,9 @@ func (c *Conn) recordFrame(elapsed time.Duration, pixels pixelCounts) {
 	defer c.video.mu.Unlock()
 	stats := &c.video.stats
 	stats.Updates++
+	if pixels[h264Index] != 0 {
+		stats.VideoDecoder = c.h264.backend
+	}
 	if c.batch.backend != "" {
 		stats.JPEGDecoder, stats.JPEGWorkers = c.batch.backend, max(1, c.batch.peak)
 	}

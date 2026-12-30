@@ -36,19 +36,25 @@ func (h *handshake) canUseApple() bool {
 }
 
 type appleDesktop struct {
-	control *control.Client
-	media   *media.Receiver
-	stop    context.CancelFunc
-	workers sync.WaitGroup
-	ready   chan struct{}
-	failed  chan error
-	packets atomic.Uint64
+	control     *control.Client
+	media       *media.Receiver
+	stop        context.CancelFunc
+	workers     sync.WaitGroup
+	ready       chan struct{}
+	failed      chan error
+	packets     atomic.Uint64
+	audioFailed atomic.Bool
 
 	// The TCP layout and matching UDP pictures can arrive in either order.
 	// These fields and the active screen list share Conn.display.
+	pending    image.Rectangle
 	layoutSize image.Point
 	screens    []Screen
 	changed    chan struct{}
+}
+
+func (c *Conn) AppleAudioUnavailable() bool {
+	return c.apple != nil && c.apple.audioFailed.Load()
 }
 
 func (c *Conn) AppleAudioPackets() uint64 {
@@ -103,7 +109,8 @@ func (h *handshake) openApple() (*Conn, error) {
 	}
 	h.diag.Stage = "Apple 音视频协商"
 	h.cfg.progress("正在等待 HEVC 首帧…")
-	receiver, err := media.New(h.conn, client.Width, client.Height, sound.Available())
+	audio := sound.Available()
+	receiver, err := media.New(h.conn, client.Width, client.Height, audio)
 	if err != nil {
 		return nil, errAppleUnavailable
 	}
@@ -112,6 +119,7 @@ func (h *handshake) openApple() (*Conn, error) {
 		control: client, media: receiver, stop: stop,
 		ready: make(chan struct{}, 1), failed: make(chan error, 2), changed: make(chan struct{}, 1),
 	}
+	a.audioFailed.Store(!audio)
 	c := &Conn{nc: h.conn, apple: a, traffic: h.cfg.Traffic, negotiated: h.negotiated, name: client.Name}
 	c.video.stats.Requested = EncodingQuality{Compression: 6, JPEG: -1}
 	client.OnLayout = c.appleLayout
@@ -247,8 +255,11 @@ func (a *appleDesktop) receive(c *Conn) (Event, error) {
 	case err := <-a.failed:
 		return nil, err
 	case <-a.ready:
-		w, h := c.Size()
-		return UpdateEvent{Rects: []image.Rectangle{image.Rect(0, 0, w, h)}}, nil
+		c.display.Lock()
+		rect := a.pending
+		a.pending = image.Rectangle{}
+		c.display.Unlock()
+		return UpdateEvent{Rects: []image.Rectangle{rect}}, nil
 	}
 }
 
@@ -275,12 +286,15 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 				var err error
 				player, err = sound.New()
 				if err != nil {
+					a.audioFailed.Store(true)
 					return err
 				}
 			}
 			if err := player.Push(pkt.Payload); err != nil {
+				a.audioFailed.Store(true)
 				return err
 			}
+			a.audioFailed.Store(false)
 			a.packets.Add(1)
 			return nil
 		}
@@ -313,12 +327,15 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		}
 		badFrames = 0
 		c.display.Lock()
+		notify := a.pending.Empty()
+		var dirty image.Rectangle
+		c.frame, dirty = dec.Publish(c.frame)
 		if c.width != w || c.height != h {
-			c.frame = make([]byte, len(frame))
+			a.pending = image.Rectangle{}
 			c.width, c.height = w, h
 			c.updateAppleLayout()
 		}
-		copy(c.frame, frame)
+		a.pending = a.pending.Union(dirty)
 		c.display.Unlock()
 		c.video.started.Add(1)
 		c.video.mu.Lock()
@@ -326,11 +343,14 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		s.Bytes += videoBytes
 		s.Updates++
 		s.Decode = time.Since(started)
-		s.latest[hevcIndex] = uint64(w * h)
-		s.total[hevcIndex] += uint64(w * h)
+		s.VideoDecoder = dec.Backend()
+		s.latest[hevcIndex] = uint64(dirty.Dx() * dirty.Dy())
+		s.total[hevcIndex] += s.latest[hevcIndex]
 		c.video.mu.Unlock()
 		videoBytes = 0
-		a.signal()
+		if notify {
+			a.signal()
+		}
 		return nil
 	})
 }

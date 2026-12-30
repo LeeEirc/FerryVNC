@@ -3,7 +3,6 @@
 package sound
 
 import (
-	"encoding/hex"
 	"os"
 	"testing"
 	"time"
@@ -12,15 +11,8 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// The first access unit of a locally synthesized left-channel ramp. Generate
-// 48 kHz signed 16-bit stereo samples ((i%270-135)*33, 0) for one second,
-// run afconvert -f caff -d aacf@48000#480 -c 2 -b 80000, take packet 0.
-// Use only an offline render target; no signal is sent to the sound device.
 func TestOfflineDecode(t *testing.T) {
-	data, err := hex.DecodeString("6ca489314887513cda4e14a514ac16ea22ff41002c4f9f5bde9def35adc92b6494bb399917eddeef23a2f2ba1f972f95a8b3d3ccc8bf6ef7791aea57a8a72a45dbe5ce8d83c0b8d355714df172d8938d45430fa5366ab568d7e94d9aad5a2f54686dcb802e060280002500d2800007167000")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := leftPacket(t)
 	out, err := openOutput()
 	if err != nil {
 		t.Fatal(err)
@@ -71,14 +63,12 @@ func TestDeviceSilence(t *testing.T) {
 	if os.Getenv("FERRY_TEST_AUDIO_DEVICE") != "1" {
 		t.Skip("set FERRY_TEST_AUDIO_DEVICE=1 to exercise default output with silent audio")
 	}
-	// First packet from the same encoder settings as above, using zero PCM.
-	silent := []byte{0, 0x68, 0x34, 0x39, 0x70, 8, 0xc0, 0, 0, 0xe, 0x18, 0, 0x18, 0}
 	out, err := openOutput()
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := out.(*queue)
-	p := start(q)
+	p := startTestOutput(t, q)
 	defer p.Close()
 	for range 2 {
 		for range 30 {

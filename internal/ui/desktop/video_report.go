@@ -65,13 +65,21 @@ func limitReport(fps int, interval, floor time.Duration) string {
 func frameReport(m sessionMetrics, p *presentationStats) string {
 	status := m.video
 	primary, others := status.Encodings()
+	videoDecoder := "FFmpeg"
+	if status.VideoDecoder == "FFmpeg" {
+		videoDecoder += " · 软件"
+	} else if status.VideoDecoder != "" {
+		videoDecoder += " · " + status.VideoDecoder + " 硬件"
+	}
 	var lines []string
 	if status.AppleHighPerformance {
 		audio := "未接收"
-		if status.AudioPackets > 0 {
+		if status.AudioUnavailable {
+			audio = "本机音频不可用"
+		} else if status.AudioPackets > 0 {
 			audio = "AAC-ELD · 48 kHz 立体声"
 		}
-		lines = append(lines, "HEVC 解码  FFmpeg", "声音  "+audio)
+		lines = append(lines, "HEVC 解码  "+videoDecoder, "声音  "+audio)
 		return deliveryReport(m, p, lines)
 	}
 	if status.AppleFallback {
@@ -105,7 +113,7 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 		}
 	}
 	if primary == video.H264.String() || slices.Contains(others, video.H264.String()) {
-		lines = append(lines, "H.264 解码  FFmpeg")
+		lines = append(lines, "H.264 解码  "+videoDecoder)
 	}
 	request := "请求"
 	if status.Requested.Preferred == video.H264 {

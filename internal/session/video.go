@@ -276,6 +276,7 @@ type VideoStatus struct {
 	KasmVNC                             bool
 	AppleHighPerformance, AppleFallback bool
 	AudioPackets                        uint64
+	AudioUnavailable                    bool
 	rfb.FrameStats
 	Region                                        image.Rectangle
 	RegionFallback                                bool
@@ -303,6 +304,7 @@ func (s *Session) VideoStatus() VideoStatus {
 	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()
 	if status.AppleHighPerformance {
 		status.AudioPackets = s.conn.AppleAudioPackets()
+		status.AudioUnavailable = s.conn.AppleAudioUnavailable()
 		status.Preferred = "HEVC"
 	}
 	status.Started = s.conn.UpdatesStarted()

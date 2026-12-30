@@ -18,3 +18,8 @@ build:
   output: dist
   open: false
   targets: [macos_arm64, linux_arm64, linux_x64]
+
+# NSGo attributes the generated native manifest to this module. FDK-AAC's
+# custom license is bundled verbatim, with sources staged by build-audio.py.
+licenses:
+  allow: [github.com/LeeEirc/FerryVNC]

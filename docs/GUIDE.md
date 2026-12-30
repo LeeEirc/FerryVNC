@@ -177,7 +177,7 @@ ferryvnc 'ferryvnc://gateway.example.com/websockify?transport=wss&quality=saver&
 
 ### Apple 高性能屏幕共享
 
-**实验功能，默认关闭。** Windows、macOS 和 Linux 客户端都可使用此模式。已与独立服务端[完成回环测试](TESTING.md#双屏和多屏独立窗口)，尚未与 macOS 内置的屏幕共享服务实机验证。客户端需要 HEVC 解码器，桌面安装包已包含所需的 FFmpeg 库。目前仅 macOS 客户端可播放远端声音。
+**实验功能，默认关闭。** Windows、macOS 和 Linux 客户端都可使用此模式。已与独立服务端[完成回环测试](TESTING.md#双屏和多屏独立窗口)，尚未与 macOS 内置的屏幕共享服务实机验证。客户端需要 HEVC 解码器，桌面安装包已包含所需的 FFmpeg 库。三端均支持此模式下的远端声音。
 
 1. 在远端 Mac 上开启屏幕共享。按 [Apple 的使用说明](https://support.apple.com/zh-cn/guide/mac-help/mchl1883115d/mac)，远端 Mac 需搭载 Apple 芯片并运行 macOS 14 或更高版本。除 RFB 控制连接外，两端还需能通过 UDP 5900 至 5902 通信。**登录远端当前用户的会话可能使实体屏幕变黑**，请先与使用者确认。
 2. 选择 TCP 直连，在「高级选项」中勾选「Apple 高性能屏幕共享（HEVC）」。认证方式选「自动协商」或「Apple 屏幕共享」，输入远端 Mac 的用户名和密码。
@@ -191,9 +191,9 @@ ferryvnc studio.local --username alice --apple-high-performance --apple-displays
 ferryvnc --device "工作室 Mac" --apple-displays 1
 ```
 
-- 通过 RFB 3.889 和 Apple SRP（Type 36）登录，使用加密控制连接协商 SRTP 音视频。FFmpeg 软件解码支持 8 位 SDR HEVC 4:2:0 和 4:4:4。暂不支持 Type 33 或 HDR。
-- macOS 客户端用系统音频队列播放 AAC-ELD-SBR（48 kHz 双声道）。服务端不提供音频、输出设备不可用或使用其他系统的客户端时，视频仍可独立工作。标准 VNC 回退不提供此音频通道。
-- 「连接信息」→「连接诊断」可查看 HEVC 和 SRTP 推送，「性能详情」显示声音状态。普通 VNC 的首选编码只用于标准会话，切换首选编码不会改变已建立的 HEVC 流。
+- 通过 RFB 3.889 和 Apple SRP（Type 36）登录，使用加密控制连接协商 SRTP 音视频。FFmpeg 支持 8 位 SDR HEVC 4:2:0 和 4:4:4。暂不支持 Type 33 或 HDR。
+- 音频使用 AAC-ELD-SBR（48 kHz 双声道），通过本机默认设备播放。macOS 使用系统音频队列，Windows 使用 WASAPI 共享模式，Linux 需要 `libpulse.so.0` 和 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。服务端不提供音频或本机无法播放时，视频和输入仍可独立工作。标准 VNC 回退不提供此音频通道。
+- 「连接信息」→「连接诊断」可查看 HEVC 和 SRTP 推送，「性能详情」会显示实际解码器和声音状态。普通 VNC 的首选编码只用于标准会话，切换首选编码不会改变已建立的 HEVC 流。
 - 使用代理、WebSocket、严格 TLS、其他指定认证方式或缺少 HEVC 解码器时，沿用原连接设置。服务端不支持高性能协商、拒绝媒体或媒体协商后约 5 秒未解出首帧时，会尝试标准 VNC。认证或完整性校验失败时停止，不用其他方式重试登录。
 - 高性能登录成功后再回退，只允许标准 Apple 认证（Type 30）。**标准 Apple 认证不加密桌面画面**，请在可信网络内使用。如需严格校验证书，请继续使用严格 TLS。
 
@@ -211,11 +211,13 @@ ferryvnc 'ferryvnc://alice@desktop.example.com?transport=kasmvnc&quality=smooth&
 
 - TCP 和标准 WS/WSS 网关使用 [RFB Open H.264](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#open-h264-encoding) 编码 50。网关后的 VNC 服务端也需要支持该编码。已通过 [LibVNCServer 实验桌面](../scripts/webvnc-lab/README.md#标准-open-h264-测试) 验证这三种连接。
 - 独立 KasmVNC 使用[自己的视频矩形格式](https://github.com/kasmtech/KasmVNC/blob/v1.5.2/common/rfb/encoders/SoftwareEncoder.cxx)，编码 17。已在 1.5.2 上验证 AVC 软件编码。服务端需安装可用的 FFmpeg 库并启用 `encoding.video_streaming_mode.codec: h264`，详见[实验环境](../scripts/webvnc-lab/README.md#h264-视频测试)。
-- 当前使用 FFmpeg 软件解码，未启用 GPU 硬解。HEVC 仅用于 Apple 高性能屏幕共享。暂不支持 AV1。
+- HEVC 仅用于 Apple 高性能屏幕共享。暂不支持 AV1。
 
 H.264 按低延迟 8 位 YUV 4:2:0 视频流解码。单个视频区域的宽、高上限各为 8192 像素，同一连接最多保留 64 个解码上下文，总面积不超过 16,777,216 像素。Open H.264 单次更新中每个视频区域最多包含 16 MiB 数据和 256 帧。
 
-桌面安装包自带精简版 FFmpeg 8.1.4。客户端通过 purego 按需优先加载包内的 `avcodec`、`avutil` 和 `swscale`，无需安装 FFmpeg 命令行工具。直接用 Go 或 NSGo 构建的开发版可使用同一套 FFmpeg 5 至 8 的动态库及依赖，需包含 H.264 解析器和解码器。使用 Apple 高性能模式还需包含 HEVC 解码器。更换库后请重启客户端。
+H.264 和 HEVC 默认尝试硬件解码。macOS 使用 VideoToolbox，Windows 使用 D3D11VA，Linux 使用 VA-API。Linux 硬解需要可访问的渲染设备和匹配的驱动。显卡支持 HEVC 4:2:0 不代表也支持 4:4:4。设备、驱动或码流格式不支持时自动尝试软件解码。宽度小于 128 或高度小于 64 像素的视频区域直接使用软件解码。排查兼容性问题时，可设置环境变量 `FERRY_DISABLE_HWACCEL=1` 后重启客户端。
+
+桌面安装包自带精简版 FFmpeg 8.1.4。客户端通过 purego 按需优先加载包内的 `avcodec`、`avutil` 和 `swscale`，无需安装 FFmpeg 命令行工具。直接用 Go 或 NSGo 构建的开发版可使用同一套 FFmpeg 5 至 8 的动态库及依赖，需包含 H.264 解析器和解码器。使用 Apple 高性能模式还需包含 HEVC 解码器。硬件解码需要随包编译的 FFmpeg 接口，普通系统库走软件解码。Linux 包另附不依赖 libva 的 `-sw` 软件库。更换库后请重启客户端。
 
 | 系统 | 动态库位置 |
 | --- | --- |
@@ -511,10 +513,12 @@ go tool nsgo dev
 使用 Bash 运行脚本。直接运行 `go tool nsgo build` 可构建不附带原生库的开发版。打包时，[构建脚本](../scripts/build-ffmpeg.sh)单独使用 C 工具链编译 FFmpeg 动态库，启用 H.264 解析、H.264 和 HEVC 解码，保留画面格式转换。默认使用 4 个编译任务，可用 `FERRY_FFMPEG_JOBS` 调整。
 
 - macOS 打包需安装 Xcode Command Line Tools、Python 3 和 Apple 芯片版 Homebrew 的 GnuTLS（`brew install gnutls`）。
-- Linux 需安装 GCC、Make、`ar`、支持 xz 的 `tar`、`patchelf`，x64 还需要 NASM。跨架构打包时需安装目标平台对应的交叉编译器，例如 `aarch64-linux-gnu-gcc`。
+- Linux 需安装 GCC、Make、Python 3、`ar`、支持 xz 的 `tar`、`patchelf`、`pkg-config` 和 VA-API 开发文件（Debian 或 Ubuntu 的 `libva-dev`），x64 还需要 NASM。跨架构打包时需提供目标平台的 VA-API 开发库、pkg-config 配置及交叉编译器，例如 `aarch64-linux-gnu-gcc`。
 - Windows 先在 [MSYS2 UCRT64](https://www.msys2.org/) 中安装 `make diffutils tar xz curl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm`，运行 `scripts/build-ffmpeg.sh windows_x64 > /dev/null`。随后在 Git Bash 中运行表中的打包命令，需要 Python 3 和 `7z` 或 `7zz`。解压 Zstandard 包时优先使用 `zstd`，也可使用支持该格式的 7-Zip。
 
-FFmpeg 动态库使用 [LGPL 2.1 或更高版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)，安装包中的 `THIRD_PARTY_NOTICES.txt` 包含许可文本、源码地址和编译参数。[发布附件](https://github.com/LeeEirc/FerryVNC/releases)中的 `ferryvnc-<版本>-ffmpeg-sources.zip` 提供四个目标共用的原始源码、构建脚本和许可。解压后可在根目录运行 `bash scripts/build-ffmpeg.sh <目标>` 重新生成动态库。
+FFmpeg 动态库使用 [LGPL 2.1 或更高版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)，安装包中的 `THIRD_PARTY_NOTICES.txt` 包含许可文本、源码地址和编译参数。[发布附件](https://github.com/LeeEirc/FerryVNC/releases)中的 `ferryvnc-<版本>-ffmpeg-sources.zip` 提供四个目标共用的原始源码、硬件解码接口、VideoToolbox 补丁、构建脚本和许可。解压后可在根目录运行 `bash scripts/build-ffmpeg.sh <目标>` 重新生成动态库。
+
+Windows 和 Linux 包另附 FDK-AAC 2.0.3，用于 Apple 屏幕共享的音频解码。[音频构建脚本](../scripts/build-audio.py)校验 MSYS2 或 Debian 二进制包和源码，生成 `ferryvnc-<版本>-fdk-aac-sources.zip` 对应的发布内容。完整许可随安装包提供。
 
 [macOS 依赖脚本](../scripts/macos-gnutls.py)收集 GnuTLS 和非系统动态库依赖，改用包内相对路径，由 NSGo 一并签名。在发布构建中设置 `FERRY_MACOS_GNUTLS_SOURCES=1`，生成随附的 `ferryvnc-<版本>-macos-gnutls-sources.zip`。本机可运行 `scripts/test-macos-gnutls.sh dist/FerryVNC-<版本>-macos_arm64` 检查依赖路径和匿名 TLS 握手。
 
@@ -530,7 +534,7 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 
 ## 发布
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、FFmpeg、macOS 与 Windows GnuTLS 源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
+[GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、FFmpeg、FDK-AAC、macOS 与 Windows GnuTLS 源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
 
 - **推送标签** — `v1.2.3`、`1.2.3` 和 `v1.2.3-rc.1` 等版本标签决定构建版本。其他标签沿用 [nsgo.yaml](../nsgo.yaml) 中的版本。预发布版本标记为 **Pre-release**。
 - **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。勾选「仅在 macOS 安装包通过 Developer ID 签名和公证验证后发布」后，签名或公证票据验证未通过会阻止本次发布。默认保留未签名包回退。
@@ -573,7 +577,7 @@ Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包�
 ## 代码与许可
 
 - [internal/rfb](../internal/rfb) 按 [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143.html) 和 [RFB 扩展规范](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst) 实现握手、认证、画面解码、键鼠和剪贴板。RFB 协议由本仓库使用 Go 独立实现，不依赖外部 RFB 模块或 LibVNCClient。[internal/anontls](../internal/anontls) 仅在使用匿名 TLS 时加载 GnuTLS。
-- [internal/apple](../internal/apple) 处理 Apple 高性能控制、媒体协商、HEVC 分片重组和 macOS 音频播放。
+- [internal/apple](../internal/apple) 处理 Apple 高性能控制、媒体协商、HEVC 分片重组和三端音频播放。
 - [internal/h264](../internal/h264) 按需加载 FFmpeg，处理 Open H.264、KasmVNC 的 AVC 数据及 Apple HEVC 图像。使用 Go 构建标签 `no_h264` 可关闭两种视频解码器。
 - [internal/session](../internal/session) 管理连接、输入和任务队列。[internal/uvft](../internal/uvft) 实现 WinVNC 和 x11vnc 兼容的 UltraVNC File Transfer v2 子集。每条连接按完整报文串行写入。x11vnc 和 LibVNCServer 仅用于服务端互通验证。
 - [internal/app](../internal/app) 负责设备保存、搜索、收藏、最近连接、身份确认和重连策略。[internal/display](../internal/display) 负责帧率调节、画面分块、缩放和坐标换算。以上各包均不依赖 NSGo。

@@ -235,3 +235,19 @@ func TestVideoReport(t *testing.T) {
 		}
 	})
 }
+
+func TestVideoReportMedia(t *testing.T) {
+	var m sessionMetrics
+	m.video.AppleHighPerformance = true
+	m.video.VideoDecoder = "D3D11VA"
+	m.video.AudioPackets = 10
+	p := new(presentationStats)
+	if report := frameReport(m, p); !strings.Contains(report, "D3D11VA 硬件") || !strings.Contains(report, "AAC-ELD") {
+		t.Fatal(report)
+	}
+	m.video.VideoDecoder = "FFmpeg"
+	m.video.AudioUnavailable = true
+	if report := frameReport(m, p); !strings.Contains(report, "FFmpeg · 软件") || !strings.Contains(report, "本机音频不可用") || strings.Contains(report, "AAC-ELD") {
+		t.Fatal(report)
+	}
+}

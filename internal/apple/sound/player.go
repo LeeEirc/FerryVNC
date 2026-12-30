@@ -31,17 +31,21 @@ type Player struct {
 }
 
 func New() (*Player, error) {
-	q, err := openOutput()
-	if err != nil {
-		return nil, err
-	}
-	return start(q), nil
+	return start(openOutput)
 }
 
-func start(q output) *Player {
+// Open and dispose on the playback worker. In particular, WASAPI owns a
+// COM apartment on the same OS thread for the lifetime of the player.
+func start(open func() (output, error)) (*Player, error) {
 	p := &Player{pending: make(chan []byte, 4), stop: make(chan struct{}), done: make(chan struct{})}
+	ready := make(chan error, 1)
 	go func() {
 		defer close(p.done)
+		q, err := open()
+		ready <- err
+		if err != nil {
+			return
+		}
 		defer q.close()
 		for {
 			select {
@@ -57,7 +61,10 @@ func start(q output) *Player {
 			}
 		}
 	}()
-	return p
+	if err := <-ready; err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // Push copies a decrypted PT 101 payload. Discard the oldest pending packet

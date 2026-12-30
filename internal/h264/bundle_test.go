@@ -33,4 +33,5 @@ func TestBundledFFmpeg(t *testing.T) {
 	}
 	checkReferenceFrames(t, lib.newDecoder)
 	checkHEVC(t, lib.newHEVC)
+	checkVUYX(t, lib)
 }

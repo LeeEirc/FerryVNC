@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build installers with TurboJPEG, H.264/HEVC and native GnuTLS on macOS and Windows.
+# Build installers with TurboJPEG, H.264/HEVC, Apple audio and native GnuTLS.
 #   scripts/build.sh                       # current desktop
 #   scripts/build.sh macos_arm64
 #   scripts/build.sh linux_x64,linux_arm64 -version 0.1.0
@@ -104,9 +104,12 @@ EOF
   scripts/build-ffmpeg.sh "$target" >> "$manifest"
   if [[ $target == macos_arm64 ]]; then
     python3 scripts/macos-gnutls.py "$dir/gnutls" >> "$manifest"
-  elif [[ $target == windows_x64 ]]; then
-    python=$(command -v python3 || command -v python) || { echo "Windows packaging requires Python 3" >&2; exit 1; }
-    "$python" scripts/windows-gnutls.py "$dir/gnutls" >> "$manifest"
+  else
+    python=$(command -v python3 || command -v python) || { echo "Packaging requires Python 3" >&2; exit 1; }
+    "$python" scripts/build-audio.py "$target" >> "$manifest"
+    if [[ $target == windows_x64 ]]; then
+      "$python" scripts/windows-gnutls.py "$dir/gnutls" >> "$manifest"
+    fi
   fi
 done
 CGO_ENABLED=0 go tool nsgo build -target "$targets" "$@"
