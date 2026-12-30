@@ -73,6 +73,9 @@ jobs:
 
   desktop:
     needs: prepare
+    environment:
+      name: SIGNPANEL_URL
+      deployment: false
     strategy:
       fail-fast: false
       matrix:

@@ -503,7 +503,7 @@ Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包�
 | macOS | `ferryvnc-0.1.0-macos-arm64.dmg` | `ferryvnc-0.1.0-macos-arm64-unsigned.dmg` |
 | Windows | `ferryvnc-0.1.0-windows-x64-setup.exe` | `ferryvnc-0.1.0-windows-x64-setup-unsigned.exe` |
 
-在仓库的 **Settings → Secrets and variables → Actions → Secrets** 中分别添加需要的配置。只为受信任的分支和标签运行发布工作流。请勿将证书私钥、密码或令牌提交到仓库。
+在仓库的 **Settings → Environments → SIGNPANEL_URL → Environment secrets** 中添加 macOS 和 Windows 所需的签名配置。只为受信任的分支和标签运行发布工作流。请勿将证书私钥、密码或令牌提交到仓库。
 
 #### macOS
 
