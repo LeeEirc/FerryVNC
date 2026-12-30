@@ -18,8 +18,8 @@ type Recovery struct {
 	PartialFolder bool
 }
 
-// Recovery is called after the session workers have stopped. A lost rename
-// reply requires a human review and must never turn into a new upload.
+// Recovery snapshots a stopped task, even if the desktop is still connected.
+// A lost rename reply needs human review and must never become a new upload.
 func (t *Task) Recovery() (Recovery, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -51,7 +51,7 @@ func (s *Session) checkRecovery(ctx context.Context, f File) error {
 			return err
 		}
 		if f.Dir != info.IsDir() || !f.Dir && (!info.Mode().IsRegular() || info.Size() != f.Size) {
-			return errors.New("本机源文件类型或大小已改变，请重新选择")
+			return uvft.ErrLocalChanged
 		}
 	} else if err == nil {
 		return uvft.ErrExists
@@ -80,7 +80,7 @@ func (s *Session) checkRecovery(ctx context.Context, f File) error {
 			continue
 		}
 		if e.Dir != f.Dir || !e.Dir && e.Size != f.Size {
-			return errors.New("远端源文件类型或大小已改变，请重新选择")
+			return uvft.ErrRemoteChanged
 		}
 		return nil
 	}

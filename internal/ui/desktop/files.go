@@ -244,11 +244,21 @@ func (p *filePanel) enqueue(f session.File) {
 
 func (p *filePanel) cancel(t *session.Task) {
 	if t.Cancel() {
-		if i := slices.Index(p.tasks, t); i >= 0 {
-			p.tasks = slices.Delete(p.tasks, i, i+1)
-			p.changed()
-		}
+		p.removeTask(t)
 	}
+}
+
+func (p *filePanel) removeTask(t *session.Task) bool {
+	i := slices.Index(p.tasks, t)
+	if i < 0 {
+		return false
+	}
+	p.tasks = slices.Delete(p.tasks, i, i+1)
+	if i < p.firstPending {
+		p.firstPending--
+	}
+	p.changed()
+	return true
 }
 
 func (p *filePanel) queueUpload(dir, local string, size int64, folder bool) {
@@ -678,6 +688,7 @@ func (p *filePanel) transferRate(cx *core.Scope) *core.Signal[taskRate] {
 
 func (p *filePanel) taskView(cx *core.Scope) core.Node {
 	rate := p.transferRate(cx)
+	restart := core.NewSignal[*session.Task](cx, nil)
 	title := core.Text{Class: "text-text", TestID: "tasks", Style: sectionType,
 		ContentFunc: func() string {
 			_ = p.revision.Get()
@@ -713,7 +724,7 @@ func (p *filePanel) taskView(cx *core.Scope) core.Node {
 				}
 				i -= len(p.review.others)
 				if i >= 0 && i < len(p.tasks) {
-					return p.taskRow(p.tasks[len(p.tasks)-1-i], rate)
+					return p.taskRow(p.tasks[len(p.tasks)-1-i], rate, restart.Set)
 				}
 				return nil
 			})
@@ -742,10 +753,10 @@ func (p *filePanel) taskView(cx *core.Scope) core.Node {
 			height = core.Pct(46)
 		}
 		return core.Style{Gap: 8, Height: height, Borders: core.Edges{Top: 1}, Padding: core.Edges{Top: 10}}
-	}, Children: []core.Node{content}}
+	}, Children: []core.Node{content, p.restartDownload(restart)}}
 }
 
-func (p *filePanel) taskRow(t *session.Task, rate *core.Signal[taskRate]) core.Node {
+func (p *filePanel) taskRow(t *session.Task, rate *core.Signal[taskRate], restart func(*session.Task)) core.Node {
 	st := t.Status()
 	direction := "下载"
 	if st.Upload {
@@ -774,6 +785,9 @@ func (p *filePanel) taskRow(t *session.Task, rate *core.Signal[taskRate]) core.N
 		action = iconButton("", "取消排队", lucide.X(), func() { p.cancel(t) })
 	case st.CanCancel:
 		action = iconButton("", "取消", lucide.X(), func() { p.cancel(t) })
+	case st.Interrupted && !st.Upload && p.s.FilesAvailable():
+		action = iconButton("", "恢复下载", lucide.RotateCw(), func() { p.blur(); restart(t) })
+		action.Disabled = p.directoryLocked
 	case (st.State == session.Failed || st.State == session.Canceled) && !st.FolderCreated && p.s.FilesAvailable() && (!st.Upload || p.review.target == ""):
 		action = iconButton("", "重试", lucide.RotateCw(), func() { p.enqueue(st.File) })
 		action.Disabled = p.directoryLocked

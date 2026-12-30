@@ -16,7 +16,7 @@ func TestUltraReservedDownload(t *testing.T) {
 	c := mockClient(t, func(m Message) error { t.Fatal(m); return nil })
 	c.ultra = true
 	for _, name := range []string{"/docs/!UVNCDIR-report.txt", "/[ folder ]"} {
-		if err := c.Download(t.Context(), name, filepath.Join(t.TempDir(), "out"), nil); err == nil {
+		if err := c.Download(t.Context(), name, filepath.Join(t.TempDir(), "out"), nil, nil); err == nil {
 			t.Fatal("requested a reserved archive", name)
 		}
 	}
@@ -100,7 +100,7 @@ func TestUltraUnicodeDirectory(t *testing.T) {
 		}
 		return nil
 	}
-	if err := c.Download(t.Context(), "/"+name+"/文件", filepath.Join(t.TempDir(), "file"), nil); err != nil {
+	if err := c.Download(t.Context(), "/"+name+"/文件", filepath.Join(t.TempDir(), "file"), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -138,7 +138,7 @@ func TestUltraDownloadHeader(t *testing.T) {
 		})
 		c.ultra = true
 		c.Deliver(ev.(Message))
-		if err := c.receive(t.Context(), "C:\\a", io.Discard, nil); err == nil || replied != tc.wantReply || !c.Allowed() {
+		if err := c.receive(t.Context(), "C:\\a", io.Discard, nil, nil); err == nil || replied != tc.wantReply || !c.Allowed() {
 			t.Fatal(tc, err, replied, c.Allowed())
 		}
 	}

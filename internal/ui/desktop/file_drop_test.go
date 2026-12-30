@@ -127,6 +127,29 @@ func TestDropUpload(t *testing.T) {
 	emptyDirectory(t, p, "C:\\")
 }
 
+func TestDropUploadSizeChanged(t *testing.T) {
+	requireDesktopPicker(t)
+	a, p, deliver := dropPanel(t)
+	defer p.Close()
+	local := filepath.Join(t.TempDir(), "log.txt")
+	if err := os.WriteFile(local, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(dropURL(local))
+	a.WaitFor("id:confirm-drop", 3*time.Second)
+	a.WaitFor("text:3 B", 3*time.Second)
+	if err := os.WriteFile(local, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.Press("id:confirm-drop")
+	emptyDirectory(t, p, "C:\\")
+	a.WaitFor("text:本机源文件类型或大小已改变，请重新选择", 3*time.Second)
+	a.WaitFor("text:失败", 3*time.Second)
+	if a.Exists("text:已完成") {
+		t.Fatal("sent an unconfirmed version")
+	}
+}
+
 func TestDropInvalidBatchAndDraft(t *testing.T) {
 	a, p, deliver := dropPanel(t)
 	defer p.Close()

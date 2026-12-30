@@ -13,6 +13,7 @@ import (
 )
 
 var ErrExists = errors.New("已存在同名文件")
+var ErrRemoteChanged = errors.New("远端源文件类型或大小已改变，请重新选择")
 
 const MaxSize = int64(Failure) - 1
 
@@ -56,7 +57,9 @@ func (c *Client) rejectHeader(ctx context.Context, err error) error {
 	return err
 }
 
-func (c *Client) Download(ctx context.Context, remote, local string, progress Progress) error {
+// Download checks a reviewed size, when supplied, before acknowledging the
+// header. A plain directory listing is only a progress estimate.
+func (c *Client) Download(ctx context.Context, remote, local string, expectedSize *int64, progress Progress) error {
 	if !c.allowed {
 		return ErrDisabled
 	}
@@ -89,7 +92,7 @@ func (c *Client) Download(ctx context.Context, remote, local string, progress Pr
 		}
 	}()
 
-	err = c.receive(ctx, name, f, progress)
+	err = c.receive(ctx, name, f, expectedSize, progress)
 	closed := f.Close()
 	if err != nil {
 		return err
@@ -111,7 +114,7 @@ func (c *Client) Download(ctx context.Context, remote, local string, progress Pr
 	return nil
 }
 
-func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progress Progress) error {
+func (c *Client) receive(ctx context.Context, name string, dst io.Writer, expectedSize *int64, progress Progress) error {
 	if err := c.write(ctx, Message{Kind: Request, Size: compressedFlag, Data: []byte(name)}); err != nil {
 		return err
 	}
@@ -127,6 +130,9 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 	}
 	if !matchesHeader(header.Data, name) {
 		return c.stop(c.rejectHeader(ctx, fmt.Errorf("下载文件名不符 %q", header.Data)))
+	}
+	if expectedSize != nil && int64(header.Size) != *expectedSize {
+		return c.rejectHeader(ctx, ErrRemoteChanged)
 	}
 	c.receiving.Store(&ctx)
 	defer c.receiving.Store(nil)

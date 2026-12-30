@@ -15,6 +15,7 @@ import (
 )
 
 var ErrDisabled = errors.New("当前文件传输通道已停用")
+var ErrAccessDenied = errors.New("服务器拒绝文件访问")
 
 const maxDirectoryEntries = 100_000
 
@@ -144,7 +145,7 @@ func (c *Client) write(ctx context.Context, m Message) error {
 		return err
 	}
 	if err := context.Cause(c.life); err != nil {
-		return err
+		return c.stop(err)
 	}
 	if err := c.send(m); err != nil {
 		return c.stop(err)
@@ -193,7 +194,7 @@ func (c *Client) Open(ctx context.Context) error {
 		return err
 	}
 	if m.Size != 1 {
-		return c.stop(errors.New("服务器拒绝文件访问"))
+		return c.stop(ErrAccessDenied)
 	}
 	c.allowed = true
 	return nil

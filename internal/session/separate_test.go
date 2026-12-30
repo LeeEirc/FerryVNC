@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
 	"github.com/LeeEirc/FerryVNC/internal/uvft"
 )
@@ -48,6 +49,70 @@ func wantClosed(t *testing.T, p testpeer.Peer) {
 	t.Helper()
 	if n, err := p.Read(make([]byte, 1)); n != 0 || err != io.EOF {
 		t.Fatalf("expected EOF, read %d bytes, err=%v", n, err)
+	}
+}
+
+func TestDesktopDisconnectBeforeDownloadDial(t *testing.T) {
+	// The main connection has a frame, but the second dial has not
+	// reached the server. A normal EOF must still allow a desktop retry.
+	started := make(chan struct{})
+	first := true
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if first {
+			first = false
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		}
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	s, desktop := connectWith(t, Options{Files: true, SeparateDownloads: true, Dial: dial}, 6)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("missing auxiliary dial")
+	}
+	if !s.DownloadPending() {
+		t.Fatal("auxiliary dial should still be pending")
+	}
+	desktop.Close()
+	select {
+	case <-s.Done():
+	case <-time.After(time.Second):
+		t.Fatal("desktop did not close")
+	}
+	if err := s.Err(); !errors.Is(err, io.EOF) || errors.Is(err, ErrSeparateDownloads) {
+		t.Fatalf("ordinary disconnect attributed to another client: %v", err)
+	}
+}
+
+func TestDesktopProtocolErrorDuringDownloadHandshake(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	first := true
+	s, desktop := connectWith(t, Options{Files: true, SeparateDownloads: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if first {
+				first = false
+				return (&net.Dialer{}).DialContext(ctx, network, address)
+			}
+			return client, nil
+		}}, 6)
+	aux := testpeer.New(t, server)
+	aux.SetDeadline(time.Now().Add(3 * time.Second))
+	aux.Send([]byte("RFB 003.006\n"))
+	aux.Want([]byte("RFB 003.003\n"))
+	// We have two connections, but a bad desktop message is still a
+	// protocol error, not evidence that one client displaced the other.
+	desktop.Send([]byte{99})
+	select {
+	case <-s.Done():
+	case <-time.After(time.Second):
+		t.Fatal("unexpected desktop message ignored")
+	}
+	if err := s.Err(); !errors.Is(err, rfb.ErrProtocol) || errors.Is(err, ErrSeparateDownloads) {
+		t.Fatal(err)
 	}
 }
 

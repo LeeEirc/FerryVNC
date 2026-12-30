@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
@@ -90,6 +91,7 @@ type Session struct {
 	limits               uvft.Limits
 	editTarget, editNote string
 	downloadReady        chan struct{} // nil when sharing, closed after the optional handshake publishes its result
+	downloadHandshake    atomic.Bool   // a second transport is connected and negotiating RFB
 	downloads            *uvft.Client
 	stopDownloads        context.CancelCauseFunc
 	downloading          bool
@@ -333,7 +335,20 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 			return nil
 		}
 	}
+	// A pending dial may still be resolving a host or waiting on a proxy.
+	// Only a connected second viewer could displace the desktop.
+	dial := cfg.Dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		s.downloadHandshake.Store(false) // RFB may redial after negotiation
+		socket, err := dial(ctx, network, address)
+		s.downloadHandshake.Store(err == nil)
+		return socket, err
+	}
 	conn, err := rfb.Dial(ctx, address, &cfg)
+	s.downloadHandshake.Store(false)
 	if err != nil {
 		return
 	}
@@ -621,11 +636,19 @@ func (s *Session) DownloadFallback() bool {
 	return s.downloadReady != nil && !s.DownloadPending() && (s.downloads == nil || s.downloads.Disabled())
 }
 
+func desktopDisconnected(err error) bool {
+	var op *net.OpError
+	var closed *webvnc.CloseError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.As(err, &op) && op.Op == "read" && !op.Timeout() ||
+		errors.As(err, &closed) && closed.Retryable()
+}
+
 func (s *Session) receive() {
 	for {
 		event, err := s.conn.Receive()
 		if err != nil {
-			if s.DownloadPending() {
+			if s.downloadHandshake.Load() && desktopDisconnected(err) {
 				err = fmt.Errorf("%w：%w", ErrSeparateDownloads, err)
 			}
 			s.cancel(err)
@@ -698,6 +721,10 @@ func (s *Session) List(ctx context.Context, dir string) ([]uvft.Entry, error) {
 }
 
 func (s *Session) Download(ctx context.Context, remote, local string, progress uvft.Progress) error {
+	return s.download(ctx, remote, local, nil, progress)
+}
+
+func (s *Session) download(ctx context.Context, remote, local string, expectedSize *int64, progress uvft.Progress) error {
 	if err := s.WaitForDownloads(ctx); err != nil {
 		return err
 	}
@@ -708,7 +735,7 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 	// Unicode paths require an affirmative directory response on that
 	// channel. An auxiliary connection normally has no directory traffic.
 	if s.downloads == nil || s.downloads.Disabled() || s.downloads.CheckPath(remote) != nil {
-		return s.files.Download(ctx, remote, local, progress)
+		return s.files.Download(ctx, remote, local, expectedSize, progress)
 	}
 	if !s.files.Allowed() {
 		return uvft.ErrDisabled
@@ -718,7 +745,7 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 		s.mu.Lock()
 		s.downloading = true
 		s.mu.Unlock()
-		err = s.downloads.Download(ctx, remote, local, progress)
+		err = s.downloads.Download(ctx, remote, local, expectedSize, progress)
 		s.mu.Lock()
 		s.downloading = false
 		// A short transfer can finish before x11vnc starts its rate probe.

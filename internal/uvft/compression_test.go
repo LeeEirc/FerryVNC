@@ -152,7 +152,7 @@ func TestMixedCompressedDownload(t *testing.T) {
 	c.Deliver(Message{Kind: End})
 	dst := filepath.Join(t.TempDir(), "file")
 	var done int64
-	if err := c.Download(t.Context(), "/a", dst, func(n, total int64) { done = n }); err != nil {
+	if err := c.Download(t.Context(), "/a", dst, nil, func(n, total int64) { done = n }); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(dst)
@@ -223,7 +223,7 @@ func TestInvalidCompressedDownloadAborts(t *testing.T) {
 		c.Deliver(Message{Kind: Header, Size: 3, Data: []byte("C:\\a")})
 		c.Deliver(Message{Kind: Block, Size: compressedFlag, Data: payload})
 		dir := t.TempDir()
-		err := c.Download(context.Background(), "/a", filepath.Join(dir, "file"), nil)
+		err := c.Download(context.Background(), "/a", filepath.Join(dir, "file"), nil, nil)
 		files, readErr := os.ReadDir(dir)
 		if err == nil || !aborted || !c.Disabled() || readErr != nil || len(files) != 0 {
 			t.Fatal("invalid block left a file or active transfer", err, files, readErr)

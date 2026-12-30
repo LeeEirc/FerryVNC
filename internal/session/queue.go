@@ -225,10 +225,7 @@ func (t *Task) run() {
 	defer t.mu.Unlock()
 	t.status.CanCancel = false
 	t.status.Err = err
-	// A shared file channel can retire while desktop input is still live.
-	// Keep the interrupted item with the paused queue for the next login.
-	t.status.Interrupted = err != nil && !t.canceledByUser &&
-		(s.ctx.Err() != nil || errors.Is(err, uvft.ErrDisabled) && !s.FilesAvailable())
+	t.status.Interrupted = !t.canceledByUser && s.transferInterrupted(err)
 	switch {
 	case err == nil:
 		t.status.State = Completed
@@ -243,15 +240,32 @@ func (t *Task) run() {
 	}
 }
 
+func (s *Session) transferInterrupted(err error) bool {
+	// A refusal or a changed source needs a new selection. Rejecting a
+	// header on x11vnc also disables that channel, but is not a disconnect.
+	if err == nil || errors.Is(err, uvft.ErrAccessDenied) ||
+		errors.Is(err, uvft.ErrLocalChanged) || errors.Is(err, uvft.ErrRemoteChanged) {
+		return false
+	}
+	// A separate connection can retire while the desktop is still usable.
+	return s.ctx.Err() != nil || errors.Is(err, uvft.ErrDisabled) && (!s.FilesAvailable() || s.DownloadFallback())
+}
+
 func (t *Task) copyFile(file File, progress uvft.Progress) error {
 	if file.Size < 0 || file.Size > uvft.MaxSize {
 		return errors.New("文件长度超出支持范围（0 到 4,294,967,294 字节）")
 	}
 	s := t.session
 	if !file.Upload {
-		return s.Download(t.ctx, file.Remote, file.Local, progress)
+		var expectedSize *int64
+		if file.recheck {
+			expectedSize = &file.Size
+		}
+		return s.download(t.ctx, file.Remote, file.Local, expectedSize, progress)
 	}
-	return s.Upload(t.ctx, file.Local, file.Remote, t.uploadHooks(progress))
+	hooks := t.uploadHooks(progress)
+	hooks.ExpectedSize = &file.Size
+	return s.Upload(t.ctx, file.Local, file.Remote, hooks)
 }
 
 func (t *Task) uploadHooks(progress uvft.Progress) uvft.UploadHooks {

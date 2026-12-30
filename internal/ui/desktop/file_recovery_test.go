@@ -136,6 +136,138 @@ func TestRecoverInterruptedDownload(t *testing.T) {
 	}
 }
 
+func TestRecoverAuxiliaryFolder(t *testing.T) {
+	recoverAuxiliaryFolder(t, false)
+}
+
+func TestRecoverAuxiliaryFolderAfterReconnect(t *testing.T) {
+	recoverAuxiliaryFolder(t, true)
+}
+
+func recoverAuxiliaryFolder(t *testing.T, reconnect bool) {
+	t.Helper()
+	requireDesktopPicker(t)
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:separate-downloads")
+	if reconnect {
+		a.Press("id:auto-reconnect")
+	}
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	aux := testpeer.AcceptInit(t, ln, 6, testpeer.DesktopName)
+	p.SetDeadline(time.Now().Add(25 * time.Second))
+	aux.SetDeadline(time.Now().Add(25 * time.Second))
+	desktopFrame(p)
+	a.WaitFor("id:files", 3*time.Second)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 1, "")
+	list := func(parent bool) {
+		t.Helper()
+		dir, name := "C:\\docs", "a"
+		meta := make([]byte, 44)
+		if parent {
+			dir, name, meta[0] = "C:\\", "docs", 16
+		} else {
+			meta[32] = 3
+		}
+		if got := p.Request(1); got != dir {
+			t.Fatal(got)
+		}
+		p.FT(2, 1, 0, dir)
+		p.FT(2, 1, 0, string(meta)+name)
+		p.FT(2, 0, 0, "")
+	}
+	begin := func(peer testpeer.Peer) {
+		t.Helper()
+		name := peer.Request(3)
+		if name != "C:\\docs\\a" {
+			t.Fatal(name)
+		}
+		peer.FT(4, 0, 3, name)
+		peer.Send([]byte{0, 0, 0, 0})
+		peer.Request(4)
+	}
+	list(true)
+	a.WaitFor("role:button 选择 docs", 3*time.Second)
+	a.Press("role:button 选择 docs")
+	dir := t.TempDir()
+	a.PickDirectories = func(nsgotest.DirectoryPick) []core.Directory { return []core.Directory{{Path: dir}} }
+	a.Press("id:download")
+	list(false)
+	aux.Request(7)
+	aux.FT(14, 0, 1, "")
+	begin(aux)
+	aux.FT(5, 0, 0, "x")
+	aux.Close()
+	a.WaitFor("text:独立下载不可用，后续下载使用桌面连接", 3*time.Second)
+	a.WaitFor("role:button 恢复下载", 3*time.Second)
+	a.Press("role:button 恢复下载")
+	a.WaitFor("id:restart-transfer", 3*time.Second)
+	a.Press("id:cancel-recovery")
+	a.WaitForGone("id:restart-transfer", 3*time.Second)
+	if reconnect {
+		p.Close()
+		a.WaitFor("id:connection-stage", 3*time.Second)
+		p = testpeer.Accept(t, ln, 6)
+		aux = testpeer.AcceptInit(t, ln, 6, testpeer.DesktopName)
+		p.SetDeadline(time.Now().Add(25 * time.Second))
+		aux.SetDeadline(time.Now().Add(25 * time.Second))
+		desktopFrame(p)
+		a.WaitFor("id:open-recovery", 3*time.Second)
+		a.Press("id:open-recovery")
+	} else {
+		a.Press("role:button 恢复下载")
+	}
+	a.WaitFor("id:restart-transfer", 3*time.Second)
+	if got := a.Find("id:recovery-name").Text; got != "docs (2)" {
+		t.Fatal(got)
+	}
+	if !reconnect && nsgotest.Target() != "" {
+		a.Screenshot("file-recovery-folder")
+	}
+	a.Clear("id:recovery-name")
+	a.Type("id:recovery-name", "docs")
+	if !a.Find("id:restart-transfer").Props.Disabled {
+		t.Fatal("would reuse a partial folder")
+	}
+	a.Clear("id:recovery-name")
+	a.Type("id:recovery-name", "again")
+	a.Press("id:restart-transfer")
+	if reconnect {
+		p.Request(7)
+		p.FT(14, 0, 1, "")
+	}
+	list(true) // review the source
+	list(false)
+	dataPeer := p // fallback on the surviving desktop, after explicit consent
+	if reconnect {
+		dataPeer = aux
+		aux.Request(7)
+		aux.FT(14, 0, 1, "")
+	}
+	begin(dataPeer)
+	dataPeer.FT(5, 0, 0, "abc")
+	dataPeer.FT(6, 0, 0, "")
+	a.WaitFor("text:已完成", 3*time.Second)
+	if reconnect {
+		list(true) // first refresh of the new panel
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "again", "a")); err != nil || string(data) != "abc" {
+		t.Fatal(err, string(data))
+	}
+	if entries, err := os.ReadDir(filepath.Join(dir, "docs")); err != nil || len(entries) != 0 {
+		t.Fatal("original folder changed", entries, err)
+	}
+	pressDesktopAction(a, "disconnect")
+	a.WaitFor("id:connect", 3*time.Second)
+	if a.Exists("id:error") {
+		t.Fatal("superseded attempt left a recovery reminder")
+	}
+}
+
 func TestRecoveryTargets(t *testing.T) {
 	for _, up := range []bool{false, true} {
 		f := session.File{Upload: up, Dir: true, Local: filepath.Join(t.TempDir(), "docs"), Remote: "/files/docs"}

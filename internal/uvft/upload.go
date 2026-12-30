@@ -14,6 +14,7 @@ import (
 )
 
 var ErrUnconfirmed = errors.New("结果待确认，请重连后刷新目录，不要直接重传")
+var ErrLocalChanged = errors.New("本机源文件类型或大小已改变，请重新选择")
 
 func (c *Client) Mkdir(ctx context.Context, dir, child string) error {
 	if !c.allowed {
@@ -69,12 +70,15 @@ type PendingUpload struct {
 // UploadHooks run on the transfer worker. Commit atomically closes the
 // cancellation window before the rename is written.
 type UploadHooks struct {
-	Progress  Progress
-	Offered   func(PendingUpload)
-	Rejected  func() // The server explicitly refused the latest offer.
-	Confirm   func()
-	Commit    func(tempPath string) bool
-	Committed func()
+	// ExpectedSize pins a single user-selected file, including an empty
+	// file. Folder scans supply estimates and leave this nil.
+	ExpectedSize *int64
+	Progress     Progress
+	Offered      func(PendingUpload)
+	Rejected     func() // The server explicitly refused the latest offer.
+	Confirm      func()
+	Commit       func(tempPath string) bool
+	Committed    func()
 }
 
 type UploadFile struct {
@@ -266,6 +270,11 @@ func (c *Client) offer(ctx context.Context, file *UploadFile, buf *uploadBuffer,
 	stat, err := f.Stat()
 	if err != nil {
 		return err
+	}
+	// Listing the destination may have taken a long time. Validate the
+	// actual open file before offering a temporary name to the server.
+	if h.ExpectedSize != nil && stat.Size() != *h.ExpectedSize {
+		return ErrLocalChanged
 	}
 	file.size = stat.Size()
 	if !stat.Mode().IsRegular() || !os.SameFile(info, stat) || file.size < 0 || file.size > MaxSize {

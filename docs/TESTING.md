@@ -8,8 +8,10 @@
 
 原生 Mac 窗口验证了辅助连接中断后的回退、桌面被第二次登录挤下线后的单连接重试、会话内更改编码和帧率、取消与重连。测试服务端检查同一连接收到的编码偏好以及自动重连后的第一组编码请求。
 
+独立下载的拨号和握手分别验证。第二次拨号尚未接通时关闭已显示首帧的桌面，保留原始 EOF 和自动重连机会。第二条连接已进入握手时，桌面被断开会提示检查多连接设置，桌面协议错误仍显示原始原因。
+
 ```sh
-go test -race -run '^Test(DownloadDuringAuxiliaryLogin|SeparateDownloadDialFailure|UsernamePromptOnDesktopOnly)$' ./internal/session
+go test -race -run '^Test(DesktopDisconnectBeforeDownloadDial|DesktopProtocolErrorDuringDownloadHandshake|DownloadDuringAuxiliaryLogin|SeparateDownloadDialFailure|UsernamePromptOnDesktopOnly)$' ./internal/session
 go tool nsgo test -target macos -count=1 -run '^Test(SessionDisplay.*|FirstFrameWhileDownloadConnecting|FirstFrameDisplacedByDownload|FrameModeMenu|DisplayFirstFrameAndReconnect|H264SessionWindow)$' ./internal/ui/desktop
 ```
 
@@ -27,9 +29,11 @@ go tool nsgo test -target macos -count=1 -run '^Test(SessionDisplay.*|FirstFrame
 
 无窗口测试通过 NSGo 的 `DropFiles` 分发文件和文件夹。NSGo 0.8.0 的原生测试宿主不提供该操作，Mac 窗口测试在界面线程调用实际面板的拖放回调，再通过原生按钮取消、确认、上传和创建目录。未覆盖从 Finder 拖动鼠标的过程。恢复测试检查中断、排队、切换用户名、主动取消、改名回执丢失、部分文件夹改名以及两个窗口处理同一记录的情况。
 
+单文件回归用例在拖放预览后、本机预检与远端目录返回之间、目录返回与下载文件头之间改变源文件大小。核对上传未创建远端临时文件、下载未写入最终文件且清理了本机临时文件，并分别检查 x11vnc 和 WinVNC 的拒收应答。另用两个文件模拟下载目录时仅独立连接断开，检查已完成文件保留、未完成文件清理。界面用例分别验证在当前桌面恢复和稍后自动重连再恢复，两种方式都要求换用新目录，成功后不再提示旧任务。
+
 ```sh
-go test -race -count=1 -run '^Test(.*Limit.*|Recover.*|Drop.*|Interrupted.*|ReviewAfterReconnect|CanceledUploadReviewAfterReconnect)$' ./internal/uvft ./internal/session ./internal/ui/desktop
-go tool nsgo test -target macos -count=1 -run '^Test(DropUpload|DropInvalidBatchAndDraft|TransferLimitDialog|ApplyLimitDuringDownload|RecoverInterruptedDownload|InterruptedDownloadReminder|RecoveryStaleWindow)$' ./internal/ui/desktop
+go test -race -count=1 -run '^Test(.*Limit.*|Recover.*|Drop.*|Interrupted.*|DownloadReviewedSize|AuxiliaryDownloadNotRecoverable|ReviewAfterReconnect|CanceledUploadReviewAfterReconnect)$' ./internal/uvft ./internal/session ./internal/ui/desktop
+go tool nsgo test -target macos -count=1 -run '^Test(DropUpload|DropUploadSizeChanged|DropInvalidBatchAndDraft|TransferLimitDialog|ApplyLimitDuringDownload|RecoverInterruptedDownload|RecoverAuxiliaryFolder.*|InterruptedDownloadReminder|RecoveryStaleWindow)$' ./internal/ui/desktop
 ```
 
 ## 独立下载期间的桌面更新

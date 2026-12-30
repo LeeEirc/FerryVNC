@@ -42,7 +42,7 @@ func TestTransferLimits(t *testing.T) {
 				return nil
 			}
 			var dst bytes.Buffer
-			if err := c.receive(ctx, "test", &dst, nil); err != nil || dst.Len() != 2*BlockSize || time.Since(before) != 4*time.Second {
+			if err := c.receive(ctx, "test", &dst, nil, nil); err != nil || dst.Len() != 2*BlockSize || time.Since(before) != 4*time.Second {
 				t.Fatal(err, dst.Len(), time.Since(before))
 			}
 			// No lingering wait for an unexpected message outside a transfer.

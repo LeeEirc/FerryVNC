@@ -78,7 +78,7 @@ func TestDownload(t *testing.T) {
 			c.Deliver(Message{Kind: End})
 			dir := t.TempDir()
 			dst := filepath.Join(dir, "local")
-			err := c.Download(t.Context(), "/a,b", dst, nil)
+			err := c.Download(t.Context(), "/a,b", dst, nil, nil)
 			if (err == nil) != tc.ok {
 				t.Fatal(err)
 			}
@@ -96,8 +96,57 @@ func TestDownload(t *testing.T) {
 			if err != nil || string(b) != tc.data {
 				t.Fatal(err, string(b))
 			}
-			if !errors.Is(c.Download(t.Context(), "/a", dst, nil), ErrExists) {
+			if !errors.Is(c.Download(t.Context(), "/a", dst, nil, nil), ErrExists) {
 				t.Fatal("overwrite")
+			}
+		})
+	}
+}
+
+func TestDownloadReviewedSize(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ultra    bool
+		reviewed int64
+		actual   uint32
+	}{
+		{"still empty", false, 0, 0},
+		{"empty file grew", false, 0, 3},
+		{"file shrank", true, 3, 0},
+		{"empty file grew on WinVNC", true, 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []Message
+			c := mockClient(t, func(m Message) error { sent = append(sent, m); return nil })
+			c.ultra = tc.ultra
+			c.Deliver(Message{Kind: Header, Size: tc.actual, Data: []byte("C:\\a")})
+			c.Deliver(Message{Kind: End})
+			dir := t.TempDir()
+			dst := filepath.Join(dir, "a")
+			err := c.Download(t.Context(), "/a", dst, &tc.reviewed, nil)
+			if len(sent) != 2 || sent[0].Kind != Request {
+				t.Fatal(sent)
+			}
+			reply := sent[1]
+			if tc.reviewed == int64(tc.actual) {
+				info, statErr := os.Stat(dst)
+				if err != nil || statErr != nil || info.Size() != 0 || reply.Kind != Header || reply.Size != 0 {
+					t.Fatal(err, statErr, reply)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRemoteChanged) {
+				t.Fatal(err)
+			}
+			if tc.ultra {
+				if reply.Kind != Header || reply.Size != Failure || !c.Allowed() {
+					t.Fatal("WinVNC requires a negative header", reply)
+				}
+			} else if reply.Kind != Abort || !c.Disabled() {
+				t.Fatal("x11vnc requires abort and channel retirement", reply)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatal(files, err)
 			}
 		})
 	}
@@ -119,7 +168,7 @@ func TestDiskAndTimeout(t *testing.T) {
 			c.Deliver(Message{Kind: Header, Size: 3, Data: []byte("a")})
 			c.Deliver(Message{Kind: Block, Data: []byte("a")})
 		}
-		if err := c.receive(t.Context(), "a", fullDisk{}, nil); !errors.Is(err, want) || !aborted || !c.Disabled() {
+		if err := c.receive(t.Context(), "a", fullDisk{}, nil, nil); !errors.Is(err, want) || !aborted || !c.Disabled() {
 			t.Fatal(err)
 		}
 	}
@@ -129,7 +178,7 @@ func TestCommitRace(t *testing.T) {
 	c.Deliver(Message{Kind: Header, Data: []byte("C:\\a")})
 	c.Deliver(Message{Kind: End})
 	dst := filepath.Join(t.TempDir(), "a")
-	err := c.Download(t.Context(), "/a", dst, func(_, _ int64) {
+	err := c.Download(t.Context(), "/a", dst, nil, func(_, _ int64) {
 		if err := os.WriteFile(dst, []byte("before"), 0600); err != nil {
 			t.Fatal(err)
 		}

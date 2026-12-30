@@ -88,6 +88,35 @@ func (v *viewer) recoveryView(key app.Profile, p *filePanel, review *fileReview)
 	return core.Group{reminder, dialog}, acknowledge
 }
 
+// After an auxiliary disconnect the desktop can still transfer files. Use
+// the same destination checks as a reconnect, including partial folders.
+func (p *filePanel) restartDownload(selected *core.Signal[*session.Task]) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		t := selected.Get()
+		if t == nil {
+			return nil
+		}
+		item, ok := t.Recovery()
+		if !ok {
+			return nil
+		}
+		dismiss := func() { selected.Set(nil) }
+		consume := func(f *session.File) {
+			if selected.GetUntracked() != t {
+				return
+			}
+			dismiss()
+			// Supersede this attempt so a later disconnect cannot offer
+			// the same interrupted task again.
+			if p.removeTask(t) && f != nil {
+				p.enqueue(*f)
+			}
+		}
+		return sessionDialog("recovery-dialog", "恢复任务", dismiss,
+			p.recoveryItem(cx, item, 0, 1, nil, dismiss, consume))
+	})
+}
+
 func recoveryTarget(item session.Recovery, name string) (session.File, error) {
 	f := item.File
 	if f.Upload {
@@ -125,12 +154,12 @@ func (p *filePanel) recoveryItem(cx *core.Scope, item session.Recovery, i, count
 	dest := field("recovery-name", "目标名称", draft)
 	dest.Label = "目标名称"
 	dest.Invalid = func() bool { _, err := recoveryTarget(item, draft.Get()); return err != nil }
-	previous := iconButton("recovery-prev", "上一项", lucide.ChevronLeft(), func() { selectItem(i - 1) })
-	next := iconButton("recovery-next", "下一项", lucide.ChevronRight(), func() { selectItem(i + 1) })
-	previous.Disabled = func() bool { return i == 0 }
-	next.Disabled = func() bool { return i+1 >= count }
 	title := row(6, text(direction, 14, ink), core.View{Style: grow}, text(fmt.Sprintf("已传 %s / %s", byteSize(item.Done), byteSize(item.Size)), 12, muted))
 	if count > 1 {
+		previous := iconButton("recovery-prev", "上一项", lucide.ChevronLeft(), func() { selectItem(i - 1) })
+		next := iconButton("recovery-next", "下一项", lucide.ChevronRight(), func() { selectItem(i + 1) })
+		previous.Disabled = func() bool { return i == 0 }
+		next.Disabled = func() bool { return i+1 >= count }
 		title.Children = append(title.Children, previous, text(fmt.Sprintf("%d / %d", i+1, count), 12, ink), next)
 	}
 	disabled := func() bool {
