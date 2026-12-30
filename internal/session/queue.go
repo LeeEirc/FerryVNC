@@ -167,13 +167,29 @@ func (t *Task) run() {
 	file := t.status.File
 	t.mu.Unlock()
 	s.notify()
-	var last time.Time
+	var notifyAt time.Time
+	var pending *time.Timer
 	progress := func(done, total int64) {
 		t.mu.Lock()
 		t.status.Done, t.status.Size = done, total
 		t.mu.Unlock()
-		if time.Since(last) >= 100*time.Millisecond {
-			last = time.Now()
+		// A burst can stop between ticks. Schedule one trailing update so
+		// the UI sees the latest progress even if no more blocks arrive.
+		const interval = 100 * time.Millisecond
+		now := time.Now()
+		if now.Before(notifyAt) {
+			return
+		}
+		if now.Sub(notifyAt) >= interval {
+			notifyAt = now
+			s.notify()
+			return
+		}
+		notifyAt = notifyAt.Add(interval)
+		if pending == nil {
+			pending = time.AfterFunc(time.Until(notifyAt), s.notify)
+		} else if pending.Reset(time.Until(notifyAt)) {
+			// The previous deadline passed before the timer ran.
 			s.notify()
 		}
 	}
@@ -182,6 +198,9 @@ func (t *Task) run() {
 		err = t.copyFolder(file, progress)
 	} else {
 		err = t.copyFile(file, progress)
+	}
+	if pending != nil {
+		pending.Stop()
 	}
 
 	t.mu.Lock()

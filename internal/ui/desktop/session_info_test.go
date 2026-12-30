@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -219,6 +220,70 @@ func TestSessionMetrics(t *testing.T) {
 	// The peer should have received no traffic from sampling.
 	pressDesktopAction(a, "refresh-screen")
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+}
+
+func TestSeparateDownloadMetrics(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses a simulated file picker and clock")
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:separate-downloads")
+	a.Press("id:connect")
+	main := testpeer.Accept(t, ln, 6)
+	aux := testpeer.AcceptInit(t, ln, 6, testpeer.DesktopName)
+	a.WaitFor("id:files", 3*time.Second)
+	a.Press("id:files")
+	main.Request(7)
+	main.FT(14, 0, 1, "")
+	listReport(main, 200)
+	a.WaitFor("role:button report", 3*time.Second)
+	a.Press("role:button report")
+	dst := filepath.Join(t.TempDir(), "report")
+	a.SaveFile = func(nsgotest.FileSave) string { return dst }
+	a.Press("id:download")
+	aux.Request(7)
+	aux.FT(14, 0, 1, "")
+	aux.Request(3)
+	aux.FT(4, 0, 200, "C:\\report")
+	aux.Send([]byte{0, 0, 0, 0})
+	aux.Request(4)
+	a.Press("id:close-files")
+	a.WaitFor("id:file-activity", 2*time.Second)
+	aux.FT(5, 0, 0, strings.Repeat("a", 100))
+	// The first burst may stop before the next progress interval.
+	a.WaitFor("text:下载中 50%", 2*time.Second)
+	a.Press("id:session-info")
+	a.Press("id:protocol-diagnostics")
+	a.Press("id:video-details")
+	report := func() string { return a.Find("id:frame-report").Text }
+	if strings.Contains(report(), "独立下载") {
+		t.Fatal("reported rates before first sample")
+	}
+	// 20 bytes on the desktop and a 100-byte block plus two 12-byte
+	// headers on the independent connection. The summary includes both.
+	desktopFrame(main)
+	waitForPeerFrame(a)
+	aux.FT(5, 0, 0, strings.Repeat("b", 100))
+	aux.FT(6, 0, 0, "")
+	a.WaitForGone("id:file-activity", 2*time.Second)
+	a.Advance(1050 * time.Millisecond)
+	if !strings.Contains(report(), "桌面连接  ↓ 20 B/s · ↑ 10 B/s\n独立下载  ↓ 124 B/s · ↑ 0 B/s") {
+		t.Fatal("unexpected channel rates", report())
+	}
+	a.Press("id:protocol-diagnostics")
+	if got := a.Find("id:download-rate").Text; got != "144 B/s" {
+		t.Fatal("unexpected aggregate download rate", got)
+	}
+	aux.Close()
+	a.WaitFor("text:共用桌面连接", 2*time.Second)
+	a.Advance(1050 * time.Millisecond)
+	a.Press("id:protocol-diagnostics")
+	a.Press("id:video-details")
+	if !strings.Contains(report(), "独立下载  已回退到桌面连接") || strings.Contains(report(), "独立下载  ↓") {
+		t.Fatal("stale rates after fallback", report())
+	}
 }
 
 func TestFormatRate(t *testing.T) {

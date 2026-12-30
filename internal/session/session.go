@@ -60,7 +60,8 @@ type Session struct {
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
 	conn                 *rfb.Conn
-	traffic              rfb.Traffic
+	desktopTraffic       rfb.Traffic
+	downloadTraffic      rfb.Traffic
 	temporaryTrust       bool
 	viewOnly             bool
 	workers              sync.WaitGroup
@@ -96,7 +97,8 @@ type Session struct {
 	requestPacer         display.Pacer // guarded by dispatch
 	answerProbe          func()
 	probeTimer           *time.Timer
-	probeUntil           time.Time
+	probeDue             time.Time // deadline of the input that armed the timer
+	probeUntil           time.Time // grace period after the download finishes
 	slot                 chan struct{}
 	pending              []*Task
 	queued, changed      chan struct{}
@@ -127,7 +129,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		InitialQuality: &quality,
 		QueueUpdate:    s.queueFrame, AllowCopyRect: s.allowCopyRect,
 		Report: opt.Report, Progress: opt.Progress,
-		Traffic: &s.traffic,
+		Traffic: &s.desktopTraffic,
 		Auth:    opt.Auth,
 		TLS:     opt.TLS,
 		Dial:    opt.Dial, User: opt.User, RequireTLS: opt.RequireTLS, CertificatePin: opt.CertificatePin,
@@ -304,6 +306,7 @@ func (s *Session) readFileMessage(typ byte, r io.Reader) (rfb.Event, error) {
 // backlog off the desktop socket, without retaining credentials for redials.
 func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Config) {
 	cfg.NoFramebuffer = true
+	cfg.Traffic = &s.downloadTraffic
 	// A one-time certificate pin already requires TLS and verifies the
 	// exact leaf. Preserve strict PKI checks when the caller required them.
 	if s.conn.Secure() && cfg.CertificatePin == nil {
@@ -360,8 +363,23 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 	})
 }
 
+// ChannelTraffic counts RFB bytes on a connection, including control messages.
+type ChannelTraffic struct{ Received, Sent uint64 }
+
+// TrafficByChannel keeps the final counters after a download connection closes.
+// A transfer on the desktop connection always contributes to desktop traffic.
+func (s *Session) TrafficByChannel() (desktop, download ChannelTraffic) {
+	desktop.Received, desktop.Sent = s.desktopTraffic.Bytes()
+	download.Received, download.Sent = s.downloadTraffic.Bytes()
+	return desktop, download
+}
+
 // Traffic includes the desktop and any separate file download stream.
-func (s *Session) Traffic() (received, sent uint64)     { return s.traffic.Bytes() }
+func (s *Session) Traffic() (received, sent uint64) {
+	desktop, download := s.TrafficByChannel()
+	return desktop.Received + download.Received, desktop.Sent + download.Sent
+}
+
 func (s *Session) FenceRTT() (time.Duration, bool)      { return s.conn.FenceRTT() }
 func (s *Session) TCPRTT() (time.Duration, bool)        { return s.conn.TCPRTT() }
 func (s *Session) Negotiated() rfb.Negotiation          { return s.conn.Negotiated() }
@@ -444,18 +462,42 @@ func (s *Session) invalidate(update rfb.UpdateEvent, pixels bool) {
 		s.pendingCost.Receive += stats.Receive
 		s.pendingCost.Decode += stats.Decode
 	}
-	// Keep a fired timer in place so we probe at most once per connection.
-	if len(rects) > 0 && s.probeTimer != nil && s.probeTimer.Stop() {
-		s.probeTimer = nil
-	}
-	if len(rects) > 0 && !s.downloading {
-		s.answerProbe = nil
+	if len(rects) > 0 && s.answerProbe != nil {
+		s.noteDownloadFrame(rects, pixels)
 	}
 	s.damage = appendDamage(s.damage, rects)
 	s.mu.Unlock()
 	select {
 	case s.frames <- struct{}{}:
 	default:
+	}
+}
+
+// Called with mu held, only after a valid x11vnc download header.
+func (s *Session) noteDownloadFrame(rects []image.Rectangle, pixels bool) {
+	// x11vnc's rates.c marks this exact rectangle while waiting for the
+	// file connection to request pixels. A queued desktop frame can arrive
+	// just before it and cancel the timer. Keep the original input deadline
+	// in either order. A marker alone never initiates a probe.
+	if pixels && len(rects) == 1 && rects[0] == image.Rect(0, 0, 16, 16) {
+		if wait := time.Until(s.probeDue); s.probeTimer == nil && wait > 0 {
+			s.probeTimer = time.AfterFunc(wait, s.answerProbe)
+		}
+		return
+	}
+	s.stopDownloadProbe()
+}
+
+// Called with mu held. A download in progress may still need to answer
+// a measurement immediately following this frame.
+func (s *Session) stopDownloadProbe() {
+	// Keep a fired timer in place so we probe at most once per connection.
+	if s.probeTimer != nil && s.probeTimer.Stop() {
+		s.probeTimer = nil
+	}
+	if !s.downloading {
+		s.answerProbe = nil
+		s.probeDue = time.Time{}
 	}
 }
 
@@ -634,7 +676,7 @@ func (s *Session) Download(ctx context.Context, remote, local string, progress u
 		// Allow one last input until pixels resume, never after a long idle.
 		s.probeUntil = time.Now().Add(time.Second)
 		if err != nil {
-			s.answerProbe = nil
+			s.stopDownloadProbe()
 		}
 		s.mu.Unlock()
 	}

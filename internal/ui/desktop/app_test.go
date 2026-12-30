@@ -12,6 +12,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/config"
 	"github.com/LeeEirc/FerryVNC/internal/display"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	_ "github.com/nsgo-dev/nsgo" // Link the native test host.
 	"github.com/nsgo-dev/nsgo/core"
@@ -239,19 +240,26 @@ func TestX11VNCDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	separate := os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1"
+	var reports []rfb.Diagnostics
 	s, err := session.Dial(t.Context(), addr, session.Options{
 		Files: true, Password: strings.TrimRight(string(pw), "\n\r"),
-		SeparateDownloads: os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1",
+		SeparateDownloads: separate,
+		Report:            func(d rfb.Diagnostics) { reports = append(reports, d) },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if separate && s.DownloadFallback() {
+		t.Fatal("expected a separate download connection")
+	}
 	var panel *filePanel
 	a := startUI(t, func(cx *core.Scope) core.Node {
 		v := newViewer(cx)
 		v.active.Set(activeDesktop{session: s})
-		node := v.desktop(cx, s, app.Profile{Host: "localhost", Port: "5900", Files: true})
+		v.diagnostic.Set(formatDiagnostic(reports, rfb.AuthAuto, false))
+		node := v.desktop(cx, s, app.Profile{Host: "localhost", Port: "5900", Files: true, SeparateDownloads: separate})
 		panel = v.panel
 		return node
 	})

@@ -31,7 +31,9 @@ func (s *Session) enqueue(e input) error {
 	// x11vnc may still be measuring the auxiliary connection after a
 	// download finishes. Normal file transfers can delay scans by 500 ms.
 	if e.edge && s.answerProbe != nil && s.probeTimer == nil && (s.downloading || time.Now().Before(s.probeUntil)) {
-		s.probeTimer = time.AfterFunc(550*time.Millisecond, s.answerProbe)
+		const delay = 550 * time.Millisecond
+		s.probeDue = time.Now().Add(delay)
+		s.probeTimer = time.AfterFunc(delay, s.answerProbe)
 	}
 	n := len(s.input)
 	if e.move && n > 0 && s.input[n-1].move && s.input[n-1].buttons == e.buttons {

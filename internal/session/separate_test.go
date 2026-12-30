@@ -320,6 +320,10 @@ func TestTrafficIncludesSeparateDownload(t *testing.T) {
 	if beforeRX < 20 || beforeTX < 10 {
 		t.Fatal("missing desktop traffic")
 	}
+	main, aux := s.TrafficByChannel()
+	if main.Received != beforeRX || main.Sent != beforeTX || aux != (ChannelTraffic{}) {
+		t.Fatalf("desktop traffic counted on the wrong connection: %v %v", main, aux)
+	}
 	done := make(chan error, 1)
 	dst := filepath.Join(t.TempDir(), "a")
 	go func() { done <- s.Download(t.Context(), "/a", dst, nil) }()
@@ -330,7 +334,11 @@ func TestTrafficIncludesSeparateDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The desktop channel was idle throughout the transfer.
-	if rx, tx := s.Traffic(); rx-beforeRX < 2048 || tx <= beforeTX {
-		t.Fatalf("missing file traffic: received %d, sent %d", rx-beforeRX, tx-beforeTX)
+	after, aux := s.TrafficByChannel()
+	if after != main || aux.Received < 2048 || aux.Sent == 0 {
+		t.Fatalf("incorrect separate transfer counters: %v %v", after, aux)
+	}
+	if rx, tx := s.Traffic(); rx != main.Received+aux.Received || tx != main.Sent+aux.Sent {
+		t.Fatalf("incorrect total traffic: received %d, sent %d", rx, tx)
 	}
 }

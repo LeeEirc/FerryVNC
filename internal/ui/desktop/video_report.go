@@ -129,6 +129,9 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 		}
 	}
 	lines = append(lines, "Fence  "+fence)
+	if m.channels != "" {
+		lines = append(lines, m.channels)
+	}
 	if m.rates != "" {
 		lines = append(lines, m.rates)
 	}

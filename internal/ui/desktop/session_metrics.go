@@ -46,10 +46,24 @@ func (p *presentationStats) percentiles() (time.Duration, time.Duration) {
 // counters and never requests a framebuffer update.
 type sessionSample struct {
 	titleMetrics
-	at                        time.Time
-	received, sent, presented uint64
-	rx, tx                    float64 // bytes per second
-	measured                  bool
+	at                time.Time
+	desktop, download channelSample
+	presented         uint64
+	measured          bool
+}
+
+type channelSample struct {
+	session.ChannelTraffic
+	rx, tx float64 // bytes per second
+}
+
+func (c *channelSample) measure(previous channelSample, seconds float64) {
+	c.rx = float64(c.Received-previous.Received) / seconds
+	c.tx = float64(c.Sent-previous.Sent) / seconds
+}
+
+func (c channelSample) rates() string {
+	return "↓ " + formatRate(c.rx) + " · ↑ " + formatRate(c.tx)
 }
 
 type titleMetrics struct {
@@ -61,29 +75,28 @@ type sessionMetrics struct {
 	titleMetrics
 	duration, down, up string
 	video              session.VideoStatus
-	rates              string
+	rates, channels    string
 }
 
 func (info sessionInfo) sample(now time.Time, previous sessionSample) sessionSample {
 	s := info.files.s
-	received, sent := s.Traffic()
 	m := sessionSample{
 		titleMetrics: titleMetrics{network: proxyName(info.profile.Proxy.Kind), mbps: "—", fps: "— FPS"},
 		at:           now,
-		received:     received,
-		sent:         sent,
 		presented:    info.presentation.count,
 	}
+	m.desktop.ChannelTraffic, m.download.ChannelTraffic = s.TrafficByChannel()
 	if dt := now.Sub(previous.at).Seconds(); !previous.at.IsZero() && dt > 0 {
-		rx, tx := received-previous.received, sent-previous.sent
+		m.desktop.measure(previous.desktop, dt)
+		m.download.measure(previous.download, dt)
+		rx, tx := m.desktop.rx+m.download.rx, m.desktop.tx+m.download.tx
 		if rx == 0 && tx == 0 {
 			m.network += " · 空闲"
 		} else {
 			m.network += " · 传输中"
 		}
-		m.rx, m.tx = float64(rx)/dt, float64(tx)/dt
 		m.measured = true
-		m.mbps = formatMbps(m.rx)
+		m.mbps = formatMbps(rx)
 		m.fps = fmt.Sprintf("%.0f FPS", float64(m.presented-previous.presented)/dt)
 	}
 	// A protocol echo traverses the complete route. A TCP sample to a
@@ -186,7 +199,15 @@ func (info sessionInfo) metrics(cx *core.Scope) *core.Signal[sessionMetrics] {
 		}
 		m.video.Combined += info.presentation.merged
 		if sample.measured {
-			m.down, m.up = formatRate(sample.rx), formatRate(sample.tx)
+			m.down = formatRate(sample.desktop.rx + sample.download.rx)
+			m.up = formatRate(sample.desktop.tx + sample.download.tx)
+		}
+		if info.profile.SeparateDownloads && info.files.s.FilesAvailable() {
+			if info.files.s.DownloadFallback() {
+				m.channels = "独立下载  已回退到桌面连接"
+			} else if sample.measured {
+				m.channels = "桌面连接  " + sample.desktop.rates() + "\n独立下载  " + sample.download.rates()
+			}
 		}
 		if dt := now.Sub(previous).Seconds(); !previous.IsZero() && dt > 0 {
 			m.rates = fmt.Sprintf("接收 %.0f · 解码 %.0f · 提交 %s",
