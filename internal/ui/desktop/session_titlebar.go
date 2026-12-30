@@ -20,9 +20,6 @@ func (info sessionInfo) titleControl(cx *core.Scope, open *core.Signal[bool], re
 	trigger.Style.Padding, trigger.Style.Gap = core.Symmetric(6, 7), 10
 	trigger.Style.FlexShrink, trigger.Style.MinWidth = core.Shrink(1), core.Pt(0)
 	trigger.HintFunc = func() string { return name + " · " + info.title.Get().network }
-	trigger.Tooltip = core.Text{Class: ink, Style: metricType, ContentFunc: func() string {
-		return trigger.HintFunc() + " · 连接信息"
-	}}
 	device := core.Text{TestID: "session-name", Content: name, MaxLines: 1, Style: deviceNameType(13)}
 	device.Style.FlexShrink, device.Style.MinWidth, device.Style.MaxWidth = core.Shrink(1), core.Pt(0), core.Pt(240)
 	// Reserve space for the changing digits so the other readings stay still.

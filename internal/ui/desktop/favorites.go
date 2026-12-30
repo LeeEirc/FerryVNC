@@ -249,7 +249,6 @@ func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
 	pick.Style.CornerRadius = 0
 	pick.Style.Direction = core.Column
 	pick.Style.AlignItems = core.AlignStretch
-	pick.Tooltip = text(address, 12, ink)
 	size := core.Points(16)
 	if list {
 		size = 14
@@ -258,6 +257,9 @@ func (c *deviceCenter) deviceTile(p app.Profile, list, wide bool) core.View {
 	detail := deviceLine(address, addressType, muted)
 	if name == address {
 		detail = deviceLine(proxyName(p.Proxy.Kind), fieldLabelType, muted)
+		pick.Tooltip = overflowTooltip(c.cx, &title, 12)
+	} else {
+		pick.Tooltip = overflowTooltip(c.cx, &detail, 12)
 	}
 	// Chinese names, IP addresses and route labels use different faces.
 	// Reserve matching lines to align the action rows across each card grid.

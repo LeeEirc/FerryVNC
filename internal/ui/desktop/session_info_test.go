@@ -87,6 +87,60 @@ func TestSessionInfo(t *testing.T) {
 	}
 }
 
+func TestSessionInfoTooltips(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("advance the simulated hover clock")
+	}
+	a, ln := windowTestCenter(t)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	testpeer.Accept(t, ln, 6)
+	w := a.Surface("title:工作室")
+	w.WaitFor("id:session-info", 4*time.Second)
+	hover := func(id string) {
+		w.Hover("id:" + id)
+		a.Advance(time.Second)
+	}
+	for _, id := range []string{"session-name", "title-signal", "title-rate", "title-resolution", "title-fps"} {
+		hover(id)
+		if strings.Contains(w.Dump(), " · 连接信息") || w.Exists("id:session-details") {
+			t.Fatal("hovering the title should not reveal connection details", id)
+		}
+	}
+	if props := w.Find("id:session-info").Props; props.Label != "连接信息" || !strings.Contains(props.Hint, "工作室") {
+		t.Fatal("missing accessible connection status")
+	}
+	w.Press("id:session-info")
+	hover("protocol")
+	if !w.Exists("text:RFB 3.3（服务端 3.6）") {
+		t.Fatal("missing server version on hover", w.Dump())
+	}
+	hover("authentication")
+	if len(w.Query("text:无认证")) != 1 {
+		t.Fatal("hover repeated the login method", w.Dump())
+	}
+	checkMetric := func(id, label string) {
+		t.Helper()
+		hover(id)
+		value := w.Find("id:" + id)
+		if w.Exists("text:"+label) || value.Props.Label != label+" "+value.Text {
+			t.Fatalf("%s should label the reading for accessibility only", label)
+		}
+	}
+	checkMetric("download-rate", "下行速率")
+	checkMetric("upload-rate", "上行速率")
+	checkMetric("frame-rate", "画面更新帧率")
+	hover("network-status")
+	if strings.Contains(w.Dump(), "Fence") {
+		t.Fatal("latency details escaped diagnostics")
+	}
+	w.Press("id:protocol-diagnostics")
+	w.Press("id:video-details")
+	if !strings.Contains(w.Find("id:frame-report").Text, "延迟测量  优先使用 Fence") {
+		t.Fatal("missing latency source in performance details")
+	}
+}
+
 func TestSessionInfoDismissal(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("simulate held keys and outside presses")

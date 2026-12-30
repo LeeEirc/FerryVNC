@@ -514,10 +514,16 @@ func (p *filePanel) location() core.Node {
 		b.Class += " bg-inset"
 		b.Style.FlexGrow, b.Style.FlexBasis = 1, core.Pt(0)
 		b.Style.JustifyContent = core.JustifyStart
-		b.Children[1] = core.Text{Class: "text-text", Content: dir, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), FontSize: 13}}
-		b.Tooltip = text(dir, 13, ink)
+		label := fileLabel(dir)
+		b.Tooltip = overflowTooltip(p.cx, &label, 13)
+		b.Children[1] = label
 		return b
 	})
+}
+
+func fileLabel(name string) core.Text {
+	return core.Text{Class: ink, Content: name, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle,
+		Style: core.Style{FontSize: 13, FlexGrow: 1, FlexBasis: core.Pt(0)}}
 }
 
 func (p *filePanel) entry(e uvft.Entry) core.Node {
@@ -548,8 +554,8 @@ func (p *filePanel) entry(e uvft.Entry) core.Node {
 	if on {
 		b.Class += " bg-secondary"
 	}
-	b.Tooltip = text(e.Name, 13, ink)
-	label := core.Text{Class: "text-text", Content: e.Name, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 13, FlexGrow: 1, FlexBasis: core.Pt(0)}}
+	label := fileLabel(e.Name)
+	b.Tooltip = overflowTooltip(p.cx, &label, 13)
 	if e.Dir {
 		b.Children = []core.Node{icon(lucide.Folder(), 16, teal), label, icon(lucide.ChevronRight(), 15, muted)}
 		pick := button("", "选择 "+e.Name, nil, selectItem)

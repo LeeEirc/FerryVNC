@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"cmp"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -21,6 +23,36 @@ func icon(svg *core.SVG, size core.Points, class string) core.Icon {
 
 func text(value string, size core.Points, class string) core.Text {
 	return core.Text{Class: class, Content: value, Style: core.Style{FontSize: size}}
+}
+
+// Measure the single-line label itself, excluding the button's icons and padding.
+// Keep its full text available to assistive technology even when the popup is hidden.
+func overflowTooltip(cx *core.Scope, label *core.Text, size core.Points) core.Node {
+	ref := &core.Ref{}
+	label.Ref = ref
+	value := label.Content
+	font := core.Font{
+		Family: cmp.Or(label.Style.FontFamily, uiFamily), Language: windowStyle.Language,
+		Size: label.Style.FontSize, Weight: label.Style.FontWeight, Variant: label.Style.FontVariant,
+	}
+	// Avoid measuring every item in a directory or device list on resize.
+	open := core.NewSignal(cx, false)
+	return base.Tooltip{
+		Open: open.Get, OnOpenChange: func(v bool, _ base.Reason) { open.Set(v) },
+		Children: []core.Node{text(value, size, ink)},
+		PopupStyleFunc: func() core.Style {
+			if !open.Get() {
+				return core.Style{}
+			}
+			box, ok := ref.ContentBox()
+			scaled := font
+			scaled.Size *= core.Points(cx.Env().FontScale())
+			if !ok || box.Size.Width <= 0 || cx.MeasureText(value, scaled).Width <= float32(box.Size.Width) {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{}
+		},
+	}
 }
 
 func row(gap core.Points, nodes ...core.Node) core.View {

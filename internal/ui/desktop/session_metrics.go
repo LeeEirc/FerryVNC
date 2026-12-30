@@ -241,13 +241,11 @@ func (info sessionInfo) liveStatus(values *core.Signal[sessionMetrics]) core.Gro
 	status := row(7, core.View{Class: "bg-accent", Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4}},
 		core.Text{Content: "已连接", Class: ink, Style: sectionType.Merge(core.Style{FlexGrow: 1})}, duration)
 	network := infoRow("网络", core.Text{TestID: "network-status", ContentFunc: func() string { return values.Get().network }})
-	network.Tooltip = text("优先显示 Fence 往返时间，直连时可使用 TCP 往返时间", 12, ink)
 	metric := func(label string, svg *core.SVG, value core.Text) core.View {
 		value.LabelFunc = func() string { return label + " " + value.ContentFunc() }
 		value.Style.FlexShrink = core.Shrink(1)
 		cell := row(3, icon(svg, 14, teal), value)
 		cell.Style.FlexGrow, cell.Style.FlexBasis = 1, core.Pt(0)
-		cell.Tooltip = text(label, 12, ink)
 		return cell
 	}
 	// Reserve stable columns as the rates cross unit boundaries.

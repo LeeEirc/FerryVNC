@@ -128,7 +128,7 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 			fence += " · 往返 " + milliseconds(status.FenceRTT)
 		}
 	}
-	lines = append(lines, "Fence  "+fence)
+	lines = append(lines, "Fence  "+fence, "延迟测量  优先使用 Fence，直连时缺少样本则使用 TCP")
 	if m.channels != "" {
 		lines = append(lines, m.channels)
 	}
