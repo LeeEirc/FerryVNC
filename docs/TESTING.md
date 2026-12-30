@@ -83,6 +83,23 @@ CGO_ENABLED=0 go test -count=1 -tags no_h264 ./internal/h264 ./internal/rfb ./in
 
 ## H.264 视频与编码回退
 
+### 自动选择编码
+
+2026-12-30，macOS arm64 客户端使用安装包内的 FFmpeg 动态库，画面模式、首选编码和帧率上限都设为自动。依次连接同一个 1208 × 987 远端桌面的两个入口，在 800 × 520 的临时窗口以每秒 22 帧的目标速率改变色块。第一段使用 7 像素色块，持续 12 秒，第二段使用 32 像素色块，持续 10 秒。每段结束后静止 7 秒。
+
+| 入口 | 实测结果 |
+| --- | --- |
+| x11vnc + LibVNCServer `583c971`，直连 X509VNC | 验证证书后收到包含编码 50 的列表，首帧为无损 Tight。第一段从 Tight 切到 H.264，分别测得 6.83 和 9.80 FPS，单次更新平均从 64,253 字节降到 19,717 字节。静止后切回无损 Tight。第二段 H.264 帧率更低且每次更新更大，试用约 2 秒后自动退回 Tight。 |
+| TigerVNC，SSH 转发内使用 TLSVNC | 未返回编码列表。第一段只试用一次，约 2 秒后撤销视频偏好。第二段没有再次试用。两段实际收到的都是 Tight，连续更新保持开启。 |
+
+两条连接均未中断，每段静止结束时未修复的有损区域均为空。测试复用桌面渲染循环，同步执行界面回调。上表按只含一种实际编码的非空整段采样窗口统计，排除切换时的混合窗口。帧率不含 macOS 窗口合成耗时，两个入口的传输路径和更新方式不同。
+
+```sh
+go test -count=1 -run '^Test(AutoVideo.*|VideoAutoH264|SupportedEncodings|InvalidSupportedEncodings)$' ./internal/display ./internal/rfb ./internal/session
+```
+
+### 手动指定视频编码
+
 2026-12-29，Mac 客户端使用 Apple M2、macOS arm64、NSGo v0.8.0 和 FFmpeg 7.1。服务端运行在独立的 Linux amd64 Docker 测试机，通过 SSH 转发回环端口。WSS 连接校验实验 CA 和主机名。复现方法见 [Open H.264 测试](../scripts/webvnc-lab/README.md#标准-open-h264-测试) 和 [KasmVNC 视频测试](../scripts/webvnc-lab/README.md#h264-视频测试)。
 
 | 服务端 | 连接方式 | 实测结果 |

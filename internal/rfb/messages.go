@@ -187,6 +187,10 @@ func (c *Conn) update() error {
 			}
 		}
 		switch code {
+		case encodingSupportedEncodings:
+			if err := c.readSupportedEncodings(x, y, w, h); err != nil {
+				return err
+			}
 		case -239: // RichCursor
 			cur, err := c.cursor(x, y, w, h)
 			if err != nil {

@@ -169,7 +169,7 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			if changed {
 				initialized = true
 				rate = cfg.prefs.FrameRate()
-				quality = cfg.prefs.Controller()
+				quality.Reset(cfg.prefs)
 				s.SetFrameInterval(interval())
 				apply(cfg.prefs.InitialQuality())
 			}
@@ -247,7 +247,8 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			apply(quality.Observe(now, display.QualitySample{
 				RTT: rtt, Work: wire, Bytes: cost.Bytes, Pixels: pixels, DesktopPixels: area,
 				Updates: cost.Updates, Areas: cost.Areas, Receive: cost.Receive, Decode: cost.Decode,
-				Behind: cost.Updates > 1 && start.Sub(cost.FirstReady) > before && cost.Receive+cost.Decode >= before/2,
+				CanH264: cfg.prefs.Encoding == "" && status.CanTryH264(frame.Size),
+				Behind:  cost.Updates > 1 && start.Sub(cost.FirstReady) > before && cost.Receive+cost.Decode >= before/2,
 			}))
 		}
 	}

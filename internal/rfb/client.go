@@ -65,6 +65,7 @@ type Config struct {
 
 	Exclusive      bool
 	NoFramebuffer  bool             // Auxiliary channel. No backing pixels or regular updates.
+	QueryEncodings bool             // Ask for LibVNCServer's encoding list at desktop startup.
 	InitialQuality *EncodingQuality // nil starts with the default lossless request.
 	JPEG           JPEGDecoder
 	Traffic        *Traffic // Optional counters shared by the session's streams.
@@ -466,7 +467,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 			}
 			c.video.stats.Requested = *initial
 		}
-		setup := c.appendEncodings(format, c.video.stats.Requested)
+		setup := c.appendEncodings(format, c.video.stats.Requested, h.cfg.QueryEncodings)
 		if _, err := h.conn.Write(setup); err != nil {
 			return nil, err
 		}

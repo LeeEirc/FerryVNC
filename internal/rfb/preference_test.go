@@ -35,7 +35,7 @@ func TestTightEncodingPreference(t *testing.T) {
 func TestEncodingPreferenceList(t *testing.T) {
 	c := new(Conn)
 	list := func(q EncodingQuality) []int32 {
-		b := c.appendEncodings(nil, q)
+		b := c.appendEncodings(nil, q, false)
 		ids := make([]int32, binary.BigEndian.Uint16(b[2:]))
 		if err := binary.Read(bytes.NewReader(b[4:]), binary.BigEndian, ids); err != nil {
 			t.Fatal(err)

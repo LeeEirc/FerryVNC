@@ -20,7 +20,7 @@ func TestH264OptIn(t *testing.T) {
 		c := new(Conn)
 		c.negotiated.KasmVNC = kasm
 		list := func(codec video.Codec) []int32 {
-			b := c.appendEncodings(nil, EncodingQuality{Compression: 6, JPEG: -1, Preferred: codec})
+			b := c.appendEncodings(nil, EncodingQuality{Compression: 6, JPEG: -1, Preferred: codec}, false)
 			ids := make([]int32, binary.BigEndian.Uint16(b[2:]))
 			if err := binary.Read(bytes.NewReader(b[4:]), binary.BigEndian, ids); err != nil {
 				t.Fatal(err)
@@ -28,7 +28,7 @@ func TestH264OptIn(t *testing.T) {
 			return ids
 		}
 		base := list(video.Default)
-		if c.h264.advertised.Load() || slices.Contains(base, 50) || slices.Contains(base, 17) || slices.Contains(base, -1027) {
+		if c.h264.advertised.Load() || slices.Contains(base, 50) || slices.Contains(base, 17) || slices.Contains(base, -1027) || slices.Contains(base, -131070) {
 			t.Fatal("video advertised by default")
 		}
 		got := list(video.H264)
@@ -46,6 +46,37 @@ func TestH264OptIn(t *testing.T) {
 				t.Fatalf("did not restore Kasm image mode: %v", images)
 			}
 		}
+	}
+}
+
+func TestKasmH264Support(t *testing.T) {
+	if !h264.Available() {
+		t.Skip("local FFmpeg not available")
+	}
+	c := &Conn{negotiated: Negotiation{KasmVNC: true}, queueUpdate: func(bool) {}}
+	defer c.h264.close()
+	c.h264.advertised.Store(true)
+	if err := c.resize(2, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	red, _, _ := testpeer.H264Frames()
+	header := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 17}
+	packet := append(header, 0, 0, 2) // skipped frame, then Bell
+	packet = append(packet, header...)
+	packet = append(packet, 0, 0x10, 0, 1, byte(len(red)))
+	c.input.Reader = bytes.NewReader(append(packet, red...))
+	c.r = bufio.NewReader(&c.input)
+	if event, err := c.Receive(); err != nil || event != (BellEvent{}) {
+		t.Fatal(event, err)
+	}
+	if ok, known := c.H264Support(); ok || known {
+		t.Fatal("a Kasm skip is not an AVC frame")
+	}
+	if _, err := c.Receive(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, known := c.H264Support(); !ok || !known || c.UpdatesStarted() != 1 {
+		t.Fatalf("Kasm AVC support = %t, %t after %d updates", ok, known, c.UpdatesStarted())
 	}
 }
 

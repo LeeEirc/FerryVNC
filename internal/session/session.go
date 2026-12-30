@@ -134,6 +134,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	quality := opt.Display.InitialQuality()
 	cfg := rfb.Config{
 		InitialQuality: &quality,
+		QueryEncodings: opt.Display.Quality == display.Auto && opt.Display.Encoding == "",
 		QueueUpdate:    s.queueFrame, AllowCopyRect: s.allowCopyRect,
 		Report: opt.Report, Progress: opt.Progress,
 		Traffic: &s.desktopTraffic,

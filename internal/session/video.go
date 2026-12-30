@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
+	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
@@ -275,12 +276,20 @@ type VideoStatus struct {
 	PendingJPEG                                   int
 	Continuous, SupportsContinuous, SupportsFence bool
 	CanPush                                       bool
+	H264Supported, H264Known                      bool
 	HasFenceRTT                                   bool
 	FenceRTT, Interval                            time.Duration
 }
 
+// CanTryH264 allows a bounded trial on peers that do not publish a list.
+// The server may encode the whole desktop even for a small dirty region.
+func (v VideoStatus) CanTryH264(size image.Point) bool {
+	return (!v.H264Known || v.H264Supported) && h264.ValidSize(size.X, size.Y) && h264.Available()
+}
+
 func (s *Session) VideoStatus() VideoStatus {
 	status := VideoStatus{FrameStats: s.conn.FrameStats(), KasmVNC: s.conn.Negotiated().KasmVNC}
+	status.H264Supported, status.H264Known = s.conn.H264Support()
 	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()
 	status.Started = s.conn.UpdatesStarted()
 	status.PendingJPEG = s.conn.PendingJPEG()

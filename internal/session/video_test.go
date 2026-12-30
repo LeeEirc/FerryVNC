@@ -21,6 +21,12 @@ func videoPixel() []byte {
 	return []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 11, 22, 33, 0}
 }
 
+func videoH264() []byte {
+	red, _, _ := testpeer.H264Frames()
+	frame := binary.BigEndian.AppendUint32([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 50}, uint32(len(red)))
+	return append(binary.BigEndian.AppendUint32(frame, 1), red...)
+}
+
 func videoJPEG(t *testing.T) []byte {
 	t.Helper()
 	var data bytes.Buffer
@@ -255,6 +261,69 @@ func TestVideoRestoreLossless(t *testing.T) {
 	})
 }
 
+func TestVideoAutoH264(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code byte
+	}{{"supported", 50}, {"unsupported", 16}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				prefs := display.Preferences{Quality: display.Auto}
+				s, p := modernSession(t, Options{Display: prefs}, 8, false, nil)
+				size := image.Pt(s.Size())
+				if st := s.VideoStatus(); st.Preferred != "Tight" || st.H264Known || st.CanTryH264(size) != h264.Available() {
+					t.Fatal("unexpected automatic startup", st)
+				}
+				// ContinuousUpdates and a LibVNCServer SupportedEncodings list.
+				p.Send([]byte{150, 0, 0, 0, 1, 0, 0, 0, 0, 0, 8, 0, 2, 255, 254, 0, 2, 0, 0, 0, 7, 0, 0, 0, tc.code})
+				p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+				st := s.VideoStatus()
+				if !st.H264Known || st.H264Supported != (tc.code == 50) || st.CanTryH264(size) != (tc.code == 50 && h264.Available()) ||
+					st.CanTryH264(image.Pt(8193, 1)) || st.CanTryH264(image.Pt(8192, 4096)) {
+					t.Fatal("unexpected video eligibility", st)
+				}
+				if !st.CanTryH264(size) {
+					return
+				}
+
+				// Feed the controller actual damage and costs for two seconds
+				// of full-screen Tight fills, then accept its video preference.
+				controller, now := prefs.Controller(), time.Now()
+				var moving display.Quality
+				for i := range 11 {
+					p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 7, 0x80, byte(i), 0, 0})
+					synctest.Wait()
+					dirty, cost := s.TakeFrameUpdates()
+					pixels, area := (display.Viewport{}).Motion(size, dirty)
+					moving = controller.Observe(now, display.QualitySample{
+						Bytes: cost.Bytes, Updates: cost.Updates, Areas: cost.Areas, Pixels: pixels, DesktopPixels: area,
+						CanH264: s.VideoStatus().CanTryH264(size),
+					})
+					now = now.Add(200 * time.Millisecond)
+				}
+				if moving.Preferred != video.H264 {
+					t.Fatal("motion did not select H.264", moving)
+				}
+				s.SetVideoPolicy(moving, true)
+				p.wantQuality(moving, false)
+				p.Send(videoH264())
+				synctest.Wait()
+				if _, cost := s.TakeFrameUpdates(); cost.Areas[video.H264] != 1 {
+					t.Fatal("missing decoded H.264 pixel", cost)
+				}
+				s.SetVideoPolicy(controller.Idle(now.Add(display.QualityIdle)), true)
+				p.wantQuality(prefs.InitialQuality(), false)
+				p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 1, 0, 1}) // Repair only the video pixel.
+				p.Send(videoPixel())
+				synctest.Wait()
+				if _, cost := s.TakeFrameUpdates(); cost.Areas[video.Raw] != 1 || s.VideoStatus().Preferred != "Tight" {
+					t.Fatal("missing lossless repair", cost)
+				}
+			})
+		})
+	}
+}
+
 func TestVideoRepairH264Fallback(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -308,9 +377,7 @@ func TestVideoRepairMixedH264(t *testing.T) {
 		p.Send(append([]byte{150}, videoJPEG(t)...))
 		p.Want([]byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2})
 		// The latest frame is H.264 at (0, 0). The JPEG at (1, 0) remains.
-		red, _, _ := testpeer.H264Frames()
-		frame := binary.BigEndian.AppendUint32([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 50}, uint32(len(red)))
-		frame = append(binary.BigEndian.AppendUint32(frame, 1), red...)
+		frame := videoH264()
 		p.Send(frame)
 		synctest.Wait()
 		prefs.Quality = display.HighDefinition

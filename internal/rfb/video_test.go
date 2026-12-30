@@ -27,7 +27,7 @@ func TestSetEncodingQuality(t *testing.T) {
 	var c *rfb.Conn
 	done := async(func() error {
 		var err error
-		c, err = rfb.NewConn(t.Context(), client, nil)
+		c, err = rfb.NewConn(t.Context(), client, &rfb.Config{QueryEncodings: true})
 		return err
 	})
 	p.Send([]byte("RFB 003.008\n"))
@@ -40,18 +40,21 @@ func TestSetEncodingQuality(t *testing.T) {
 	p.Want([]byte{1})
 	p.Send(append([]byte{0, 3, 0, 3}, make([]byte, 20)...))
 	p.ReadN(20) // SetPixelFormat only at startup.
-	wantEncodings := func(hints ...int32) {
+	wantEncodings := func(query bool, hints ...int32) {
 		t.Helper()
 		p.Want([]byte{2, 0})
 		got := make([]int32, binary.BigEndian.Uint16(p.ReadN(2)))
 		check(t, binary.Read(p, binary.BigEndian, got))
 		base := []int32{7, 16, 6, 5, 1, 2, 0, -239, -223, -308, -1063131698, -224, -312, -313}
 		want := append(append(base, hints...), -32763)
+		if query {
+			want = append(want, -131070)
+		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("SetEncodings %v, want %v", got, want)
 		}
 	}
-	wantEncodings(-250)
+	wantEncodings(true, -250)
 	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 3, 0, 3})
 	check(t, <-done)
 	lossless := rfb.EncodingQuality{Compression: 6, JPEG: -1}
@@ -67,7 +70,7 @@ func TestSetEncodingQuality(t *testing.T) {
 		{lossless, []int32{-250}},
 	} {
 		done = async(func() error { return c.SetEncodingQuality(tc.q) })
-		wantEncodings(tc.hints...)
+		wantEncodings(false, tc.hints...)
 		check(t, <-done)
 		if got := c.FrameStats(); got != (rfb.FrameStats{Requested: tc.q}) {
 			t.Fatalf("request should not imply an observed encoding: %+v", got)
@@ -87,7 +90,7 @@ func TestSetEncodingQualityInvalid(t *testing.T) {
 			t.Fatalf("accepted invalid quality %+v", q)
 		}
 	}
-	files, _ := openWire(t, 8, &rfb.Config{NoFramebuffer: true})
+	files, _ := openWire(t, 8, &rfb.Config{NoFramebuffer: true, QueryEncodings: true})
 	if err := files.SetEncodingQuality(rfb.EncodingQuality{}); err == nil {
 		t.Fatal("file-only connection accepted video settings")
 	}

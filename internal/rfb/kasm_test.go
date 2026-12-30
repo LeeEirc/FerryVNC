@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -52,16 +53,20 @@ func TestKasmQualitySelection(t *testing.T) {
 		{true, -1, encodingQOI}, {true, 8, encodingWebP}, {false, 8, -1063131698},
 	} {
 		c := &Conn{negotiated: Negotiation{KasmVNC: tc.kasm}}
-		b := c.appendEncodings(nil, EncodingQuality{JPEG: tc.jpeg})
+		b := c.appendEncodings(nil, EncodingQuality{JPEG: tc.jpeg}, true)
 		var extensions []int32
 		for off := 4; off < len(b); off += 4 {
 			code := int32(binary.BigEndian.Uint32(b[off:]))
 			switch code {
-			case encodingQOI, encodingWebP, -1063131698:
+			case encodingQOI, encodingWebP, -1063131698, -131070:
 				extensions = append(extensions, code)
 			}
 		}
-		if len(extensions) != 1 || extensions[0] != tc.want {
+		want := []int32{tc.want}
+		if !tc.kasm {
+			want = append(want, -131070)
+		}
+		if !slices.Equal(extensions, want) {
 			t.Fatalf("got extensions %v for %+v", extensions, tc)
 		}
 	}

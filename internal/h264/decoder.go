@@ -26,9 +26,14 @@ type factory func(width, height int) (Decoder, error)
 
 func Available() bool { return backend() != nil }
 
+// ValidSize reports whether a single video rectangle fits the decoder limits.
+func ValidSize(width, height int) bool {
+	return width > 0 && height > 0 && width <= 8192 && height <= 8192 && width*height <= 16<<20
+}
+
 // New accepts a bounded rectangle, including a crop of a padded video frame.
 func New(width, height int) (Decoder, error) {
-	if width < 1 || height < 1 || width > 8192 || height > 8192 || width*height > 16<<20 {
+	if !ValidSize(width, height) {
 		return nil, errFrame
 	}
 	f := backend()

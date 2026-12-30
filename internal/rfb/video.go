@@ -15,6 +15,8 @@ import (
 
 type EncodingQuality = video.Quality
 
+const encodingSupportedEncodings = -131070 // LibVNCServer, 0xfffe0002
+
 // PreferredEncoding is a hint only. A Tight interaction capability is
 // stronger evidence than a server banner or a desktop name, neither of
 // which grants any additional protocol or authentication capabilities.
@@ -57,7 +59,7 @@ var pixelCodes = [...]int32{
 
 // SetEncodings replaces the complete preference list, including extensions.
 // Keep the same pixel format and all decoder histories across changes.
-func (c *Conn) appendEncodings(dst []byte, q EncodingQuality) []byte {
+func (c *Conn) appendEncodings(dst []byte, q EncodingQuality, query bool) []byte {
 	extension := int32(-1063131698) // ExtendedClipboard
 	if c.negotiated.KasmVNC {
 		// Kasm uses MIME clipboard messages. Advertise just one image
@@ -106,6 +108,10 @@ func (c *Conn) appendEncodings(dst []byte, q EncodingQuality) []byte {
 	if c.ultraMonitorPeer() {
 		prefs = append(prefs, encodingMonitorInfo)
 	}
+	if query && !c.negotiated.KasmVNC {
+		prefs = append(prefs, encodingSupportedEncodings)
+		c.video.queried = true
+	}
 	dst = append(dst, 2, 0, 0, byte(len(prefs)))
 	for _, id := range prefs {
 		dst = binary.BigEndian.AppendUint32(dst, uint32(id))
@@ -125,7 +131,7 @@ func (c *Conn) SetEncodingQuality(q EncodingQuality) error {
 	}
 	c.tx.Lock()
 	defer c.tx.Unlock()
-	if err := c.sendLocked(c.appendEncodings(nil, q)); err != nil {
+	if err := c.sendLocked(c.appendEncodings(nil, q, false)); err != nil {
 		return err
 	}
 	c.video.mu.Lock()
@@ -156,6 +162,8 @@ func (r *videoReader) Read(p []byte) (int, error) {
 
 var encodingNames = [...]string{"Raw", "CopyRect", "RRE", "Hextile", "Zlib", "Tight", "Tight JPEG", "ZRLE", "Tight WebP", "Tight QOI", "H.264"}
 
+const h264Index = 10
+
 type pixelCounts [len(encodingNames)]uint64
 
 func (a *pixelCounts) add(code int32, mode byte, pixels int) {
@@ -181,7 +189,7 @@ func (a *pixelCounts) add(code int32, mode byte, pixels int) {
 	case 16:
 		index = 7
 	case encodingOpenH264, encodingKasmVideo:
-		index = 10
+		index = h264Index
 	default:
 		return
 	}
@@ -207,7 +215,7 @@ func (s FrameStats) AddAreas(a *video.Areas) {
 	a[video.Zlib] += s.latest[4]
 	a[video.Tight] += s.latest[5] + s.latest[6] + s.latest[8] + s.latest[9]
 	a[video.ZRLE] += s.latest[7]
-	a[video.H264] += s.latest[10]
+	a[video.H264] += s.latest[h264Index]
 }
 
 // Encodings returns the largest encoding by area in the last pixel update,
@@ -229,8 +237,43 @@ func (s FrameStats) Encodings() (primary string, others []string) {
 
 type videoStats struct {
 	started atomic.Uint64
-	mu      sync.Mutex
-	stats   FrameStats
+	queried bool // Set once during the handshake.
+
+	mu         sync.Mutex
+	stats      FrameStats
+	listSeen   bool
+	listedH264 bool
+}
+
+// H264Support reports the server's capabilities, independent of the local
+// decoder. A decoded Open H.264 or Kasm AVC frame overrides a missing entry.
+func (c *Conn) H264Support() (supported, known bool) {
+	c.video.mu.Lock()
+	defer c.video.mu.Unlock()
+	supported = c.video.listedH264 || c.video.stats.total[h264Index] != 0
+	return supported, supported || c.video.listSeen
+}
+
+// LibVNCServer puts the byte length in w and the number of 32-bit IDs in h.
+// Publish only complete lists, even when the first ID already indicates AVC.
+func (c *Conn) readSupportedEncodings(x, y, w, h int) error {
+	if !c.video.queried || x != 0 || y != 0 || h == 0 || w != 4*h {
+		return invalid("unexpected SupportedEncodings rectangle (%d,%d) %dx%d", x, y, w, h)
+	}
+	var id [4]byte
+	hasH264 := false
+	for range h {
+		if _, err := io.ReadFull(c.r, id[:]); err != nil {
+			return err
+		}
+		if binary.BigEndian.Uint32(id[:]) == encodingOpenH264 {
+			hasH264 = true
+		}
+	}
+	c.video.mu.Lock()
+	c.video.listSeen, c.video.listedH264 = true, hasH264
+	c.video.mu.Unlock()
+	return nil
 }
 
 // UpdatesStarted counts the first pixel header, before reading its data.
