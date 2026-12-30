@@ -2,6 +2,17 @@
 
 本文记录 2026-12-25 至 30 日的验收结果。近期改动见[独立下载期间的桌面更新](#独立下载期间的桌面更新)、[设备编辑、快速连接与窗口焦点](#设备编辑快速连接与窗口焦点)、[会话重连与文件面板](#会话重连与文件面板)、[WebSocket 与 KasmVNC](#websocket-与-kasmvnc)、[画面编码与更新调度](#画面编码与更新调度)、[认证、协议诊断与 UltraVNC 多屏](#认证协议诊断与-ultravnc-多屏)、[加密会话与显示器](#加密会话与显示器)、[UltraVNC 兼容性](#ultravnc-兼容性)、[隐藏目录和超大目录](#隐藏目录和超大目录)、[会话与文件操作回归](#会话与文件操作回归)、[Shift 输入](#shift-输入)和[上传写入阻塞与画面回显](#上传写入阻塞与画面回显)。v0.1.0 初测基于合并历史前的本地版本 `e30a9ef`，后续[文件压缩对照](#文件压缩对照)和[独立下载对照](#独立下载对照)单独标注版本。使用 Go 1.27.5，12 月 28 日及之前使用 NSGo v0.7.0。所有命令都在仓库根目录执行。参见[启动与构建](GUIDE.md#启动与构建)。
 
+## 首帧与会话内画面设置
+
+2026-12-30 在 macOS arm64 上用同一回环服务发送 2 × 2 首帧。第二条连接接受 TCP 后不发握手时，`157021e` 从发帧到 NSGo 模拟窗口出现像素约需 5.0 秒，改为后台登录后本次约 1.2 毫秒。该记录用于确认事件顺序，未测量启动、物理显示和公网延迟。自动化用例要求在辅助连接仍未响应时看到画面并完成按键收发。
+
+原生 Mac 窗口验证了辅助连接中断后的回退、桌面被第二次登录挤下线后的单连接重试、会话内更改编码和帧率、取消与重连。测试服务端检查同一连接收到的编码偏好以及自动重连后的第一组编码请求。
+
+```sh
+go test -race -run '^Test(DownloadDuringAuxiliaryLogin|SeparateDownloadDialFailure|UsernamePromptOnDesktopOnly)$' ./internal/session
+go tool nsgo test -target macos -count=1 -run '^Test(SessionDisplay.*|FirstFrameWhileDownloadConnecting|FirstFrameDisplacedByDownload|FrameModeMenu|DisplayFirstFrameAndReconnect|H264SessionWindow)$' ./internal/ui/desktop
+```
+
 ## 独立下载期间的桌面更新
 
 2026-12-30，以 `4c11692` 为基线，在 Ubuntu 24.04 x64、x11vnc 0.9.16、GTK/X11 和两个 Xvfb 显示上测试。远端终端位于画面上方，另一个终端在下方每 75 毫秒滚动一次。每轮上传、下载同一份 100 MiB 随机文件。输入回显从按键触发计至客户端收到的画面上方 400 行像素变化，不含实体屏幕延迟。

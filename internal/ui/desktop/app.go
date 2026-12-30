@@ -36,7 +36,7 @@ type viewer struct {
 	window            *core.Window
 	releaseInput      func()
 	panel             *filePanel
-	frameMode         *core.Signal[display.Mode]
+	displayPrefs      *core.Signal[display.Preferences]
 	original          *core.Signal[bool]
 	monitorID         *core.Signal[*uint32] // nil means the entire desktop. ID 0 is valid.
 	reviews           map[app.Profile]*fileReview
@@ -66,7 +66,7 @@ func newViewer(cx *core.Scope) *viewer {
 	cx.SetTheme(ferryTheme())
 	return &viewer{
 		cx: cx, life: cx.Context(),
-		frameMode: core.NewSignal(cx, display.Auto), original: core.NewSignal(cx, false),
+		displayPrefs: core.NewSignal(cx, display.Preferences{}), original: core.NewSignal(cx, false),
 		monitorID: core.NewSignal[*uint32](cx, nil),
 		msg:       core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
 		progress: core.NewSignal(cx, ""), readyAt: core.NewSignal(cx, time.Time{}),
@@ -278,7 +278,7 @@ func (c *deviceCenter) submit() {
 // method requires it. An explicitly supplied empty CLI password stays empty.
 func (v *viewer) beginSession(p app.Profile, address string, opt session.Options, supplied bool) {
 	// Only automatic retries of this login keep local display choices.
-	v.frameMode.Set(p.Display.Quality)
+	v.displayPrefs.Set(p.Display)
 	v.original.Set(false)
 	v.monitorID.Set(nil)
 	v.passwordSaved = nil

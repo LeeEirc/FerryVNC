@@ -251,6 +251,9 @@ func TestX11VNCDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if err := s.WaitForDownloads(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if separate && s.DownloadFallback() {
 		t.Fatal("expected a separate download connection")
 	}

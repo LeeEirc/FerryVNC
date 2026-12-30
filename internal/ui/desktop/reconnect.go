@@ -84,7 +84,7 @@ func (v *viewer) dial(ctx context.Context, address string, opt *session.Options,
 // A login can span several attempts. Only its first displayed desktop can
 // save the entered password, even if the retry counter resets later.
 func (v *viewer) startSession(p app.Profile, address string, opt session.Options, retry app.Retry, remember bool) {
-	opt.Display.Quality = v.frameMode.GetUntracked()
+	opt.Display = v.displayPrefs.GetUntracked()
 	ctx, cancel := context.WithCancel(v.life)
 	v.cancel = cancel
 	v.target = p
@@ -185,7 +185,9 @@ func (v *viewer) startSession(p app.Profile, address string, opt session.Options
 			v.pending = nil
 			if !v.disconnecting {
 				v.retryWithoutFiles.Set(p.Files && s.Negotiated().UltraVNC)
-				if !ready && (errors.Is(s.Err(), io.EOF) || errors.Is(s.Err(), io.ErrUnexpectedEOF)) {
+				if errors.Is(s.Err(), session.ErrSeparateDownloads) {
+					v.msg.Set(session.ErrSeparateDownloads.Error())
+				} else if !ready && (errors.Is(s.Err(), io.EOF) || errors.Is(s.Err(), io.ErrUnexpectedEOF)) {
 					v.msg.Set("服务器已断开，未收到桌面画面。请检查远程桌面是否可用。")
 				} else {
 					v.msg.Set(fmt.Sprintf("已断开，%v", s.Err()))

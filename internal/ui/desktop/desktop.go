@@ -66,9 +66,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		view := viewportState()
 		view.ScrollX, view.ScrollY = float32(scrollX.Get()), float32(scrollY.Get())
 		env := cx.Env()
-		prefs := profile.Display
-		prefs.Quality = v.frameMode.Get()
-		return renderSettings{view: view, prefs: prefs, floor: backgroundInterval(env.Lifecycle(), env.Minimized(), env.WindowFocused())}
+		return renderSettings{view: view, prefs: v.displayPrefs.Get(), floor: backgroundInterval(env.Lifecycle(), env.Minimized(), env.WindowFocused())}
 	}, func(next renderSettings) {
 		select {
 		case <-settings:
@@ -157,9 +155,10 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		}
 		return toolbarButton("fullscreen", label, symbol, func() { input.blur(); desktop.ToggleFullScreen(cx) })
 	})
-	actions := displayActions(cx, s, v.original, feedback, v.frameMode, profile.Display.MaxFPS, screens.menu(key.ViewOnly, resetViewport))
+	editDisplay := core.NewSignal(cx, false)
+	actions := displayActions(cx, s, v.original, feedback, v.displayPrefs, editDisplay, screens.menu(key.ViewOnly, resetViewport))
 	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly, v.ready))
-	identity := sessionInfo{profile: profile, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presentation: &presentation}
+	identity := sessionInfo{profile: profile, prefs: v.displayPrefs, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presentation: &presentation}
 
 	// Keep both the canvas and the file list mounted across width changes.
 	backdrop := core.Show{When: covered, Then: func(*core.Scope) core.Node {
@@ -190,7 +189,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Children: []core.Node{screen, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
 	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
-		Children: []core.Node{v.restoreFileReview(key, p), content}}
+		Children: []core.Node{v.restoreFileReview(key, p), content, sessionDisplayDialog(editDisplay, v.displayPrefs)}}
 	files := filesButton(p, key.ViewOnly, false)
 	menuOpen := core.NewSignal(cx, false)
 	var title core.Node

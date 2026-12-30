@@ -45,6 +45,9 @@ func TestX11VNCRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if err := s.WaitForDownloads(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if os.Getenv("FERRY_TEST_SEPARATE_DOWNLOADS") == "1" && s.DownloadFallback() {
 		t.Fatal("requested independent download channel unavailable")
 	}

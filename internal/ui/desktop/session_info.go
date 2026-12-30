@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
+	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
@@ -13,6 +14,7 @@ import (
 
 type sessionInfo struct {
 	profile      app.Profile
+	prefs        *core.Signal[display.Preferences]
 	diagnostic   *core.Signal[string]
 	files        *filePanel
 	clip         desktopClipboard
@@ -164,6 +166,8 @@ func (info sessionInfo) fileStatus() string {
 		return "关闭"
 	case !info.files.s.FilesAvailable():
 		return "不可用"
+	case info.files.s.DownloadPending():
+		return "独立下载连接中"
 	case info.files.s.DownloadFallback():
 		return "共用桌面连接"
 	case info.profile.SeparateDownloads:

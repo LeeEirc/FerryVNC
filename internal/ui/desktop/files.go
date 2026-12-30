@@ -577,6 +577,8 @@ func (p *filePanel) view(cx *core.Scope) core.Node {
 		switch {
 		case !p.s.FilesAvailable():
 			return text("文件功能已暂停，请重连后再试", 12, muted)
+		case p.s.DownloadPending():
+			return text("独立下载连接中，下载任务将稍后开始", 12, muted)
 		case p.s.DownloadFallback():
 			return text("独立下载不可用，后续下载使用桌面连接", 12, muted)
 		}

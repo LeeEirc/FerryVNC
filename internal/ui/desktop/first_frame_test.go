@@ -185,3 +185,65 @@ func TestFirstFrameDuringDeviceEdit(t *testing.T) {
 	passwordLogin(t, ln, true, 2)
 	a.Surface("title:新名称").WaitFor("id:more-menu", timeout)
 }
+
+// The second TCP connection accepts the socket but sends no server greeting.
+// First paint and keyboard input must work before that connection completes.
+func TestFirstFrameWhileDownloadConnecting(t *testing.T) {
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:separate-downloads")
+	a.Press("id:connect")
+	main := testpeer.Accept(t, ln, 6)
+	aux, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aux.Close()
+	desktopFrame(main)
+	a.WaitFor("id:canvas", 2*time.Second)
+	waitForPeerFrame(a)
+	a.MouseDown("id:canvas", core.MouseButtonLeft)
+	a.MouseUp("id:canvas", core.MouseButtonLeft)
+	main.ReadN(12)
+	a.Key("a")
+	main.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a', 4, 0, 0, 0, 0, 0, 0, 'a'})
+	a.Press("id:session-info")
+	a.WaitFor("text:独立下载连接中", time.Second)
+	aux.Close()
+	a.WaitFor("text:共用桌面连接", time.Second)
+	desktopFrame(main)
+}
+
+func TestFirstFrameDisplacedByDownload(t *testing.T) {
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:separate-downloads")
+	a.Press("id:auto-reconnect")
+	a.Press("id:connect")
+	main := testpeer.Accept(t, ln, 6)
+	aux, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aux.Close()
+	a.WaitFor("id:first-frame", 2*time.Second)
+	main.Close()
+	a.WaitFor("id:desktop-only", 2*time.Second)
+	if !a.Exists("text:建立独立下载连接时桌面已断开，请检查服务端是否允许多个连接") {
+		t.Fatal("missing explanation of second login failure", a.Dump())
+	}
+	aux.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := aux.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatal("pending auxiliary login not cancelled", err)
+	}
+	a.Press("id:desktop-only")
+	p := testpeer.Accept(t, ln, 6)
+	desktopFrame(p)
+	a.WaitFor("id:canvas", 2*time.Second)
+	waitForPeerFrame(a)
+	if !a.Find("id:files").Props.Disabled {
+		t.Fatal("desktop retry requested files")
+	}
+}

@@ -59,7 +59,7 @@ func (p Profile) ReconnectOptions(s *session.Session, opt session.Options) (sess
 
 // Restrict retries to transport failures.
 func networkFailure(err error) bool {
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, session.ErrSeparateDownloads) {
 		return false
 	}
 	var closed *webvnc.CloseError

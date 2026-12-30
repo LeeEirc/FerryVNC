@@ -31,7 +31,7 @@ func (info sessionInfo) videoReport(cx *core.Scope, metrics *core.Signal[session
 		ContentFunc: func() string {
 			m := metrics.Get()
 			report := frameReport(m, info.presentation)
-			if fps := info.profile.Display.MaxFPS; fps > 0 {
+			if fps := info.prefs.Get().MaxFPS; fps > 0 {
 				env := cx.Env()
 				floor := backgroundInterval(env.Lifecycle(), env.Minimized(), env.WindowFocused())
 				report = limitReport(fps, m.video.Interval, floor) + "\n" + report

@@ -37,6 +37,9 @@ func dialSeparate(t *testing.T, name string) (*Session, peer, testpeer.Peer, err
 	<-done
 	if s != nil {
 		t.Cleanup(s.Close)
+		if err := s.WaitForDownloads(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return s, desktop, files, err
 }
@@ -83,7 +86,10 @@ func TestSeparateDownloadDialFailure(t *testing.T) {
 		}()
 		if failAt == 2 {
 			desktop := peer{testpeer.Accept(t, ln, 6), t}
-			if err := <-done; err != nil || calls != 2 || live == nil || !live.DownloadFallback() {
+			if err := <-done; err != nil || live == nil {
+				t.Fatal("desktop dial failed", err)
+			}
+			if err := live.WaitForDownloads(ctx); err != nil || calls != 2 || !live.DownloadFallback() {
 				t.Fatalf("expected fallback, calls=%d, err=%v", calls, err)
 			}
 			desktop.frame(live)
@@ -340,5 +346,93 @@ func TestTrafficIncludesSeparateDownload(t *testing.T) {
 	}
 	if rx, tx := s.Traffic(); rx != main.Received+aux.Received || tx != main.Sent+aux.Sent {
 		t.Fatalf("incorrect total traffic: received %d, sent %d", rx, tx)
+	}
+}
+
+func TestDownloadDuringAuxiliaryLogin(t *testing.T) {
+	for _, action := range []string{"ready", "fallback", "close"} {
+		t.Run(action, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			deadline := time.Now().Add(4 * time.Second)
+			ln.(*net.TCPListener).SetDeadline(deadline)
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			defer cancel()
+			live := make(chan *Session, 1)
+			go func() {
+				s, err := Dial(ctx, ln.Addr().String(), Options{Files: true, SeparateDownloads: true})
+				if err != nil {
+					t.Error(err)
+				}
+				live <- s
+			}()
+			desktop := peer{testpeer.Accept(t, ln, 6), t}
+			s := <-live
+			if s == nil {
+				t.FailNow()
+			}
+			defer s.Close()
+			if !s.DownloadPending() || s.DownloadFallback() {
+				t.Fatal("missing pending state")
+			}
+			browse(t, s, desktop)
+			dst := filepath.Join(t.TempDir(), "a")
+			// An abandoned task cannot disable either connection or create a file.
+			canceled, stop := context.WithCancel(ctx)
+			stop()
+			if err := s.Download(canceled, "/a", dst, nil); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.Download(ctx, "/a", dst, nil) }()
+			desktop.frame(s)
+			var p testpeer.Peer
+			switch action {
+			case "ready":
+				p = testpeer.AcceptInit(t, ln, 6, testpeer.DesktopName)
+				beginDownload(t, p, 1)
+			case "fallback":
+				wrong := testpeer.AcceptInit(t, ln, 6, "different desktop")
+				wantClosed(t, wrong)
+				p = desktop.Peer
+				if got := p.Request(uvft.Request); got != "C:\\a" {
+					t.Fatal(got)
+				}
+				p.FT(uvft.Header, 0, 1, "C:\\a")
+				p.Send(make([]byte, 4))
+				p.Request(uvft.Header)
+			case "close":
+				conn, err := ln.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				conn.SetDeadline(deadline)
+				s.Close()
+				wantClosed(t, testpeer.New(t, conn))
+				if err := <-done; !errors.Is(err, context.Canceled) && !errors.Is(err, uvft.ErrDisabled) {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("cancelled download created a file")
+				}
+				return
+			}
+			p.FT(uvft.Block, 0, 0, "x")
+			p.FT(uvft.End, 0, 0, "")
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if s.DownloadPending() || s.DownloadFallback() != (action == "fallback") {
+				t.Fatal("incorrect final route")
+			}
+			if got, err := os.ReadFile(dst); err != nil || string(got) != "x" {
+				t.Fatal(got, err)
+			}
+			desktop.frame(s)
+		})
 	}
 }

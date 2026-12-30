@@ -203,7 +203,9 @@ func (info sessionInfo) metrics(cx *core.Scope) *core.Signal[sessionMetrics] {
 			m.up = formatRate(sample.desktop.tx + sample.download.tx)
 		}
 		if info.profile.SeparateDownloads && info.files.s.FilesAvailable() {
-			if info.files.s.DownloadFallback() {
+			if info.files.s.DownloadPending() {
+				m.channels = "独立下载  正在连接"
+			} else if info.files.s.DownloadFallback() {
 				m.channels = "独立下载  已回退到桌面连接"
 			} else if sample.measured {
 				m.channels = "桌面连接  " + sample.desktop.rates() + "\n独立下载  " + sample.download.rates()

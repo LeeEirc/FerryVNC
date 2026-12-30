@@ -139,7 +139,7 @@ func moreMenu(blur, disconnect func(), display, input core.Group) base.Menu {
 	return menu
 }
 
-func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], mode *core.Signal[display.Mode], maxFPS int, screens core.Node) core.Group {
+func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], prefs *core.Signal[display.Preferences], edit *core.Signal[bool], screens core.Node) core.Group {
 	zoom := core.Dynamic(func(*core.Scope) core.Node {
 		label := "原始比例"
 		if original.Get() {
@@ -163,7 +163,8 @@ func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bo
 		}()
 	})
 	refresh.Disabled = refreshing.Get
-	return core.Group{zoom, frameModeMenu(mode, maxFPS), screens, refresh}
+	settings := desktopMenuItem("session-display", "编码与帧率…", func() { edit.Set(true) })
+	return core.Group{zoom, frameModeMenu(prefs), settings, screens, refresh}
 }
 
 func menuCheck(checked func() bool) core.Show {
@@ -172,8 +173,8 @@ func menuCheck(checked func() bool) core.Show {
 	}}
 }
 
-func frameModeMenu(mode *core.Signal[display.Mode], maxFPS int) base.Submenu {
-	current := func() string { return modeName(mode.Get()) }
+func frameModeMenu(prefs *core.Signal[display.Preferences]) base.Submenu {
+	current := func() string { return modeName(prefs.Get().Quality) }
 	value := core.Text{ContentFunc: current, Class: muted, Style: core.Style{FontSize: 12}}
 	menu := base.Submenu{
 		TestID: "frame-mode", LabelFunc: func() string { return "画面模式，" + current() },
@@ -181,15 +182,24 @@ func frameModeMenu(mode *core.Signal[display.Mode], maxFPS int) base.Submenu {
 		Trigger: core.Group{text("画面模式", 13, ink), row(4, value, icon(lucide.ChevronRight(), 13, muted))},
 	}
 	for _, choice := range frameModes {
-		limit := display.Preferences{Quality: choice.value, MaxFPS: maxFPS}.FPS()
-		fps := strconv.Itoa(limit) + " FPS"
-		if choice.value == display.Auto && limit > display.DataSaver.MaxFPS() {
-			fps = strconv.Itoa(display.DataSaver.MaxFPS()) + "–" + fps
+		fps := func() string {
+			p := prefs.Get()
+			p.Quality = choice.value
+			label := strconv.Itoa(p.FPS()) + " FPS"
+			if p.Quality == display.Auto && p.FPS() > display.DataSaver.MaxFPS() {
+				return strconv.Itoa(display.DataSaver.MaxFPS()) + "–" + label
+			}
+			return label
 		}
-		item := desktopMenuItem(choice.id, choice.name+"（"+fps+"）", func() { mode.Set(choice.value) })
+		item := desktopMenuItem(choice.id, "", func() {
+			p := prefs.Get()
+			p.Quality = choice.value
+			prefs.Set(p)
+		})
+		item.LabelFunc = func() string { return choice.name + "（" + fps() + "）" }
 		item.Role = core.RoleMenuItemRadio
-		item.Checked = func() bool { return mode.Get() == choice.value }
-		item.Children = []core.Node{row(9, text(choice.name, 13, ink), text(fps, 12, muted)), menuCheck(item.Checked)}
+		item.Checked = func() bool { return prefs.Get().Quality == choice.value }
+		item.Children = []core.Node{row(9, text(choice.name, 13, ink), core.Text{ContentFunc: fps, Class: muted, Style: metricType}), menuCheck(item.Checked)}
 		menu.Children = append(menu.Children, item)
 	}
 	return menu

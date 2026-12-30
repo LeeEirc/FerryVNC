@@ -86,6 +86,9 @@ func TestUsernamePromptOnDesktopOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer live.Close()
+	if err := live.WaitForDownloads(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if live.DownloadFallback() || prompts != "userpass" {
 		t.Fatalf("download fallback %v, prompts %q", live.DownloadFallback(), prompts)
 	}

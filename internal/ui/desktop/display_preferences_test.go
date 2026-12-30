@@ -221,3 +221,108 @@ func TestH264SessionWindow(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionDisplayLive(t *testing.T) {
+	a, p := mockDesktop(t)
+	p.SetDeadline(time.Now().Add(15 * time.Second))
+	desktopFrame(p)
+	waitForPeerFrame(a)
+	open := func() {
+		t.Helper()
+		pressDesktopAction(a, "session-display")
+		a.WaitFor("id:session-fps", 2*time.Second)
+	}
+	open()
+	a.Press("id:codec-raw")
+	a.Type("id:session-fps", "61")
+	if !a.Find("id:apply-display").Props.Disabled {
+		t.Fatal("invalid frame rate enabled")
+	}
+	a.Press("id:cancel-display")
+	a.WaitForGone("id:display-dialog", time.Second)
+	open()
+	if a.Find("id:session-fps").Text != "" {
+		t.Fatal("cancelled frame rate persisted")
+	}
+	a.Press("id:codec-zrle")
+	a.Type("id:session-fps", "27")
+	if nsgotest.Target() != "" {
+		a.Screenshot("session-display")
+	}
+	a.Press("id:apply-display")
+	expectEncodingHints(t, p, 16)
+	desktopFrame(p)
+	pressDesktopAction(a, "frame-mode")
+	if a.Find("id:mode-auto").Props.Label != "自动（15–27 FPS）" {
+		t.Fatal("stale FPS cap")
+	}
+	a.Press("id:mode-hd")
+	// Switching between auto and HD with a fixed lossless encoding may
+	// not change the wire hints. Metrics still have to use the new cap.
+	withSessionInfo(a, func() {
+		a.Press("id:protocol-diagnostics")
+		a.Press("id:video-details")
+		if got := a.Find("id:frame-report").Text; !strings.Contains(got, "设定上限  27 FPS") || !strings.Contains(got, "首选编码  ZRLE") {
+			t.Fatal("stale settings", got)
+		}
+	})
+	open()
+	a.Press("id:codec-h264")
+	a.Press("id:fps-30")
+	a.Press("id:apply-display")
+	first := int32(7)
+	if h264.Available() {
+		first = 50
+	}
+	expectEncodingHints(t, p, first)
+	open()
+	a.Press("id:codec-auto")
+	a.Press("id:fps-auto")
+	a.Press("id:apply-display")
+	expectEncodingHints(t, p, 7)
+	desktopFrame(p)
+	pressDesktopAction(a, "frame-mode")
+	if a.Find("id:mode-auto").Props.Label != "自动（15–60 FPS）" || !a.Find("id:mode-hd").Props.Checked {
+		t.Fatal("auto reset lost quality or retained cap")
+	}
+}
+
+func TestSessionDisplayReconnect(t *testing.T) {
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	desktopFrame(p)
+	a.WaitFor("id:canvas", 2*time.Second)
+	waitForPeerFrame(a)
+	pressDesktopAction(a, "session-display")
+	a.Press("id:codec-raw")
+	a.Press("id:fps-24")
+	a.Press("id:apply-display")
+	expectEncodingHints(t, p, 0)
+	p.Close()
+	a.WaitFor("id:connection-stage", 2*time.Second)
+	rejoin := func(code int32, fps string) {
+		t.Helper()
+		next := testpeer.AcceptInit(t, ln, 6, testpeer.DesktopName)
+		next.ReadN(20)
+		expectEncodingHints(t, next, code)
+		next.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+		desktopFrame(next)
+		a.WaitFor("id:canvas", 2*time.Second)
+		waitForPeerFrame(a)
+		pressDesktopAction(a, "session-display")
+		if got := a.Find("id:session-fps").Text; got != fps {
+			t.Fatalf("reconnect FPS %q, want %q", got, fps)
+		}
+		a.Key("Escape")
+		a.WaitForGone("id:display-dialog", time.Second)
+	}
+	rejoin(0, "24")
+	pressDesktopAction(a, "disconnect")
+	a.WaitFor("id:connect", 2*time.Second)
+	a.Press("id:connect")
+	rejoin(7, "")
+}

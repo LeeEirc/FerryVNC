@@ -88,7 +88,7 @@ type Session struct {
 	wake                 chan struct{}
 	files                *uvft.Client
 	editTarget, editNote string
-	separate             bool
+	downloadReady        chan struct{} // nil when sharing, closed after the optional handshake publishes its result
 	downloads            *uvft.Client
 	stopDownloads        context.CancelCauseFunc
 	downloading          bool
@@ -166,6 +166,11 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		var lookupErr error
 		if opt.SavedPassword != nil {
 			password, err := opt.SavedPassword(n)
+			if err == nil {
+				// Only reuse the credential accepted on this connection. The
+				// background login must not reopen the store or prompt the UI.
+				opt.Password = password
+			}
 			if err == nil || opt.PromptPassword == nil || dial.Err() != nil {
 				return password, err
 			}
@@ -263,28 +268,33 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 		// Limit the amount of file data already queued ahead of a click.
 		conn.SetWriteBuffer(uvft.BlockSize)
 		s.files = uvft.NewClient(s.ctx, conn, s.flushInput)
+		if opt.SeparateDownloads {
+			s.downloadReady = make(chan struct{})
+			if unverified {
+				close(s.downloadReady)
+			}
+		}
 	}
 	// Drain the first frame before x11vnc blocks on a full desktop socket.
 	s.workers.Go(func() { <-s.ctx.Done(); conn.Close() })
 	s.workers.Go(conn.ClipboardWriter(s.ctx, s.cancel))
 	s.workers.Go(s.sendInput)
 	s.workers.Go(s.receive)
-	s.separate = s.files != nil && opt.SeparateDownloads
-	if s.separate && !unverified {
-		// An optional channel must never take down a working desktop. Keep
-		// the original authenticated connection if the second dial fails.
-		cfg.Report = nil
-		cfg.ConfirmUnverified = nil
+	if s.downloadReady != nil && !unverified {
+		// Publish the desktop immediately. Only a download should wait for
+		// this optional login. A cancelled dial must not outlive the session.
+		cfg.Report, cfg.Progress = nil, nil
+		cfg.ConfirmUnverified, cfg.PromptUsername, cfg.VerifyRA2 = nil, nil, nil
 		cfg.User = opt.User
-		cfg.PromptUsername = nil
-		opt.PromptPassword = nil
-		aux, cancelAux := context.WithTimeout(dial, 5*time.Second)
-		s.openDownloads(aux, address, cfg)
-		cancelAux()
-		if err := s.Err(); err != nil {
-			s.Close()
-			return nil, fmt.Errorf("%w：%w", ErrSeparateDownloads, err)
-		}
+		password := opt.Password
+		cfg.Password = func(rfb.Negotiation) (string, error) { return password, nil }
+		s.workers.Go(func() {
+			aux, cancelAux := context.WithTimeout(s.ctx, 5*time.Second)
+			defer cancelAux()
+			s.openDownloads(aux, address, cfg)
+			close(s.downloadReady)
+			s.notify()
+		})
 	}
 	s.workers.Go(s.runQueue)
 	return s, nil
@@ -314,7 +324,6 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 	}
 	match := s.conn.Negotiated()
 	cfg.Match = &match
-	cfg.VerifyRA2 = nil
 	if pinned, ok := s.conn.RA2Identity(); ok {
 		cfg.VerifyRA2 = func(_ context.Context, id rfb.RA2Identity) error {
 			if id != pinned {
@@ -572,16 +581,47 @@ func (s *Session) CanDelete(item uvft.Entry) bool {
 	return s.FilesAvailable() && s.files.CanDelete(item)
 }
 
+// DownloadPending reports whether the optional connection is still starting.
+func (s *Session) DownloadPending() bool {
+	if s.downloadReady == nil {
+		return false
+	}
+	select {
+	case <-s.downloadReady:
+		return false
+	default:
+		return true
+	}
+}
+
+// WaitForDownloads waits for a route decision, including fallback. Cancelling
+// one queued download does not cancel the shared handshake.
+func (s *Session) WaitForDownloads(ctx context.Context) error {
+	if s.downloadReady != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.ctx.Done():
+			return s.Err()
+		case <-s.downloadReady:
+		}
+	}
+	return ctx.Err()
+}
+
 // DownloadFallback reports a failed or retired auxiliary channel. Subsequent
 // downloads use the desktop stream. Never replay an interrupted transfer.
 func (s *Session) DownloadFallback() bool {
-	return s.separate && (s.downloads == nil || s.downloads.Disabled())
+	return s.downloadReady != nil && !s.DownloadPending() && (s.downloads == nil || s.downloads.Disabled())
 }
 
 func (s *Session) receive() {
 	for {
 		event, err := s.conn.Receive()
 		if err != nil {
+			if s.DownloadPending() {
+				err = fmt.Errorf("%w：%w", ErrSeparateDownloads, err)
+			}
 			s.cancel(err)
 			return
 		}
@@ -652,6 +692,9 @@ func (s *Session) List(ctx context.Context, dir string) ([]uvft.Entry, error) {
 }
 
 func (s *Session) Download(ctx context.Context, remote, local string, progress uvft.Progress) error {
+	if err := s.WaitForDownloads(ctx); err != nil {
+		return err
+	}
 	if err := s.acquire(ctx); err != nil {
 		return err
 	}

@@ -67,6 +67,9 @@ func modernSession(t *testing.T, opt Options, minor int, ultra bool, auxiliary f
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
+	if err := s.WaitForDownloads(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	return s, peer{p, t}
 }
 
