@@ -513,6 +513,17 @@ macOS arm64 客户端连接 Debian 13 上的 x11vnc 0.9.17 与 LibVNCServer 0.9.
 
 ### UltraVNC 兼容性
 
+通过 NEC 访问 x11vnc 时，使用 `go test -count=1 -run '^Test(Ultra.*|SharedAppleGreeting|AppleBannerDoesNotNegotiateUltra)$' ./internal/rfb` 回归 Type 17 的声明顺序、第二轮登录选择、重试和 Apple 兼容性。测试不依赖外部服务。
+
+另在本机隔离环境运行 NEC 的 VNC 代理和 x11vnc 0.9.17（`-ultrafilexfer`，RFB 3.6）。JumpServer Core 的授权和审计 API 由本机测试服务应答。FerryVNC 使用实际会话和文件传输代码，开启「UltraVNC 文件传输」，关闭「x11vnc 文件传输兼容」和「独立下载连接」。
+
+| NEC 提供的认证 | RFB 3.8 和 3.889 两种版本标识的结果 |
+| --- | --- |
+| TLS 优先 | 先选择 Type 17，再自动选择 X509Plain、指定严格 TLS 或指定 RA2ne（Type 6），共 6 组通过。 |
+| 强制 TLS | 先选择 Type 17，再自动选择 X509Plain 或指定严格 TLS，共 4 组通过。手选 RA2ne 均未登录。 |
+
+每组上传 1,048,577 字节随机数据，核对资产磁盘、目录列表和下载文件，删除样本后刷新桌面。三端 SHA-256 一致。X509Plain 使用 TLS 1.3 校验证书链和 IP，RA2ne 核验网关公钥指纹。四种网关配置在证书不受信任时均终止连接，没有请求密码或重试其他认证。
+
 运行 `go test -race -count=1 ./internal/rfb ./internal/session ./internal/uvft ./internal/app ./internal/ui/desktop`。模拟对端覆盖 Apple 3.889、Type 17 续接认证、异常状态、RA2ne 两种凭据格式、文件权限拒绝、Unicode 目录协商和独立连接不匹配。Apple 屏幕共享仍需实机验证。
 
 在隔离的 Linux arm64 环境通过回环地址连接 TigerVNC 1.15.0，分别仅启用 VncAuth、RA2ne 和 RA2ne_256。三种模式均收到 640 × 480 首帧并完成手动刷新，均未启用文件功能。x11vnc 0.9.17 启用 `-shared -ultrafilexfer` 后，单连接和独立下载均通过文件及目录往返、内容校验和传输中断后刷新测试。

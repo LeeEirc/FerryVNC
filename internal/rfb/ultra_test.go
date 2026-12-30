@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,7 @@ func TestUltraMixedLogins(t *testing.T) {
 		{"forceVNC", AuthVNC, "demo", []byte{3, 119, 1, 2}, nil},
 		{"missingUser", AuthAuto, "", []byte{2, 119, 113}, ErrUsernameRequired},
 		{"forceMSLogon", AuthMSLogon, "demo", []byte{2, 1, 2}, ErrSecurity},
+		{"forceRA2neOnTLSOnly", AuthRA2ne, "demo", []byte{1, secVeNCrypt}, ErrSecurity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &Config{User: tc.user, Auth: tc.mode, Password: vectorPassword}
@@ -70,9 +72,11 @@ func TestUltraVeNCryptPasswordRetry(t *testing.T) {
 	offer := []byte{3, secUltra, secVNC, secVeNCrypt}
 	h := &handshake{version: 8, minor: 8, cfg: cfg}
 	server, done := runAuth(t, h)
-	negotiateVeNCrypt(t, server, offer, []uint32{subX509Plain}, 0)
-	if err := <-done; !errors.Is(err, errRetryPlain) || h.retry != secUltra {
-		t.Fatalf("expected a Type 17 retry, got %d, %v", h.retry, err)
+	authStep(t, server, offer, []byte{secUltra})
+	authStep(t, server, []byte{255, 255, 255, 255}, nil)
+	negotiateVeNCrypt(t, server, []byte{2, secVNC, secVeNCrypt}, []uint32{subX509Plain}, 0)
+	if err := <-done; !errors.Is(err, errRetryPlain) || h.retry != (loginRetry{method: secVNC, type17: true}) {
+		t.Fatalf("expected a VNC retry after Type 17, got %+v, %v", h.retry, err)
 	}
 	retry := &handshake{version: 8, minor: 8, cfg: cfg, retry: h.retry}
 	server, done = runAuth(t, retry)
@@ -82,6 +86,18 @@ func TestUltraVeNCryptPasswordRetry(t *testing.T) {
 	authStep(t, server, make([]byte, 4), nil)
 	if err := <-done; err != nil || !retry.negotiated.UltraVNC || retry.negotiated.SecurityType != secVNC {
 		t.Fatalf("negotiated %+v, error %v", retry.negotiated, err)
+	}
+	// A lost marker or a different second list cannot authorize another login.
+	server, done = runAuth(t, &handshake{version: 8, minor: 8, cfg: cfg, retry: h.retry})
+	authStep(t, server, []byte{1, secVNC}, nil)
+	if err := <-done; !errors.Is(err, ErrSecurity) {
+		t.Fatalf("missing Type 17 on retry: %v", err)
+	}
+	server, done = runAuth(t, &handshake{version: 8, minor: 8, cfg: cfg, retry: h.retry})
+	authStep(t, server, offer, []byte{secUltra})
+	authStep(t, server, []byte{255, 255, 255, 255, 1, secNone}, nil)
+	if err := <-done; !errors.Is(err, ErrSecurity) {
+		t.Fatalf("changed direct login on retry: %v", err)
 	}
 }
 
@@ -94,11 +110,70 @@ func TestUltraDirectPasswordExcludedByPolicy(t *testing.T) {
 		}
 		h := &handshake{version: 8, minor: 8, cfg: cfg}
 		server, done := runAuth(t, h)
-		negotiateVeNCrypt(t, server, []byte{3, secUltra, secVNC, secVeNCrypt}, []uint32{subX509Plain}, subX509Plain)
+		authStep(t, server, []byte{3, secUltra, secVNC, secVeNCrypt}, []byte{secUltra})
+		authStep(t, server, []byte{255, 255, 255, 255}, nil)
+		negotiateVeNCrypt(t, server, []byte{2, secVNC, secVeNCrypt}, []uint32{subX509Plain}, subX509Plain)
 		authStep(t, server, []byte{0}, nil) // Stop after the subtype selection.
-		if err := <-done; !errors.Is(err, ErrSecurity) || h.retry != 0 {
-			t.Fatalf("unexpected retry %d, error %v", h.retry, err)
+		if err := <-done; !errors.Is(err, ErrSecurity) || h.retry.method != 0 {
+			t.Fatalf("unexpected retry %+v, error %v", h.retry, err)
 		}
+	}
+}
+
+func TestUltraNoFallbackFromFirstList(t *testing.T) {
+	h := &handshake{version: 8, minor: 8, cfg: &Config{Password: vectorPassword}}
+	server, done := runAuth(t, h)
+	authStep(t, server, []byte{3, secVNC, secVeNCrypt, secUltra}, []byte{secUltra})
+	authStep(t, server, []byte{255, 255, 255, 255}, nil)
+	// Only the first list offered VncAuth. No login in the new list can
+	// use a VNC password without a username.
+	negotiateVeNCrypt(t, server, []byte{1, secVeNCrypt}, []uint32{subX509Plain}, 0)
+	if err := <-done; !errors.Is(err, ErrUsernameRequired) || h.retry.method != 0 {
+		t.Fatalf("unexpected retry %+v, error %v", h.retry, err)
+	}
+}
+
+func TestUltraNECLogin(t *testing.T) {
+	// NEC offers Type 17 alongside the login methods. Its TLS-only policy
+	// advertises no RSA-AES methods, even with the shared 3.889 greeting.
+	for _, tc := range []struct {
+		name     string
+		minor    int
+		auth     AuthMode
+		required bool
+		choice   byte
+	}{
+		{"standard", 8, AuthAuto, false, secVeNCrypt},
+		{"preferred", 889, AuthAuto, false, secVeNCrypt},
+		{"explicitTLS", 889, AuthVeNCrypt, false, secVeNCrypt},
+		{"required", 889, AuthAuto, true, secVeNCrypt},
+		{"explicitRA2ne", 889, AuthRA2ne, false, secRA2ne},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{User: "viewer", Auth: tc.auth, RequireTLS: tc.required}
+			h := &handshake{version: 8, minor: tc.minor, cfg: cfg}
+			server, done := runAuth(t, h)
+			offer := []byte{4, secVeNCrypt, secRA2ne256, secRA2ne, secUltra}
+			next := []byte{3, secVeNCrypt, secRA2ne256, secRA2ne}
+			if tc.required {
+				offer, next = []byte{2, secVeNCrypt, secUltra}, []byte{1, secVeNCrypt}
+			}
+			authStep(t, server, offer, []byte{secUltra})
+			authStep(t, server, []byte{255, 255, 255, 255}, nil)
+			want := uint32(tc.choice)
+			if tc.choice == secVeNCrypt {
+				want = subX509Plain
+				negotiateVeNCrypt(t, server, next, []uint32{want}, want)
+			} else {
+				authStep(t, server, next, []byte{tc.choice})
+			}
+			server.Close() // stop before the TLS or RSA-AES exchange
+			if err := <-done; !errors.Is(err, io.EOF) || !h.negotiated.UltraVNC || h.negotiated.SecurityType != want ||
+				h.negotiated.VeNCrypt != (tc.choice == secVeNCrypt) || !slices.Contains(h.diag.Offered, secUltra) ||
+				!slices.Contains(h.diag.Continue, uint32(tc.choice)) || slices.Contains(h.diag.Continue, secUltra) {
+				t.Fatalf("negotiated %+v, diagnostics %+v, error %v", h.negotiated, h.diag, err)
+			}
+		})
 	}
 }
 
@@ -180,6 +255,16 @@ func TestAppleBannerDoesNotNegotiateUltra(t *testing.T) {
 	authStep(t, server, make([]byte, 4), nil)
 	if err := <-done; err != nil || h.negotiated.UltraVNC {
 		t.Fatalf("Apple server classified as UltraVNC: %+v, %v", h.negotiated, err)
+	}
+
+	// A forced login must not filter Apple out of the original offer when
+	// deciding whether the shared banner permits an UltraVNC declaration.
+	h = &handshake{version: 8, minor: 889, cfg: &Config{Auth: AuthVeNCrypt, User: "viewer"}}
+	server, done = runAuth(t, h)
+	negotiateVeNCrypt(t, server, []byte{3, secUltra, secVeNCrypt, secApple}, []uint32{subX509Plain}, subX509Plain)
+	server.Close()
+	if err := <-done; !errors.Is(err, io.EOF) || h.negotiated.UltraVNC {
+		t.Fatalf("Apple offer misclassified with manual TLS: %+v, %v", h.negotiated, err)
 	}
 }
 

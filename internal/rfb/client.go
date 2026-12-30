@@ -231,7 +231,7 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 		open = (&net.Dialer{}).DialContext
 	}
 	host, _, _ := net.SplitHostPort(address)
-	var retry uint32
+	var retry loginRetry
 	for {
 		cfg.progress("正在建立连接…")
 		socket, err := open(ctx, "tcp", address)
@@ -247,7 +247,7 @@ func Dial(ctx context.Context, address string, cfg *Config) (*Conn, error) {
 			return c, nil
 		}
 		socket.Close()
-		if retry != 0 || h.retry == 0 || cfg.tlsOnly() || !errors.Is(err, errRetryPlain) {
+		if retry.method != 0 || h.retry.method == 0 || cfg.tlsOnly() || !errors.Is(err, errRetryPlain) {
 			return nil, err
 		}
 		retry = h.retry
@@ -266,6 +266,13 @@ func NewConn(ctx context.Context, socket net.Conn, cfg *Config) (*Conn, error) {
 	return h.start()
 }
 
+// A VeNCrypt redial must replay the same viewer declaration and select
+// the direct login that was actually offered alongside VeNCrypt.
+type loginRetry struct {
+	method uint32
+	type17 bool
+}
+
 // Keep credentials and the dial context out of the long-lived Conn.
 type handshake struct {
 	ctx                   context.Context
@@ -273,7 +280,7 @@ type handshake struct {
 	cfg                   *Config
 	host                  string
 	version, major, minor int
-	retry                 uint32 // direct method offered alongside VeNCrypt
+	retry                 loginRetry
 	secure                bool
 	negotiated            Negotiation
 	diag                  Diagnostics

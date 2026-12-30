@@ -100,19 +100,6 @@ func (h *handshake) authenticate() error {
 	if h.cfg.KasmVNC && (h.version != 8 || method != secVNC || h.cfg.tlsOnly()) {
 		return ErrSecurity
 	}
-	// Type 17 identifies an UltraVNC viewer. WinVNC sends AuthContinue
-	// followed by a fresh list on this stream. It is not a login method.
-	if method == secUltra {
-		h.diag.Stage = "UltraVNC AuthContinue"
-		if err := h.securityResult(authContinue); err != nil {
-			return err
-		}
-		h.negotiated.UltraVNC = true
-		method, err = h.securityType()
-		if err != nil {
-			return err
-		}
-	}
 	if method == secTight {
 		h.negotiated.Tight = true
 		h.diag.Stage = "Tight"
@@ -193,37 +180,17 @@ func (h *handshake) securityResult(expected uint32) error {
 	return fmt.Errorf("%w: status %d", ErrAuth, status)
 }
 
-func (h *handshake) securityType() (uint32, error) {
-	// On a VeNCrypt retry the direct method must still be available.
-	// Type 17 only announces the second security list.
-	allows := func(method uint32) bool {
-		return h.cfg.Auth.allows(method) && (h.retry == 0 || h.retry == method || h.retry == secUltra)
-	}
-	if h.version == 3 {
-		var method uint32
-		if err := binary.Read(h.conn, binary.BigEndian, &method); err != nil {
-			return 0, err
-		}
-		if method == 0 {
-			return 0, fmt.Errorf("%w: %s", ErrSecurity, h.reason())
-		}
-		h.diag.Offered = []uint32{method}
-		if h.cfg.tlsOnly() || !allows(method) || (method != secNone && method != secVNC && method != secMSLogonLegacy) {
-			return 0, fmt.Errorf("%w: server requires security type %d", ErrSecurity, method)
-		}
-		return method, nil
-	}
-
+func (h *handshake) readSecurityTypes() ([]byte, error) {
 	var count [1]byte
 	if _, err := io.ReadFull(h.conn, count[:]); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if count[0] == 0 {
-		return 0, fmt.Errorf("%w: %s", ErrSecurity, h.reason())
+		return nil, fmt.Errorf("%w: %s", ErrSecurity, h.reason())
 	}
 	offered := make([]byte, count[0])
 	if _, err := io.ReadFull(h.conn, offered); err != nil {
-		return 0, err
+		return nil, err
 	}
 	list := make([]uint32, len(offered))
 	for i, id := range offered {
@@ -234,7 +201,72 @@ func (h *handshake) securityType() (uint32, error) {
 	} else {
 		h.diag.Offered = list
 	}
+	return offered, nil
+}
 
+// The 3.889 greeting is shared with Apple Screen Sharing. Inspect the
+// original offer, independent of the user's login mode or TLS policy.
+func (h *handshake) offersType17(offered []byte) bool {
+	if h.version != 8 || !slices.Contains(offered, secUltra) {
+		return false
+	}
+	if h.minor != 889 {
+		return true
+	}
+	return !slices.Contains(offered, secApple) && slices.ContainsFunc(offered, func(id byte) bool {
+		return id == secVeNCrypt || isRA2(uint32(id)) || isMSLogon(uint32(id))
+	})
+}
+
+// Type 17 is a viewer declaration, not a login or fallback. Send it at most
+// once and rank only the fresh list that follows AuthContinue.
+func (h *handshake) loginTypes() ([]byte, error) {
+	offered, err := h.readSecurityTypes()
+	if err != nil || h.cfg.KasmVNC {
+		return offered, err
+	}
+	ultra := h.offersType17(offered)
+	if h.retry.method != 0 && h.retry.type17 != ultra {
+		return nil, fmt.Errorf("%w: Type 17 changed on VeNCrypt retry", ErrSecurity)
+	}
+	if !ultra {
+		return offered, nil
+	}
+	h.diag.Stage = "UltraVNC AuthContinue"
+	if _, err := h.conn.Write([]byte{secUltra}); err != nil {
+		return nil, err
+	}
+	if err := h.securityResult(authContinue); err != nil {
+		return nil, err
+	}
+	h.negotiated.UltraVNC = true
+	h.diag.Stage = "认证方式协商"
+	return h.readSecurityTypes()
+}
+
+func (h *handshake) securityType() (uint32, error) {
+	allows := func(method uint32) bool {
+		return h.cfg.Auth.allows(method) && (h.retry.method == 0 || h.retry.method == method)
+	}
+	if h.version == 3 {
+		var method uint32
+		if err := binary.Read(h.conn, binary.BigEndian, &method); err != nil {
+			return 0, err
+		}
+		if method == 0 {
+			return 0, fmt.Errorf("%w: %s", ErrSecurity, h.reason())
+		}
+		h.diag.Offered = []uint32{method}
+		if h.retry.type17 || h.cfg.tlsOnly() || !allows(method) || (method != secNone && method != secVNC && method != secMSLogonLegacy) {
+			return 0, fmt.Errorf("%w: server requires security type %d", ErrSecurity, method)
+		}
+		return method, nil
+	}
+
+	offered, err := h.loginTypes()
+	if err != nil {
+		return 0, err
+	}
 	if h.cfg.KasmVNC {
 		if h.version != 8 || !slices.Contains(offered, secVNC) {
 			return 0, ErrSecurity
@@ -274,15 +306,6 @@ func (h *handshake) securityType() (uint32, error) {
 			break
 		}
 	}
-	ultra := h.version == 8 && !h.negotiated.UltraVNC && slices.Contains(offered, secUltra)
-	if ultra && h.minor == 889 {
-		// Some UltraVNC-compatible servers also advertise RFB 3.889.
-		// Skip Type 17 whenever the server offers Apple authentication.
-		ultra = !slices.Contains(offered, secApple) && (ra2 != 0 || ms != 0)
-	}
-	if h.retry == secUltra && !h.negotiated.UltraVNC && !ultra {
-		return 0, fmt.Errorf("%w: missing Type 17 on VeNCrypt retry", ErrSecurity)
-	}
 	var method byte
 	if !h.cfg.tlsOnly() {
 		hasUser := strings.TrimSpace(h.cfg.User) != ""
@@ -314,24 +337,15 @@ func (h *handshake) securityType() (uint32, error) {
 			method = secApple
 		}
 	}
-	// A Type 17 retry must still identify the viewer first, but the marker
-	// must not hide an available direct login when ranking VeNCrypt offers.
-	fallback := method
-	if ultra {
-		method = secUltra
-		if fallback == 0 {
-			fallback = secUltra
-		}
-	}
-	if h.retry == 0 && has(secVeNCrypt) && !(ultra && match != nil && match.UltraVNC) {
+	if h.retry.method == 0 && has(secVeNCrypt) {
 		if _, err := h.conn.Write([]byte{secVeNCrypt}); err != nil {
 			return 0, err
 		}
 		h.negotiated.VeNCrypt = true
 		h.diag.Stage = "VeNCrypt"
-		subtype, err := h.veNCrypt(uint32(fallback), missingUser)
+		subtype, err := h.veNCrypt(uint32(method), missingUser)
 		if err == errRetryPlain {
-			h.retry = uint32(method)
+			h.retry = loginRetry{method: uint32(method), type17: h.negotiated.UltraVNC}
 		}
 		return subtype, err
 	}
@@ -341,7 +355,7 @@ func (h *handshake) securityType() (uint32, error) {
 		}
 		return 0, fmt.Errorf("%w: available security types %v", ErrSecurity, offered)
 	}
-	_, err := h.conn.Write([]byte{method})
+	_, err = h.conn.Write([]byte{method})
 	return uint32(method), err
 }
 
@@ -417,8 +431,7 @@ func (h *handshake) selectVeNCrypt(offered []uint32, fallback uint32, missingUse
 		}
 		offered = []uint32{match.SecurityType}
 	}
-	// A redial skips VeNCrypt. Type 17 only leads to another list, so
-	// it cannot satisfy a mode which requires an anonymous TLS subtype.
+	// A redial skips VeNCrypt and cannot provide a required TLS subtype.
 	switch h.cfg.Auth {
 	case AuthTLSNone, AuthTLSVNC, AuthTLSPlain:
 		fallback = 0
@@ -478,9 +491,8 @@ func (h *handshake) selectVeNCrypt(offered []uint32, fallback uint32, missingUse
 			return 0, errRetryPlain
 		}
 	}
-	// Type 17 alone is not a usable login. Prefer the current handshake
-	// when there is no direct method ready to use without a username.
-	if fallback == 0 || fallback == secUltra {
+	// Prefer the current handshake when no direct login is ready.
+	if fallback == 0 {
 		if promptMethod == subX509Plain || (promptMethod == subTLSPlain && anonymousAvailable()) {
 			return promptMethod, nil
 		}

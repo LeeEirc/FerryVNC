@@ -207,8 +207,8 @@ func TestVeNCryptRSAEncryption(t *testing.T) {
 	h := &handshake{version: 8}
 	server, done := runAuth(t, h)
 	negotiateVeNCrypt(t, server, []byte{2, 5, 19}, []uint32{1, 2, 130}, 0)
-	if err := <-done; !errors.Is(err, errRetryPlain) || h.retry != 5 {
-		t.Fatalf("direct RA2 fallback: %d, %v", h.retry, err)
+	if err := <-done; !errors.Is(err, errRetryPlain) || h.retry != (loginRetry{method: secRA2}) {
+		t.Fatalf("direct RA2 fallback: %+v, %v", h.retry, err)
 	}
 	server, done = runAuth(t, &handshake{version: 8, retry: h.retry})
 	authStep(t, server, []byte{2, 19, 130}, nil)

@@ -89,9 +89,9 @@ FerryVNC 自动协商协议版本，无需手动选择。标准 RFB 3.8 使用�
 | TigerVNC x0vncserver | 共享现有 X11 桌面。服务端启用 `X509Vnc` 时，可使用严格 TLS 和 VNC 密码。现有显示器可能只允许指定分辨率。 |
 | WayVNC（Sway） | `X509Plain` 需要用户名、密码和受信任的服务器证书。使用 `RA2_256` 时，先核对公钥指纹。是否允许跟随窗口调整分辨率取决于远端输出。 |
 
-如果服务端提供 [UltraVNC Type 17](https://github.com/ultravnc/UltraVNC/blob/main/winvnc/winvnc/vncclient.cpp#L1477-L1519)，客户端可用它声明兼容性。服务端回复 `AuthContinue`（`0xffffffff`）后，客户端在同一连接读取新的安全类型列表并完成登录。收到最终成功状态后才会初始化桌面。
+在标准 RFB 3.8 连接中，如果服务端提供 [UltraVNC Type 17](https://github.com/ultravnc/UltraVNC/blob/main/winvnc/winvnc/vncclient.cpp#L1477-L1519)，FerryVNC 会先用它声明兼容性，即使服务端同时提供 VeNCrypt。服务端回复 `AuthContinue`（`0xffffffff`）后，客户端只从新列表中选择登录方式。声明兼容性不会授予文件权限，也不会改变证书校验或登录策略。
 
-部分支持 UltraVNC 文件传输的服务端也会声明 `003.889`。FerryVNC 回复 `003.008` 后，如果服务端提供 Type 17 和可用的 RSA-AES 或 MS-Logon 认证方式，且未提供 Apple Type 30，就会协商 UltraVNC 文件传输。
+部分支持 UltraVNC 文件传输的服务端也会声明 `003.889`。FerryVNC 回复 `003.008` 后，仅当初始列表同时提供 Type 17 和 VeNCrypt、RSA-AES、MS-Logon 中的至少一种，且没有 Apple Type 30 时，才会发送 Type 17。
 
 使用 [RSA-AES](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#rsa-aes-security-type) 时，客户端在发送凭据前核对服务器公钥的 SHA-256 指纹。首次连接会显示指纹。指纹按 RFB 格式计算，包含密钥位数、模数和补齐后的指数。请通过可信渠道核对，无法确认时取消连接。默认选择「仅本次继续」时，下次登录需重新核对。
 
@@ -397,6 +397,8 @@ GDK_BACKEND=wayland ./dist/FerryVNC-0.1.0-linux_x64/FerryVNC
 3. 点击工具栏的文件夹图标打开右侧面板。点击目录进入，或点击路径栏输入绝对路径后按回车。路径栏两侧可返回上一级、刷新目录。
 4. 路径栏下方依次是「上传」「下载」「新建目录」和「传输限速」。在上传菜单中选择「上传文件…」或「上传文件夹…」，两者均可多选。要下载，点击文件名或勾选目录左侧的方框，再点击下载图标。单个文件可另存，其他情况选择保存目录。
 5. 选中单个项目后，点击铅笔图标可重命名，点击废纸篓图标并确认可永久删除。WinVNC 只能删除文件，避免服务端递归删除整个目录。x11vnc 还可删除空目录。操作前会复查名称、类型和长度，无法识别同名同长度的替换。请避免其他程序同时写入或修改该目录。
+
+**通过 NEC 访问 x11vnc 资产**时，保持「UltraVNC 文件传输」开启，无需勾选「x11vnc 文件传输兼容」。FerryVNC 与 NEC 协商 Type 17，NEC 再与资产协商文件协议。资产须启用文件传输，JumpServer 也须授予相应操作权限。建议使用 X509Plain 并校验 NEC 证书。RA2ne 仅加密登录过程。
 
 **拖放上传前，先打开目标目录。** 从本机文件管理器把文件和文件夹一起拖到「远端文件」面板，核对目录和清单后点击「上传」。落在某个子目录的行上时，目标仍是路径栏中的当前目录。拖入的顶层项目中有重名项、无法读取的项目或链接时，整批都不会入队。浏览器链接和远端桌面画布不能用来拖放上传。
 

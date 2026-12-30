@@ -49,11 +49,11 @@ func TestVeNCryptAnonymousSelection(t *testing.T) {
 			cfg.Auth = tc.mode
 			h := &handshake{version: 8, cfg: cfg}
 			server, result := runAuth(t, h)
-			offer := []byte{1, 19}
 			if tc.mode == AuthTLSNone {
-				// An UltraVNC marker isn't a direct login alternative.
-				offer = []byte{2, 17, 19}
+				authStep(t, server, []byte{2, 17, 19}, []byte{17})
+				authStep(t, server, []byte{255, 255, 255, 255}, nil)
 			}
+			offer := []byte{1, 19}
 			anonymous := tc.want >= 257 && tc.want <= 259
 			if anonymous && !anontls.Available() {
 				negotiateVeNCrypt(t, server, offer, tc.offers, 0)
@@ -106,8 +106,8 @@ func TestVeNCryptAnonymousPolicy(t *testing.T) {
 			h := &handshake{version: 8, cfg: cfg}
 			server, result := runAuth(t, h)
 			negotiateVeNCrypt(t, server, []byte{1, 19}, tc.offers, 0)
-			if err := <-result; !errors.Is(err, tc.want) || h.retry != 0 || h.negotiated.SecurityType != 0 || h.diag.MissingAnonymousTLS {
-				t.Fatalf("unexpected selection %+v (retry %d), got %v, want %v", h.negotiated, h.retry, err, tc.want)
+			if err := <-result; !errors.Is(err, tc.want) || h.retry.method != 0 || h.negotiated.SecurityType != 0 || h.diag.MissingAnonymousTLS {
+				t.Fatalf("unexpected selection %+v (retry %+v), got %v, want %v", h.negotiated, h.retry, err, tc.want)
 			}
 		})
 	}
@@ -154,10 +154,12 @@ func TestVeNCryptDoNotRedialForUsername(t *testing.T) {
 	}}
 	h := &handshake{version: 8, cfg: cfg}
 	server, done := runAuth(t, h)
-	negotiateVeNCrypt(t, server, []byte{2, 17, 19}, []uint32{262}, 262)
+	authStep(t, server, []byte{2, 17, 19}, []byte{17})
+	authStep(t, server, []byte{255, 255, 255, 255}, nil)
+	negotiateVeNCrypt(t, server, []byte{1, 19}, []uint32{262}, 262)
 	authStep(t, server, []byte{0}, nil) // Server rejects the subtype.
-	if err := <-done; !errors.Is(err, ErrSecurity) || h.retry != 0 {
-		t.Fatalf("retry %d, error %v", h.retry, err)
+	if err := <-done; !errors.Is(err, ErrSecurity) || h.retry.method != 0 {
+		t.Fatalf("retry %+v, error %v", h.retry, err)
 	}
 }
 
@@ -189,7 +191,7 @@ func TestVeNCryptMissingRuntime(t *testing.T) {
 		checks   int
 	}{
 		{"onlyAnonymous", AuthAuto, []uint32{257, 258, 259}, 0, false, 0, unavailable, 1},
-		{"manualNeverDowngrades", AuthTLSVNC, []uint32{1, 2, 258, 261}, secUltra, false, 0, unavailable, 1},
+		{"manualNeverDowngrades", AuthTLSVNC, []uint32{1, 2, 258, 261}, secVNC, false, 0, unavailable, 1},
 		{"subtypeVNC", AuthAuto, []uint32{1, 2, 258}, 0, false, secVNC, nil, 1},
 		{"directVNC", AuthAuto, []uint32{1, 258}, secVNC, false, 0, errRetryPlain, 1},
 		{"certificateFirst", AuthAuto, []uint32{257, 258, 260}, secVNC, false, subX509None, nil, 0},
