@@ -131,7 +131,7 @@ func deviceSettingsSummary(p app.Profile) core.Node {
 	if p.Files && !p.ViewOnly {
 		files = "开启"
 		if p.X11VNCFiles {
-			files += " · x11vnc 兼容"
+			files += " · " + x11VNCFilesLabel
 		}
 		if p.SeparateDownloads {
 			files += " · 独立下载"

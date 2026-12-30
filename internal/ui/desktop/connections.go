@@ -1,12 +1,13 @@
 package desktop
 
 import (
-	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
+
+const x11VNCFilesLabel = "x11vnc 文件传输兼容"
 
 func (c *deviceCenter) connectionForm(cx *core.Scope, edit bool) core.Node {
 	name := field("name", "可选", c.name)
@@ -145,7 +146,7 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 			label += " · 只读"
 		} else if c.files.Get() {
 			if c.x11VNCFiles.Get() {
-				label += " · x11vnc 兼容"
+				label += " · " + x11VNCFilesLabel
 			}
 			if c.separateDownloads.Get() {
 				label += " · 独立下载已开启"
@@ -196,13 +197,9 @@ func (c *deviceCenter) fileOptions(*core.Scope) core.Node {
 		}),
 		core.Show{When: func() bool { return c.files.Get() && !c.viewOnly.Get() }, Then: func(*core.Scope) core.Node {
 			return core.View{Style: core.Style{Margin: core.Edges{Left: 22}, Gap: 4}, Children: []core.Node{
-				core.Show{When: func() bool { return app.SupportsX11VNCFiles(c.auth.Get()) }, Then: func(*core.Scope) core.Node {
-					return core.Group{
-						toggle("x11vnc-files", "x11vnc 原生 TLS 兼容", c.x11VNCFiles, c.busy.Get),
-						core.Show{When: c.x11VNCFiles.Get, Then: func(*core.Scope) core.Node {
-							return text("仅用于已开启 -ultrafilexfer 的 x11vnc。协商到 TLSVNC 或 X509VNC 后启用，不改变认证设置。", 12, muted)
-						}},
-					}
+				toggle("x11vnc-files", x11VNCFilesLabel, c.x11VNCFiles, c.busy.Get),
+				core.Show{When: c.x11VNCFiles.Get, Then: func(*core.Scope) core.Node {
+					return text("仅用于已开启 -ultrafilexfer 的 x11vnc。登录后首次使用文件传输时查询权限，不改变认证和加密设置。", 12, muted)
 				}},
 				toggle("separate-downloads", "独立下载连接（需允许多连接）", c.separateDownloads, c.busy.Get),
 				core.Show{When: c.separateDownloads.Get, Then: func(*core.Scope) core.Node {

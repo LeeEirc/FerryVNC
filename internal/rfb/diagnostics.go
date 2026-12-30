@@ -76,9 +76,12 @@ func (n Negotiation) TLSVNC() bool {
 	return n.VeNCrypt && n.SecurityType == subTLSVNC
 }
 
-// X509VNC is VNC password authentication inside certificate-based TLS.
-func (n Negotiation) X509VNC() bool {
-	return n.VeNCrypt && n.SecurityType == subX509VNC
+// CanSelectX11VNCFiles allows an explicit dialect choice on a standard
+// RFB greeting. Login methods do not advertise file extensions. Never
+// override Type 17 or infer compatibility from a nonstandard greeting.
+func (n Negotiation) CanSelectX11VNCFiles() bool {
+	return !n.KasmVNC && !n.UltraVNC && n.AdvertisedMajor == 3 &&
+		n.AdvertisedMinor == n.Minor && (n.Minor == 3 || n.Minor == 7 || n.Minor == 8)
 }
 
 // EncryptsDesktop describes the negotiated RFB stream, independent of

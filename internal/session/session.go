@@ -40,8 +40,8 @@ type Options struct {
 	// It runs only on the desktop connection, on a password challenge.
 	PromptPassword    func(context.Context, error) (string, error)
 	RequireTLS, Files bool
-	// X11VNCFiles opts a known x11vnc server into the legacy file protocol
-	// when its VeNCrypt frontend replaces the RFB 3.6 greeting with 3.8.
+	// X11VNCFiles explicitly selects the file dialect of a known x11vnc
+	// server with a standard RFB greeting, independent of its login method.
 	X11VNCFiles bool
 	// ViewOnly allows screen refresh and receiving text, but no input or files.
 	ViewOnly          bool
@@ -309,14 +309,11 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	return s, nil
 }
 
-// A TLS subtype identifies authentication, not support for message 7. Do
-// not guess from the desktop name or change the negotiated WinVNC flags.
+// Only the legacy greeting selects this dialect automatically. Keep the
+// negotiated security and monitor capabilities unchanged.
 func x11vncFiles(n rfb.Negotiation, explicit bool) bool {
-	if n.AdvertisedMajor != 3 || n.KasmVNC {
-		return false
-	}
-	return n.AdvertisedMinor == 6 ||
-		explicit && n.AdvertisedMinor == 8 && n.Minor == 8 && !n.UltraVNC && (n.TLSVNC() || n.X509VNC())
+	legacy := n.AdvertisedMajor == 3 && n.AdvertisedMinor == 6 && !n.KasmVNC
+	return legacy || explicit && n.CanSelectX11VNCFiles()
 }
 
 // Both channels use the desktop's dialect. The auxiliary handshake must
@@ -750,13 +747,15 @@ func (s *Session) download(ctx context.Context, remote, local string, expectedSi
 		return err
 	}
 	defer s.release()
+	// A download may be the first file operation after login. Always
+	// confirm desktop access before asking an auxiliary channel for data.
+	if err := s.files.Open(ctx); err != nil {
+		return err
+	}
 	// Unicode paths require an affirmative directory response on that
 	// channel. An auxiliary connection normally has no directory traffic.
 	if s.downloads == nil || s.downloads.Disabled() || s.downloads.CheckPath(remote) != nil {
 		return s.files.Download(ctx, remote, local, expectedSize, progress)
-	}
-	if !s.files.Allowed() {
-		return uvft.ErrDisabled
 	}
 	err := s.downloads.Open(ctx)
 	if err == nil {

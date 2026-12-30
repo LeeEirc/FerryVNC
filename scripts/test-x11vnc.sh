@@ -35,7 +35,7 @@ start_x11vnc() {
     : >"$tmp/log"
     x11vnc -norc -display "$DISPLAY" -localhost -no6 -noipv6 -rfbportv6 -1 \
         -autoport 5909 -forever -shared \
-        -passwdfile "$tmp/client" -ultrafilexfer "$@" >"$tmp/log" 2>&1 &
+        -ultrafilexfer "$@" >"$tmp/log" 2>&1 &
     server=$!
     for unused in $(seq 1 100); do
         port=$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$tmp/log" | head -1)
@@ -48,7 +48,7 @@ start_x11vnc() {
     fi
     export FERRY_TEST_ADDR="127.0.0.1:$port"
 }
-start_x11vnc
+start_x11vnc -passwdfile "$tmp/client"
 export FERRY_TEST_REMOTE_DIR="$tmp/files"
 export FERRY_TEST_PASSWORD_FILE="$tmp/client" FERRY_TEST_REQUIRED=1 FERRY_TEST_SHARED=1
 export FERRY_TEST_ECHO=1 FERRY_TEST_LARGE=${FERRY_TEST_LARGE:-1}
@@ -85,6 +85,14 @@ server=
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
     -addext 'subjectAltName=IP:127.0.0.1' -keyout "$tmp/key" -out "$tmp/cert" 2>/dev/null
 cat "$tmp/key" "$tmp/cert" >"$tmp/server.pem"
-start_x11vnc -ssl "$tmp/server.pem" -vencrypt force -anontls never
+start_x11vnc -passwdfile "$tmp/client" -ssl "$tmp/server.pem" -vencrypt force -anontls never
 FERRY_TEST_X11VNC_TLS="$tmp" \
+    go test -count=1 -timeout 2m -v ./internal/session -run '^TestX11VNCNativeTLS$'
+
+# Change only the login on the same loopback-only test display.
+kill "$server"
+wait "$server" || true
+server=
+start_x11vnc -nopw -ssl "$tmp/server.pem" -vencrypt force -anontls never
+FERRY_TEST_X11VNC_TLS="$tmp" FERRY_TEST_X11VNC_NOPW=1 \
     go test -count=1 -timeout 2m -v ./internal/session -run '^TestX11VNCNativeTLS$'

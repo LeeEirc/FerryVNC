@@ -34,7 +34,7 @@ func TestX11VNCFilesForm(t *testing.T) {
 	}
 	a.Press(option)
 	a.Press("id:advanced")
-	if !a.Exists("role:button 高级选项 · x11vnc 兼容") {
+	if !a.Exists("role:button 高级选项 · x11vnc 文件传输兼容") {
 		t.Fatal("collapsed form hid the explicit file protocol")
 	}
 	a.Press("id:update-favorite")
@@ -42,7 +42,7 @@ func TestX11VNCFilesForm(t *testing.T) {
 		t.Fatal("file mode missing from saved device")
 	}
 	a.Press("role:button desktop:5900")
-	if !a.Exists("text:开启 · x11vnc 兼容") {
+	if !a.Exists("text:开启 · x11vnc 文件传输兼容") {
 		t.Fatal("device details omitted the selected file mode")
 	}
 	a.Press("id:detail-edit")
@@ -59,15 +59,19 @@ func TestX11VNCFilesForm(t *testing.T) {
 	}
 	chooseAuth(t, a, "TLSVNC")
 	a.Press(option)
+	for _, choice := range authChoices {
+		chooseAuth(t, a, choice.name)
+		if !a.Exists(option) || !a.Find(option).Props.Checked || a.Find(option).Props.Disabled {
+			t.Fatalf("switching to %s lost the x11vnc mode", choice.name)
+		}
+	}
 	chooseAuth(t, a, "TLSNone")
-	if a.Exists(option) {
-		t.Fatal("incompatible authentication method still offers x11vnc mode")
+	a.Press("id:update-favorite")
+	if len(saved) != 1 || !saved[0].X11VNCFiles || !saved[0].Files || saved[0].Auth != "tlsnone" {
+		t.Fatal("saving a device after changing authentication lost the file mode")
 	}
-	chooseAuth(t, a, "VeNCrypt")
-	if a.Find(option).Props.Checked {
-		t.Fatal("old file mode silently restored after authentication changed")
-	}
-	a.Press(option)
+	a.Press("role:button desktop:5900")
+	a.Press("id:detail-edit")
 	a.Press("id:view-only")
 	if a.Exists(option) {
 		t.Fatal("read-only mode still offers x11vnc file transfer")
@@ -76,6 +80,23 @@ func TestX11VNCFilesForm(t *testing.T) {
 	if len(saved) != 1 || saved[0].X11VNCFiles || saved[0].Files || !saved[0].ViewOnly {
 		t.Fatal("saving a read-only device retained file options")
 	}
+}
+
+func TestX11VNCFilesWithoutTLS(t *testing.T) {
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:x11vnc-files")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 3)
+	// No file message should precede the first frame or the user's request.
+	desktopFrame(p)
+	a.WaitFor("id:files", 3*time.Second)
+	a.Press("id:files")
+	p.Request(7)
+	p.FT(14, 0, 0, "")
+	a.WaitFor("id:file-error", 3*time.Second)
+	desktopFrame(p)
 }
 
 func TestDirectX11VNCFilesOverX509VNC(t *testing.T) {
@@ -105,7 +126,7 @@ func TestDirectX11VNCFilesOverX509VNC(t *testing.T) {
 	}
 	p := desktop()
 	w.Press("id:session-info")
-	if w.Find("id:protocol").Text != "RFB 3.8 · x11vnc 兼容" || w.Find("id:authentication").Text != "X509VNC" ||
+	if w.Find("id:protocol").Text != "RFB 3.8 · x11vnc 文件传输兼容" || w.Find("id:authentication").Text != "X509VNC" ||
 		w.Find("id:encryption").Text != "TLS" {
 		t.Fatal("incorrect x11vnc protocol or TLS status")
 	}

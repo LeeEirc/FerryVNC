@@ -111,8 +111,6 @@ func newDraft(cx *core.Scope) connectionDraft {
 	cx.Effect(func() {
 		if !d.files.Get() {
 			d.separateDownloads.Set(false)
-		}
-		if !d.files.Get() || !app.SupportsX11VNCFiles(d.auth.Get()) {
 			d.x11VNCFiles.Set(false)
 		}
 	})

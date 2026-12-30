@@ -44,8 +44,8 @@ KasmVNC 仅使用 WSS，默认端口 443，默认路径 /websockify。可在 --p
 --password 优先，但可能留在命令历史和进程列表中。链接不接受密码，也不读取环境密码。
 --accept-tlsvnc 仅在本次连接协商到 TLSVNC 时，提前确认无法验证服务器身份的风险。
 仍需 VNC 密码，不强制使用 TLS。仅在可信网络或已验证的加密隧道中使用。链接不接受此选项。
---x11vnc-files 为本次 TLSVNC 或 X509VNC 连接启用 x11vnc 文件传输兼容模式。
-仅用于已开启 -ultrafilexfer 的 x11vnc。此选项不改变认证方式或证书校验，链接不接受此选项。
+--x11vnc-files 为本次连接启用 x11vnc 文件传输兼容，仅用于已开启 -ultrafilexfer 的 x11vnc。
+登录后首次使用文件传输时查询权限。此选项不改变认证方式、加密或证书校验，链接不接受此选项。
 `
 
 type Request struct {
@@ -92,7 +92,7 @@ var (
 	errURL       = errors.New("连接链接无效，请检查 ferryvnc 地址和传输方式，不要在链接中包含密码")
 	errKasmURL   = errors.New("KasmVNC 请使用 kasmvnc:// 地址，或指定 --protocol kasmvnc 和 https 或 wss 地址，不能带查询参数")
 	errKasmTLS   = errors.New("KasmVNC 不支持 --accept-tlsvnc")
-	errX11Files  = errors.New("--x11vnc-files 需要启用文件传输，并选择支持 TLSVNC 或 X509VNC 的认证方式")
+	errX11Files  = errors.New("--x11vnc-files 需要启用文件传输，不能用于只读或 KasmVNC 连接")
 )
 
 // Parse takes arguments without the executable name. Only ferryvnc links
@@ -362,7 +362,7 @@ func (r Request) Resolve(profiles []app.Profile) (app.Profile, error) {
 			return app.Profile{}, err
 		}
 		if r.x11VNCFiles {
-			if !p.Normalized().Files || !app.SupportsX11VNCFiles(p.Auth) {
+			if !p.Normalized().Files {
 				return app.Profile{}, errX11Files
 			}
 			p.X11VNCFiles = true

@@ -98,12 +98,6 @@ func (p Profile) Validate() error {
 	return err
 }
 
-// SupportsX11VNCFiles reports whether the selected login can negotiate
-// TLSVNC or X509VNC. The session checks the actual handshake separately.
-func SupportsX11VNCFiles(auth rfb.AuthMode) bool {
-	return auth.SupportsTLS() || auth == rfb.AuthTLSVNC
-}
-
 // Normalized also handles favorites saved before file options were dependent.
 func (p Profile) Normalized() Profile {
 	p.Name = strings.TrimSpace(p.Name)
@@ -111,7 +105,7 @@ func (p Profile) Normalized() Profile {
 		p.WebPath = p.webEndpoint().EscapedPath()
 	}
 	p.Files = p.Files && !p.ViewOnly && p.Transport != webvnc.KasmVNC
-	p.X11VNCFiles = p.X11VNCFiles && p.Files && SupportsX11VNCFiles(p.Auth)
+	p.X11VNCFiles = p.X11VNCFiles && p.Files
 	p.SeparateDownloads = p.SeparateDownloads && p.Files
 	return p
 }

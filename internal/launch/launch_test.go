@@ -13,6 +13,7 @@ import (
 
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/proxy"
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 )
 
 func TestParseTargets(t *testing.T) {
@@ -107,6 +108,10 @@ func TestX11VNCFilesOption(t *testing.T) {
 	p, err := r.Resolve(devices)
 	if err != nil || !p.X11VNCFiles || devices[0].X11VNCFiles {
 		t.Fatal("x11vnc preference must apply only to the launched copy", err)
+	}
+	devices[0].Auth = rfb.AuthTight
+	if p, err := r.Resolve(devices); err != nil || !p.X11VNCFiles || p.Auth != rfb.AuthTight {
+		t.Fatal("file mode must be independent of the device authentication method", err)
 	}
 	devices[0].ViewOnly = true
 	if _, err := r.Resolve(devices); err == nil {

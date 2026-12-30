@@ -499,7 +499,7 @@ macOS arm64、Linux amd64 和 Windows amd64 的 Go 全量测试、静态检查�
 
 ### x11vnc 原生 TLS 文件传输
 
-macOS arm64 客户端连接 Debian 13 上的 x11vnc 0.9.17 与 LibVNCServer 0.9.15，使用 RFB 3.8、VeNCrypt、`-shared -ultrafilexfer` 和「x11vnc 原生 TLS 兼容」。服务端只提供 TLSVNC（258）与 X509VNC（261），桌面为 1290 × 970 的 Xfce 会话。
+macOS arm64 客户端连接 Debian 13 上的 x11vnc 0.9.17 与 LibVNCServer 0.9.15，使用 RFB 3.8、VeNCrypt、`-shared -ultrafilexfer` 和手动启用的 x11vnc 文件传输。服务端只提供 TLSVNC（258）与 X509VNC（261），桌面为 1290 × 970 的 Xfce 会话。
 
 | 验证方式 | 结果 |
 | --- | --- |
@@ -509,7 +509,7 @@ macOS arm64 客户端连接 Debian 13 上的 x11vnc 0.9.17 与 LibVNCServer 0.9.
 
 以上三组文件往返均使用 1,048,577 字节的随机数据和中文文件名。目录列表、上传、下载、删除及传输后刷新通过，本机原件、服务器落盘文件、下载件的 SHA-256 一致。另用本机临时签名的 macOS 应用包连接上述两种服务，确认收到画面，匿名 TLS 加载了包内 GnuTLS。
 
-在一次性 Linux 环境运行 `scripts/test-x11vnc.sh` 可复测原生 TLS。脚本生成临时证书，在回环地址验证两种认证、中文文件往返、下载通道选择、关闭文件传输和只读模式。x11vnc 0.9.17 两种认证均通过。Ubuntu 24.04 的 x11vnc 0.9.16 即使声明 TLSVNC，也可能在握手时报告 `no shared cipher`。脚本仅在该旧版本出现这一服务端错误时跳过匿名 TLS 用例。
+在一次性 Linux 环境运行 `scripts/test-x11vnc.sh` 可复测原生 TLS。脚本生成临时证书，在回环地址验证 TLSVNC、X509VNC、TLSNone 和 X509None 下的中文文件往返、下载通道选择、关闭文件传输及只读模式。隔离的 Alpine 环境中，x11vnc 0.9.17 的四种认证均通过。Ubuntu 24.04 的 x11vnc 0.9.16 两种 X.509 认证通过，匿名 TLS 可能在握手时报告 `no shared cipher`。脚本仅在该旧版本出现这一服务端错误时跳过匿名 TLS 用例。
 
 ### UltraVNC 兼容性
 

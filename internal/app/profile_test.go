@@ -109,8 +109,13 @@ func TestX11VNCFilesProfile(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &saved) != nil || saved != explicit {
 		t.Fatal("x11vnc preference did not round-trip", err)
 	}
-	for _, mode := range []rfb.AuthMode{rfb.AuthAuto, rfb.AuthVNC, rfb.AuthVeNCrypt, rfb.AuthTLSVNC} {
-		saved.Auth, saved.TLS = mode, mode != rfb.AuthTLSVNC
+	saved.User = "demo"
+	for _, mode := range []rfb.AuthMode{
+		rfb.AuthAuto, rfb.AuthVNC, rfb.AuthApple, rfb.AuthMSLogon, rfb.AuthTight,
+		rfb.AuthRA2, rfb.AuthRA2_256, rfb.AuthRA2ne, rfb.AuthRA2ne256,
+		rfb.AuthVeNCrypt, rfb.AuthTLSNone, rfb.AuthTLSVNC, rfb.AuthTLSPlain,
+	} {
+		saved.Auth, saved.TLS = mode, mode.SupportsTLS()
 		_, opt, err := saved.Connection("", "")
 		if err != nil || !opt.Files || !opt.X11VNCFiles || opt.RequireTLS != saved.TLS || opt.Auth != mode || opt.AcceptTLSVNC {
 			t.Fatalf("lost the preference or changed the authentication policy for %q: %v", mode, err)
@@ -120,7 +125,6 @@ func TestX11VNCFilesProfile(t *testing.T) {
 		func(p *Profile) { p.Files = false },
 		func(p *Profile) { p.ViewOnly = true },
 		func(p *Profile) { p.Transport = "kasmvnc" },
-		func(p *Profile) { p.Auth = rfb.AuthTLSNone },
 	} {
 		q := explicit
 		change(&q)

@@ -247,11 +247,11 @@ func negotiationRows(s *session.Session, matched bool) core.Group {
 	n := s.Negotiated()
 	fullProtocol, fullAuth, extension := negotiationDetails(n)
 	protocol := fmt.Sprintf("RFB 3.%d", n.Minor)
-	if extension != "" {
+	if s.X11VNCFiles() && !n.UltraVNC {
+		protocol += " · " + x11VNCFilesLabel
+		fullProtocol += " · 手动选择 " + x11VNCFilesLabel
+	} else if extension != "" {
 		protocol += " · " + extension
-	} else if s.X11VNCFiles() {
-		protocol += " · x11vnc 兼容"
-		fullProtocol += " · 手动选择 x11vnc 文件传输"
 	}
 	auth := n.Authentication()
 	switch {
@@ -262,7 +262,7 @@ func negotiationRows(s *session.Session, matched bool) core.Group {
 	case n.VeNCrypt && !n.UsesPassword():
 		auth += "（免登录）"
 	}
-	version := infoRow("协议", core.Text{TestID: "protocol", Content: protocol})
+	version := infoRow("协议", core.Text{TestID: "protocol", Content: protocol, MaxLines: 2})
 	version.Tooltip = text(fullProtocol, 12, ink)
 	login := infoRow("认证", core.Text{TestID: "authentication", Content: auth})
 	login.Tooltip = text(fullAuth, 12, ink)

@@ -203,10 +203,6 @@ func TestSeparateDownloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "a")
-	if err := s.Download(t.Context(), "/a", dst, nil); !errors.Is(err, uvft.ErrDisabled) {
-		t.Fatal("download before first browse", err)
-	}
-	browse(t, s, desktop)
 	done := make(chan error, 1)
 	// Stall the disk consumer and send more blocks than fit in the UVFT inbox.
 	blocked, resume := make(chan struct{}), make(chan struct{})
@@ -221,6 +217,9 @@ func TestSeparateDownloads(t *testing.T) {
 			}
 		})
 	}()
+	// No prior directory listing. Both channels must confirm access.
+	desktop.Want([]byte{7, uvft.Abort, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	desktop.FT(uvft.Access, 0, 1, "")
 	beginDownload(t, files, 32)
 	for range 32 {
 		files.FT(uvft.Block, 0, 0, "x")
