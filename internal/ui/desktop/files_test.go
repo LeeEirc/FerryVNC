@@ -416,8 +416,8 @@ func TestReviewAfterReconnect(t *testing.T) {
 	}
 	a.Press("id:files")
 	a.Press("id:dismiss-review")
-	if a.Exists("id:tasks") {
-		t.Fatal("acknowledging the last review should collapse the empty task list")
+	if a.Exists("id:tasks") || a.Exists("id:open-recovery") {
+		t.Fatal("an unconfirmed rename should close after review without a retry")
 	}
 	a.Press("id:refresh")
 	list(retry, "C:\\docs", name)
@@ -621,6 +621,16 @@ func TestInterruptedUploadsAfterAutoReconnect(t *testing.T) {
 	}
 	a.Press("id:dismiss-review")
 	a.WaitUntil(3*time.Second, func() bool { return !a.Find("id:upload").Props.Disabled })
+	a.Press("id:open-recovery")
+	if got := a.Find("id:recovery-name").Text; got != "docs (2)" {
+		t.Fatal("a partial folder should restart in a new root", got)
+	}
+	a.Clear("id:recovery-name")
+	a.Type("id:recovery-name", "docs")
+	if !a.Find("id:restart-transfer").Props.Disabled {
+		t.Fatal("partial folder would be merged")
+	}
+	a.Press("id:cancel-recovery")
 	pressDesktopAction(a, "disconnect")
 }
 

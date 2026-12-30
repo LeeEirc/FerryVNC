@@ -323,6 +323,10 @@ func TestCanceledUploadReviewAfterReconnect(t *testing.T) {
 		!strings.Contains(a.Dump(), first) || a.Find("id:tasks").Text != "操作待核对" {
 		t.Fatal(a.Dump())
 	}
+	a.Press("id:dismiss-review")
+	if a.Exists("id:open-recovery") {
+		t.Fatal("user-canceled upload offered for recovery")
+	}
 }
 
 func TestLostRenamePreservesEarlierTemporaryFile(t *testing.T) {

@@ -124,7 +124,7 @@ func TestInteractiveInputBeforeBlock(t *testing.T) {
 		s.expect(packet(End, 0, 0, nil, false))
 	}, func(conn *rfb.Conn) {
 		down := false
-		c := NewClient(t.Context(), conn, func() error {
+		c := NewClient(t.Context(), conn, new(Limits), func() error {
 			down = !down
 			return conn.Key('z', down)
 		})

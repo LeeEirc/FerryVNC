@@ -17,11 +17,12 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
-// Keep a reminder, never the operation itself.
+// Only metadata survives a disconnect. No worker or connection is retained.
 type fileReview struct {
 	target, note string
 	unfinished   int
 	others       []uvft.PendingUpload
+	recoveries   []session.Recovery
 }
 
 func uploadNote(part uvft.PendingUpload, unknown bool) string {
@@ -63,12 +64,15 @@ type filePanel struct {
 	tasks                              []*session.Task
 	firstPending                       int
 	details                            *core.Signal[*session.Task]
+	limits                             *core.Signal[transferLimits]
 	listed                             bool
 	refreshDir                         string
 }
 
-func newPanel(cx *core.Scope, s *session.Session, blur func()) *filePanel {
-	p := &filePanel{cx: cx, blur: blur, ctx: cx.Context(), s: s,
+func newPanel(cx *core.Scope, s *session.Session, blur func(), limits *core.Signal[transferLimits]) *filePanel {
+	l := limits.GetUntracked()
+	s.SetTransferLimits(l.upload, l.download)
+	p := &filePanel{cx: cx, blur: blur, ctx: cx.Context(), s: s, limits: limits,
 		open: core.NewSignal(cx, false), pinned: core.NewSignal(cx, false),
 		busy: core.NewSignal(cx, false), editing: core.NewSignal(cx, false), action: core.NewSignal(cx, ""),
 		dir: core.NewSignal(cx, "/"), draft: core.NewSignal(cx, "/"), child: core.NewSignal(cx, ""), problem: core.NewSignal(cx, ""),
@@ -248,12 +252,27 @@ func (p *filePanel) cancel(t *session.Task) {
 }
 
 func (p *filePanel) queueUpload(dir, local string, size int64, folder bool) {
-	name := filepath.Base(local)
-	if err := p.s.CheckFileName(name); err != nil {
+	f, err := p.uploadItem(dir, local, size, folder)
+	if err != nil {
 		p.problem.Set(fileError(err))
 		return
 	}
-	p.enqueue(session.File{Upload: true, Dir: folder, Local: local, Remote: path.Join(dir, name), Size: size})
+	p.enqueue(f)
+}
+
+func (p *filePanel) uploadItem(dir, local string, size int64, folder bool) (session.File, error) {
+	name := filepath.Base(local)
+	if err := p.s.CheckFileName(name); err != nil {
+		return session.File{}, err
+	}
+	if err := uvft.CheckNewName(name); err != nil {
+		return session.File{}, err
+	}
+	remote := path.Join(dir, name)
+	if err := uvft.CheckPath(remote); err != nil {
+		return session.File{}, err
+	}
+	return session.File{Upload: true, Dir: folder, Local: local, Remote: remote, Size: size}, nil
 }
 
 func (p *filePanel) uploadFolder() {
@@ -393,7 +412,7 @@ func (p *filePanel) controls(cx *core.Scope) core.Node {
 		}
 		return nil
 	})
-	actions := row(4, p.uploadMenu(noWrite), download, mkdir, core.View{Style: grow}, itemActions)
+	actions := row(4, p.uploadMenu(noWrite), download, mkdir, p.limitControl(cx), core.View{Style: grow}, itemActions)
 	actions.Style.Borders = core.Edges{Bottom: 1}
 	actions.Class = "border-border"
 	actions.Style.Padding = core.Edges{Bottom: 6}
@@ -598,10 +617,12 @@ func (p *filePanel) view(cx *core.Scope) core.Node {
 		_ = p.revision.Get()
 		return len(p.tasks) > 0 || p.review.target != ""
 	}, Then: p.taskView}
-	return core.View{TestID: "panel", Class: glassSurface, OnMouseDown: func(core.MouseButtonEvent) { p.blur() },
+	panel := core.View{TestID: "panel", Class: glassSurface, OnMouseDown: func(core.MouseButtonEvent) { p.blur() },
 		Style: core.Style{Width: core.Pt(308), Height: core.Pct(100), FlexShrink: core.NoShrink, Padding: core.All(12), Gap: 8,
-			Borders: core.Edges{Left: 1}, BackdropFilters: []core.Filter{core.Blur(18)}},
-		Children: []core.Node{row(4, title, count, pin, closePanel), p.controls(cx), fallback, errorView, unsupported, list, tasks}}
+			Borders: core.Edges{Left: 1}, BackdropFilters: []core.Filter{core.Blur(18)}}}
+	drop := p.dropTarget(cx, &panel)
+	panel.Children = []core.Node{row(4, title, count, pin, closePanel), p.controls(cx), fallback, errorView, unsupported, list, drop, tasks}
+	return panel
 }
 
 func byteSize(n int64) string {
@@ -733,9 +754,9 @@ func (p *filePanel) taskRow(t *session.Task, rate *core.Signal[taskRate]) core.N
 	if st.Dir {
 		direction += "文件夹"
 	}
-	filename := path.Base(st.Remote)
-	if st.Dir && st.Upload {
-		filename = filepath.Base(st.Local)
+	filename := filepath.Base(t.Destination())
+	if st.Upload {
+		filename = path.Base(t.Destination())
 	}
 	name := direction + " · " + filename
 	label := core.Text{Class: "text-text", Content: name, MaxLines: 1, EllipsizeMode: core.EllipsizeMiddle, Style: core.Style{FontSize: 13, FlexGrow: 1, FlexBasis: core.Pt(0)}}

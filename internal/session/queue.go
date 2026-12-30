@@ -14,6 +14,7 @@ type File struct {
 	Upload, Dir   bool
 	Local, Remote string
 	Size          int64
+	recheck       bool // retained by manual retries of a recovered task
 }
 
 type State string
@@ -45,11 +46,22 @@ type Status struct {
 
 // A Task retains its final status even while the file panel is hidden.
 type Task struct {
-	mu      sync.Mutex
-	status  Status
-	ctx     context.Context
-	cancel  context.CancelFunc
-	session *Session
+	mu             sync.Mutex
+	status         Status
+	source         File // status.Remote can point at a child while uploading a folder
+	canceledByUser bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	session        *Session
+}
+
+// Destination remains the original top-level target while the status
+// tracks individual children and temporary uploads.
+func (t *Task) Destination() string {
+	if t.source.Upload {
+		return t.source.Remote
+	}
+	return t.source.Local
 }
 
 func (t *Task) Status() Status {
@@ -71,6 +83,7 @@ func (t *Task) Cancel() bool {
 		return false
 	}
 	queued := t.status.State == Queued
+	t.canceledByUser = true
 	t.status.CanCancel = false
 	if queued {
 		t.status.State = Canceled
@@ -102,7 +115,7 @@ func (s *Session) notify() {
 
 func (s *Session) Enqueue(file File) *Task {
 	ctx, cancel := context.WithCancel(s.ctx)
-	t := &Task{status: Status{File: file, State: Queued, CanCancel: true}, ctx: ctx, cancel: cancel, session: s}
+	t := &Task{status: Status{File: file, State: Queued, CanCancel: true}, source: file, ctx: ctx, cancel: cancel, session: s}
 	s.mu.Lock()
 	if !s.FilesAvailable() {
 		t.status.State = Paused
@@ -194,10 +207,15 @@ func (t *Task) run() {
 		}
 	}
 	var err error
-	if file.Dir {
-		err = t.copyFolder(file, progress)
-	} else {
-		err = t.copyFile(file, progress)
+	if file.recheck {
+		err = s.checkRecovery(t.ctx, file)
+	}
+	if err == nil {
+		if file.Dir {
+			err = t.copyFolder(file, progress)
+		} else {
+			err = t.copyFile(file, progress)
+		}
 	}
 	if pending != nil {
 		pending.Stop()
@@ -207,7 +225,10 @@ func (t *Task) run() {
 	defer t.mu.Unlock()
 	t.status.CanCancel = false
 	t.status.Err = err
-	t.status.Interrupted = err != nil && s.ctx.Err() != nil
+	// A shared file channel can retire while desktop input is still live.
+	// Keep the interrupted item with the paused queue for the next login.
+	t.status.Interrupted = err != nil && !t.canceledByUser &&
+		(s.ctx.Err() != nil || errors.Is(err, uvft.ErrDisabled) && !s.FilesAvailable())
 	switch {
 	case err == nil:
 		t.status.State = Completed

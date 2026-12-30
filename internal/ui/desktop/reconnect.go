@@ -311,18 +311,25 @@ func (v *viewer) restoreFileReview(key app.Profile, panel *filePanel) core.Node 
 	if review == nil {
 		return nil
 	}
+	if !panel.s.FilesAvailable() && (review.target != "" || len(review.recoveries) > 0) {
+		return fileReminder(panel.cx, "上次文件操作待核对，请在支持文件传输的连接中查看。", panel.blur, nil)
+	}
 	acknowledge := func() {
 		if v.reviews[key] == review {
 			delete(v.reviews, key)
 		}
 	}
+	var recovery core.Node
+	if len(review.recoveries) > 0 {
+		recovery, acknowledge = v.recoveryView(key, panel, review)
+	}
 	if review.target == "" {
-		return fileReminder(panel.cx, review.message(), func() { panel.blur(); acknowledge() })
+		if recovery != nil {
+			return recovery
+		}
+		return fileReminder(panel.cx, review.message(), func() { panel.blur(); acknowledge() }, nil)
 	}
 	// Only the file panel can acknowledge a review with remote paths.
-	if !panel.s.FilesAvailable() {
-		return fileReminder(panel.cx, "上次文件操作待核对，请在支持文件传输的连接中查看。", panel.blur)
-	}
 	panel.review = *review
 	panel.onReviewed = acknowledge
 	panel.cx.Post(func() {
@@ -330,7 +337,7 @@ func (v *viewer) restoreFileReview(key app.Profile, panel *filePanel) core.Node 
 		panel.open.Set(true)
 		panel.load(panel.dir.Get(), nil)
 	})
-	return nil
+	return recovery
 }
 
 func (v *viewer) finishFiles(p app.Profile) {
@@ -343,6 +350,7 @@ func (v *viewer) finishFiles(p app.Profile) {
 	var review fileReview
 	if previous := v.reviews[p]; previous != nil {
 		review = *previous
+		review.others = slices.Clone(review.others)
 	}
 	unfinished := review.unfinished
 	target, note := panel.s.EditReview()
@@ -351,12 +359,16 @@ func (v *viewer) finishFiles(p app.Profile) {
 	}
 	// An unconfirmed rename stops the file channel. Prefer its destination
 	// while retaining earlier temporary files from failures or cancellations.
+	var interrupted []session.Recovery
 	for _, task := range slices.Backward(panel.tasks) {
 		st := task.Status()
 		if len(st.Pending) == 0 && !st.Interrupted && st.State != session.Paused {
 			continue
 		}
 		review.unfinished++
+		if item, ok := task.Recovery(); ok {
+			interrupted = append(interrupted, item)
+		}
 		for _, part := range st.Pending {
 			if review.target != "" || part.Temporary != st.Temporary {
 				review.others = append(review.others, part)
@@ -365,6 +377,10 @@ func (v *viewer) finishFiles(p app.Profile) {
 			review.target = part.Remote
 			review.note = uploadNote(part, st.State == session.Unknown)
 		}
+	}
+	if len(interrupted) > 0 {
+		slices.Reverse(interrupted)
+		review.recoveries = slices.Concat(review.recoveries, interrupted)
 	}
 	if target != "" || review.unfinished != unfinished {
 		v.reviews[p] = &review

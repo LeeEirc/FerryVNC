@@ -87,6 +87,7 @@ type Session struct {
 	buttons              byte
 	wake                 chan struct{}
 	files                *uvft.Client
+	limits               uvft.Limits
 	editTarget, editNote string
 	downloadReady        chan struct{} // nil when sharing, closed after the optional handshake publishes its result
 	downloads            *uvft.Client
@@ -267,7 +268,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	if opt.Files && conn.Negotiated().UltraVNC {
 		// Limit the amount of file data already queued ahead of a click.
 		conn.SetWriteBuffer(uvft.BlockSize)
-		s.files = uvft.NewClient(s.ctx, conn, s.flushInput)
+		s.files = uvft.NewClient(s.ctx, conn, &s.limits, s.flushInput)
 		if opt.SeparateDownloads {
 			s.downloadReady = make(chan struct{})
 			if unverified {
@@ -342,7 +343,7 @@ func (s *Session) openDownloads(ctx context.Context, address string, cfg rfb.Con
 	}
 	life, stop := context.WithCancelCause(s.ctx)
 	s.stopDownloads = stop
-	s.downloads = uvft.NewClient(life, conn, nil)
+	s.downloads = uvft.NewClient(life, conn, &s.limits, nil)
 	answer := func() {
 		if life.Err() != nil {
 			return
@@ -570,6 +571,11 @@ func (s *Session) FilesAvailable() bool {
 	return s.files != nil && !s.files.Disabled()
 }
 
+// SetTransferLimits applies to all file tasks in this session, in KiB/s.
+func (s *Session) SetTransferLimits(upload, download int) {
+	s.limits.Set(upload, download)
+}
+
 func (s *Session) CheckFileName(name string) error {
 	if s.files == nil {
 		return uvft.ErrDisabled
@@ -745,6 +751,10 @@ func (s *Session) Upload(ctx context.Context, local, remote string, h uvft.Uploa
 		return err
 	}
 	defer s.release()
+	// An explicitly restored upload may be the first operation since login.
+	if err := s.files.Open(ctx); err != nil {
+		return err
+	}
 	return s.files.Upload(ctx, local, remote, h)
 }
 

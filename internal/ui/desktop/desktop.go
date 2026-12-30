@@ -76,7 +76,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	})
 	v.releaseInput = input.release
 	cx.Cleanup(input.release)
-	p := newPanel(cx, s, input.blur)
+	p := newPanel(cx, s, input.blur, v.transferLimits)
 	v.panel = p
 	infoOpen := core.NewSignal(cx, false)
 	covered := func() bool { return p.open.Get() && (!p.pinned.Get() || !p.canPin()) }
@@ -189,7 +189,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Children: []core.Node{screen, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
 	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
-		Children: []core.Node{v.restoreFileReview(key, p), content, sessionDisplayDialog(editDisplay, v.displayPrefs)}}
+		Children: []core.Node{content, v.restoreFileReview(key, p), sessionDisplayDialog(editDisplay, v.displayPrefs)}}
 	files := filesButton(p, key.ViewOnly, false)
 	menuOpen := core.NewSignal(cx, false)
 	var title core.Node

@@ -79,7 +79,7 @@ func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Pr
 func presetButton(id, label, value string, current *core.Signal[string]) base.Button {
 	b := button(id, label, nil, func() { current.Set(value) })
 	b.Selected = func() bool { return current.Get() == value }
-	b.Class = "bg-inset text-text hover:bg-surface-hover selected:bg-accent selected:text-accent-text"
+	b.Class = "bg-inset text-text selected:bg-accent selected:text-accent-text"
 	b.Style.Padding = core.Symmetric(7, 3)
 	b.Style.FlexGrow, b.Style.FlexBasis = 1, core.Pt(0)
 	return b

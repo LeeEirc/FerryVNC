@@ -13,7 +13,7 @@ import (
 )
 
 func mockClient(t *testing.T, send func(Message) error) *Client {
-	c := NewClient(t.Context(), nil, nil)
+	c := NewClient(t.Context(), nil, new(Limits), nil)
 	c.allowed = true
 	c.send = send
 	c.timeout = 100 * time.Millisecond
@@ -22,7 +22,7 @@ func mockClient(t *testing.T, send func(Message) error) *Client {
 
 func TestBacklogBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := NewClient(t.Context(), nil, func() error { return nil })
+		c := NewClient(t.Context(), nil, new(Limits), func() error { return nil })
 		packet := Message{Kind: Block, Data: []byte("x")}
 		fill := func() {
 			for range cap(c.inbox) {

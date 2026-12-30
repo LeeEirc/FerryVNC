@@ -276,7 +276,7 @@ func filesButton(p *filePanel, readOnly, compact bool) base.Button {
 	return files
 }
 
-func fileReminder(cx *core.Scope, message string, dismiss func()) core.Node {
+func fileReminder(cx *core.Scope, message string, dismiss, restore func()) core.Node {
 	if message == "" {
 		return nil
 	}
@@ -284,7 +284,13 @@ func fileReminder(cx *core.Scope, message string, dismiss func()) core.Node {
 	return core.Show{When: shown.Get, Then: func(*core.Scope) core.Node {
 		note := text(message, 13, danger)
 		note.Style.FlexGrow, note.Style.FlexBasis = 1, core.Pt(0)
-		bar := row(10, note, button("dismiss-reminder", "知道了", nil, func() { dismiss(); shown.Set(false) }))
+		bar := row(10, note)
+		label := "知道了"
+		if restore != nil {
+			label = "清除记录"
+			bar.Children = append(bar.Children, button("open-recovery", "恢复任务…", lucide.RotateCw(), restore))
+		}
+		bar.Children = append(bar.Children, button("dismiss-reminder", label, nil, func() { dismiss(); shown.Set(false) }))
 		bar.Style.Padding = core.Symmetric(4, 14)
 		bar.Class = "bg-inset"
 		return bar

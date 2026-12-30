@@ -25,9 +25,11 @@ type Client struct {
 	send               func(Message) error
 	inbox              chan Message
 	shared             bool
-	ultra              bool             // negotiated WinVNC, not x11vnc's 3.6 banner
-	unicodeDir         atomic.Bool      // published after a complete Unicode directory listing
-	stall              <-chan time.Time // reader only
+	limits             *Limits
+	receiving          atomic.Pointer[context.Context] // only while awaiting download blocks
+	ultra              bool                            // negotiated WinVNC, not x11vnc's 3.6 banner
+	unicodeDir         atomic.Bool                     // published after a complete Unicode directory listing
+	stall              <-chan time.Time                // reader only
 	stopOnce           sync.Once
 	stopped            chan struct{}
 	timeout            time.Duration
@@ -38,7 +40,7 @@ type Client struct {
 }
 
 // beforeBlock gives interactive traffic priority between upload packets.
-func NewClient(life context.Context, c *rfb.Conn, beforeBlock func() error) *Client {
+func NewClient(life context.Context, c *rfb.Conn, limits *Limits, beforeBlock func() error) *Client {
 	// Writes are synchronous and there is only one file worker.
 	buf := make([]byte, 0, 12+BlockSize)
 	send := func(m Message) error {
@@ -55,7 +57,7 @@ func NewClient(life context.Context, c *rfb.Conn, beforeBlock func() error) *Cli
 	if beforeBlock != nil {
 		depth = 1024 // 8 MiB of raw blocks, at most 9 MiB on the wire
 	}
-	return &Client{life: life, send: send, shared: beforeBlock != nil, inbox: make(chan Message, depth), stopped: make(chan struct{}), timeout: 30 * time.Second,
+	return &Client{life: life, send: send, limits: limits, shared: beforeBlock != nil, inbox: make(chan Message, depth), stopped: make(chan struct{}), timeout: 30 * time.Second,
 		ultra:    c != nil && c.Negotiated().UltraVNC && c.AdvertisedMinor() != 6,
 		peerZlib: func() bool { return c != nil && c.ZlibEncodingSeen() }}
 }
@@ -65,6 +67,16 @@ func NewClient(life context.Context, c *rfb.Conn, beforeBlock func() error) *Cli
 func (c *Client) Deliver(m Message) bool {
 	if c.Disabled() {
 		return false
+	}
+	// Pace the reader, before the disk backlog. Sleeping in the file worker
+	// would fill the inbox and trip the shared-channel disk stall watchdog.
+	if m.Kind == Block {
+		if ctx := c.receiving.Load(); ctx != nil {
+			if err := c.limits.download.wait(*ctx, c, len(m.Data)); err != nil {
+				c.stop(err)
+				return true
+			}
+		}
 	}
 	var limit <-chan time.Time
 	if c.shared {
@@ -118,6 +130,11 @@ func (c *Client) stop(err error) error {
 }
 
 func (c *Client) write(ctx context.Context, m Message) error {
+	if m.Kind == Block {
+		if err := c.limits.upload.wait(ctx, c, len(m.Data)); err != nil {
+			return err
+		}
+	}
 	select {
 	case <-c.stopped:
 		return c.failure

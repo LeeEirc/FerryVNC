@@ -13,6 +13,25 @@ go test -race -run '^Test(DownloadDuringAuxiliaryLogin|SeparateDownloadDialFailu
 go tool nsgo test -target macos -count=1 -run '^Test(SessionDisplay.*|FirstFrameWhileDownloadConnecting|FirstFrameDisplacedByDownload|FrameModeMenu|DisplayFirstFrameAndReconnect|H264SessionWindow)$' ./internal/ui/desktop
 ```
 
+## 文件拖放、限速和任务恢复
+
+2026-12-30 在 macOS arm64 上用 TCP 回环服务测试。每次传输 256 KiB 随机数据，按 8 KiB 分块，逐字节比对上传和下载内容。下表为一次本机测量，单位均为 KiB/s。上传从允许写入计时到收到文件结束报文，下载从客户端确认文件头计时到本机文件提交成功。结果包含调度和文件处理时间，不能据此估计公网吞吐量。
+
+| 设置上限 | 上传 | 共用桌面连接下载 | 独立下载 |
+| ---: | ---: | ---: | ---: |
+| 64 | 63.86 | 63.97 | 63.95 |
+| 256 | 253.58 | 255.22 | 255.36 |
+| 1024 | 996.79 | 1015.32 | 969.94 |
+
+模拟时钟另行核对压缩后计量、动态解除限速、取消和连接回退。在 1 KiB/s 的上传上限下，8 KiB 块等待 8 秒，期间桌面仍可收发按键和画面。独立下载取消后，下一次共用连接下载不会继承上一项的等待时间。
+
+无窗口测试通过 NSGo 的 `DropFiles` 分发文件和文件夹。NSGo 0.8.0 的原生测试宿主不提供该操作，Mac 窗口测试在界面线程调用实际面板的拖放回调，再通过原生按钮取消、确认、上传和创建目录。未覆盖从 Finder 拖动鼠标的过程。恢复测试检查中断、排队、切换用户名、主动取消、改名回执丢失、部分文件夹改名以及两个窗口处理同一记录的情况。
+
+```sh
+go test -race -count=1 -run '^Test(.*Limit.*|Recover.*|Drop.*|Interrupted.*|ReviewAfterReconnect|CanceledUploadReviewAfterReconnect)$' ./internal/uvft ./internal/session ./internal/ui/desktop
+go tool nsgo test -target macos -count=1 -run '^Test(DropUpload|DropInvalidBatchAndDraft|TransferLimitDialog|ApplyLimitDuringDownload|RecoverInterruptedDownload|InterruptedDownloadReminder|RecoveryStaleWindow)$' ./internal/ui/desktop
+```
+
 ## 独立下载期间的桌面更新
 
 2026-12-30，以 `4c11692` 为基线，在 Ubuntu 24.04 x64、x11vnc 0.9.16、GTK/X11 和两个 Xvfb 显示上测试。远端终端位于画面上方，另一个终端在下方每 75 毫秒滚动一次。每轮上传、下载同一份 100 MiB 随机文件。输入回显从按键触发计至客户端收到的画面上方 400 行像素变化，不含实体屏幕延迟。

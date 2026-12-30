@@ -128,6 +128,8 @@ func (c *Client) receive(ctx context.Context, name string, dst io.Writer, progre
 	if !matchesHeader(header.Data, name) {
 		return c.stop(c.rejectHeader(ctx, fmt.Errorf("下载文件名不符 %q", header.Data)))
 	}
+	c.receiving.Store(&ctx)
+	defer c.receiving.Store(nil)
 	if err := c.write(ctx, Message{Kind: Header, Size: header.Size}); err != nil {
 		return c.abort(err)
 	}

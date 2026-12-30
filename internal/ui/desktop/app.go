@@ -37,6 +37,7 @@ type viewer struct {
 	releaseInput      func()
 	panel             *filePanel
 	displayPrefs      *core.Signal[display.Preferences]
+	transferLimits    *core.Signal[transferLimits]
 	original          *core.Signal[bool]
 	monitorID         *core.Signal[*uint32] // nil means the entire desktop. ID 0 is valid.
 	reviews           map[app.Profile]*fileReview
@@ -67,8 +68,9 @@ func newViewer(cx *core.Scope) *viewer {
 	return &viewer{
 		cx: cx, life: cx.Context(),
 		displayPrefs: core.NewSignal(cx, display.Preferences{}), original: core.NewSignal(cx, false),
-		monitorID: core.NewSignal[*uint32](cx, nil),
-		msg:       core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
+		transferLimits: core.NewSignal(cx, transferLimits{}),
+		monitorID:      core.NewSignal[*uint32](cx, nil),
+		msg:            core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
 		progress: core.NewSignal(cx, ""), readyAt: core.NewSignal(cx, time.Time{}),
 		prompt: core.NewSignal[*loginPrompt](cx, nil), retryWithoutFiles: core.NewSignal(cx, false),
 		active: core.NewSignal(cx, activeDesktop{}), warning: core.NewSignal[*identityWarning](cx, nil),
@@ -277,8 +279,9 @@ func (c *deviceCenter) submit() {
 // All entry points defer credential lookup or prompting until the negotiated
 // method requires it. An explicitly supplied empty CLI password stays empty.
 func (v *viewer) beginSession(p app.Profile, address string, opt session.Options, supplied bool) {
-	// Only automatic retries of this login keep local display choices.
+	// Only automatic retries of this login keep local session choices.
 	v.displayPrefs.Set(p.Display)
+	v.transferLimits.Set(transferLimits{})
 	v.original.Set(false)
 	v.monitorID.Set(nil)
 	v.passwordSaved = nil
