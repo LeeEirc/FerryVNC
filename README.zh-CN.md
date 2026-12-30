@@ -36,6 +36,7 @@ FerryVNC 是一款原生多窗口 VNC 客户端。你可以在同一个应用里
 ferryvnc 192.0.2.10:5900
 ferryvnc --device "测试机"
 ferryvnc --device "测试机" --quality smooth --max-fps 30 --encoding tight
+ferryvnc studio.local --username alice --apple-high-performance --apple-displays 2
 ferryvnc 'ferryvnc://alice@192.0.2.10?quality=smooth&max-fps=30&encoding=tight'
 ferryvnc wss://gateway.example.com/websockify
 ferryvnc --protocol kasmvnc https://desktop.example.com --username alice
@@ -46,7 +47,9 @@ ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fp
 
 画面模式和首选编码均为自动时，持续大面积变化会触发 [H.264 视频](docs/GUIDE.md#h264-视频)试用，静止后恢复无损画面。支持 RFB Open H.264 和启用 AVC 软件编码的独立 KasmVNC。桌面安装包自带精简版 [FFmpeg](https://ffmpeg.org/) 软件解码库，无需另行安装。服务端不支持时仍可使用常规 VNC 编码。
 
-直连 Mac 时，可在高级选项中启用实验性的 [Apple 高性能屏幕共享](docs/GUIDE.md#apple-高性能屏幕共享)，也可指定 `--apple-high-performance`。支持 HEVC 视频，macOS 客户端可播放远端声音。启动时高性能模式不可用会尝试标准 VNC。远端显示器可能变黑，目前仅完成本机互通验证。
+Windows、macOS 和 Linux 客户端具备 HEVC 解码能力时，均可直连 Mac 使用实验性的 [Apple 高性能屏幕共享](docs/GUIDE.md#apple-高性能屏幕共享)。目前仅 macOS 客户端可播放远端声音。在「高级选项」中勾选此模式，或指定 `--apple-high-performance`。远端 Mac 的实体屏幕可能变黑。启动时高性能模式不可用会尝试标准 VNC。
+
+默认请求一台虚拟显示器。可将「虚拟显示器」设为「2 台」，或加上 `--apple-displays 2`。远端 Mac 返回双屏布局后，即可分窗查看。
 
 脚本可通过 `FERRYVNC_PASSWORD` 为本次启动传入密码。浏览器或其他应用可通过 `ferryvnc://alice@192.0.2.10:5900` 打开临时会话。链接不接受密码，也不会读取环境变量或已保存的密码。
 
@@ -55,7 +58,8 @@ ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fp
 - **[设备中心](docs/GUIDE.md#连接管理)** — 用卡片或列表管理设备，按名称、地址或用户名搜索，快速访问收藏与最近连接。卡片使用内置插画，不采集远程桌面截图。
 - **[WebSocket 网关](docs/GUIDE.md#websocket-网关)** — 通过 WS 或 WSS 连接 websockify 等网关的二进制 RFB 端点。支持 SSH 和 SOCKS5 代理，WSS 可使用自定义网关 CA。
 - **[KasmVNC](docs/GUIDE.md#kasmvnc)** — 已验证独立部署的 KasmVNC 1.5.2，支持 WSS、HTTPS Basic 认证、WebP 和 QOI 解码、UTF-8 文本剪贴板与远程分辨率调整。暂不支持 Kasm Workspaces 会话分配、网页登录或文件传输。
-- **[远程桌面](docs/GUIDE.md#远程桌面)** — 支持键鼠控制、只读查看、远端光标、组合键和手动刷新。可切换全屏、适应窗口和原始比例，滚动查看 4K 桌面。服务端报告多屏布局时，可查看单屏或整个桌面。兼容的 UltraVNC 服务端还可切换采集的屏幕。单屏会话可让远端分辨率跟随窗口。
+- **[远程桌面](docs/GUIDE.md#远程桌面)** — 支持键鼠控制、只读查看、远端光标、组合键和手动刷新。可切换全屏、适应窗口和原始比例，滚动查看 4K 桌面。兼容的单屏会话可让远端分辨率跟随窗口。
+- **[多显示器](docs/GUIDE.md#显示器与分辨率)** — 服务端报告多屏布局时，可查看单屏或整个桌面，也可在同一会话中分窗查看。若 UltraVNC 只报告显示器数量，可请求服务端切换采集的屏幕，无法分窗。
 - **[画面模式](docs/GUIDE.md#画面模式)** — 「自动」默认请求无损画面，最高 60 FPS。按实际传输和解码耗时调整编码优先级，持续高负载时可启用 Tight JPEG。也可选择「高清」「流畅」或「省流」。支持单屏区域更新、连续推送和后台降频。
 - **[文件传输](docs/GUIDE.md#文件传输)** — 打开面板时检查权限，可管理远端目录、查看进度和取消任务。退出应用前，重连后可核对中断或暂停的任务，逐项从头重传。服务端允许多连接时，可开启独立下载，在「性能详情」里分别查看桌面和下载连接的速率。
 - **[文本剪贴板](docs/GUIDE.md#文本剪贴板)** — 可手动复制或按会话开启双向同步。远端支持 UTF-8 时可传输中文。窗口失去焦点时暂停自动同步，恢复后只同步新复制的文本。

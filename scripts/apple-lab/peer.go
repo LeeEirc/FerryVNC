@@ -1,7 +1,7 @@
 //go:build ignore
 
-// Test-only adapter for a separate Swipt checkout. The real server supplies
-// the wire protocol. This adapter only feeds it local synthetic media.
+// Test-only adapter for a separate Swipt checkout. Swipt supplies the wire
+// protocol. Dual mode also models virtual displays, which Swipt lacks.
 package main
 
 import (
@@ -89,6 +89,7 @@ func standard(c net.Conn) {
 
 type peer struct {
 	width, height int
+	dual          bool
 	pictures      [][][]byte // frame, RTP payload, byte
 	sound         []byte
 }
@@ -96,12 +97,73 @@ type peer struct {
 func (p peer) Screen(context.Context) (rfb.ServerScreen, error) {
 	return rfb.ServerScreen{Width: p.width, Height: p.height, Scale: 1}, nil
 }
-func (p peer) SessionStarted(*rfb.ServerSession)                       { log.Println("Session started") }
-func (p peer) HandleEvent(_ *rfb.ServerSession, event rfb.ViewerEvent) { log.Printf("Input %T", event) }
-func (p peer) Clipboard(context.Context) (*rfb.Clipboard, error)       { return nil, nil }
-func (p peer) SessionEnded(_ *rfb.ServerSession, err error)            { log.Println("End", err) }
+
+// DualLayout models a composite desktop using Swipt's single-screen v5
+// record and the descriptor format in apple_vnc_rfc.md §7. It is a test
+// hypothesis, not a captured multi-display exchange with macOS.
+func (p peer) DualLayout(request, single []byte) ([]byte, error) {
+	const descriptor = 156 + 28 // one mode per virtual display
+	be := binary.BigEndian
+	if !p.dual || len(request) != 12+2*descriptor || request[0] != 0x1d || request[1] != 0 ||
+		int(be.Uint16(request[2:])) != len(request)-4 || be.Uint16(request[4:]) != 1 || be.Uint16(request[6:]) != 2 {
+		return nil, fmt.Errorf("expected a two-display 0x1d as the first protected message, got %d bytes", len(request))
+	}
+	for i := 0; i < 2; i++ {
+		d := request[12+i*descriptor:][:descriptor]
+		if be.Uint16(d) != descriptor || be.Uint32(d[126:]) != 4 ||
+			be.Uint16(d[146:]) != 0 || be.Uint16(d[148:]) != 0 || be.Uint16(d[154:]) != 1 {
+			return nil, fmt.Errorf("invalid virtual display descriptor %d", i+1)
+		}
+		for _, offset := range []int{138, 156, 164} { // maximum, pixel and logical sizes
+			if int(be.Uint32(d[offset:])) != p.width || int(be.Uint32(d[offset+4:])) != p.height {
+				return nil, fmt.Errorf("unexpected display %d geometry at offset %d", i+1, offset)
+			}
+		}
+	}
+	log.Printf("Validated encrypted 0x1d displays=2 each=%dx%d", p.width, p.height)
+
+	const header, record = 2 + 20, 56
+	if len(single) != header+record || be.Uint16(single[2:]) != 5 || be.Uint16(single[20:]) != 1 {
+		return nil, fmt.Errorf("unexpected Swipt layout format")
+	}
+	// Keep the left display from Swipt. Both point and backing coordinates
+	// use the same top, left, bottom, right edges at scale 1.
+	layout := append(single, single[header:]...)
+	be.PutUint16(layout, uint16(len(layout)-2))
+	be.PutUint16(layout[4:], uint16(2*p.width))
+	be.PutUint16(layout[8:], uint16(2*p.width))
+	be.PutUint32(layout[16:], be.Uint32(layout[16:])|1)
+	be.PutUint16(layout[20:], 2)
+	right := layout[header+record:]
+	be.PutUint32(right[16:], 2)
+	for _, offset := range []int{20, 28} {
+		be.PutUint16(right[offset+2:], uint16(p.width))
+		be.PutUint16(right[offset+6:], uint16(2*p.width))
+	}
+	be.PutUint32(right[36:], 0)
+	return layout, nil
+}
+
+func (p peer) SessionStarted(*rfb.ServerSession) { log.Println("Session started") }
+func (p peer) HandleEvent(_ *rfb.ServerSession, event rfb.ViewerEvent) {
+	log.Printf("Input %T", event)
+	if e, ok := event.(rfb.ViewerPointer); ok && p.dual {
+		if os.Getenv("FERRY_LAB_UI") == "1" {
+			if e.Buttons&1 != 0 && e.X >= p.width && e.X < 2*p.width && e.Y >= 0 && e.Y < p.height {
+				log.Printf("Right display click x=%d y=%d", e.X, e.Y)
+			}
+		} else if e.X == p.width+p.width/2 && e.Y == p.height/2 {
+			log.Printf("Right display pointer x=%d y=%d", e.X, e.Y)
+		}
+	}
+}
+func (p peer) Clipboard(context.Context) (*rfb.Clipboard, error) { return nil, nil }
+func (p peer) SessionEnded(_ *rfb.ServerSession, err error)      { log.Println("End", err) }
 func (p peer) OpenVideo(_ context.Context, req media.ServerVideoRequest) (media.ServerVideoSource, error) {
 	log.Printf("Offer mode=%v audio=%v", req.Mode, req.Audio)
+	if p.dual {
+		p.width *= 2
+	}
 	return &video{source: source{ssrc: 1234, pt: 100, pace: time.Second / 30, ticks: 3000, frames: p.pictures}, rx: req.ClientSSRC, width: p.width, height: p.height}, nil
 }
 func (p peer) OpenAudio() (media.ServerAudioSource, error) {
@@ -185,14 +247,15 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	p := peer{width: 128, height: 64}
+	mode := os.Getenv("FERRY_LAB_MODE")
+	p := peer{width: 128, height: 64, dual: mode == "dual"}
 	prefix := []byte{0, 0, 1}
 	nals := bytes.Split(bytes.ReplaceAll(raw, []byte{0, 0, 0, 1}, prefix), prefix)
-	if os.Getenv("FERRY_LAB_MODE") == "motion" {
+	if mode == "motion" {
 		p.width, p.height = 1920, 1080
 		p.pictures = packetize(nals)
 	} else {
-		// One aggregation packet carrying a solid-colour picture.
+		// One aggregation packet carrying the static test pattern.
 		payload := []byte{48 << 1, 1, 0, 0}
 		for _, nal := range nals {
 			if len(nal) == 0 {
@@ -204,7 +267,7 @@ func main() {
 		p.pictures = [][][]byte{{payload}}
 	}
 	// One 480-sample silent AAC-ELD-SBR packet encoded locally from zeros.
-	if mode := os.Getenv("FERRY_LAB_MODE"); mode == "audio" || mode == "motion" {
+	if mode == "audio" || mode == "motion" || p.dual {
 		p.sound = []byte{0, 0x68, 0x34, 0x39, 0x70, 8, 0xc0, 0, 0, 0xe, 0x18, 0, 0x18, 0}
 	}
 	listen, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -221,7 +284,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer server.Close()
-	if os.Getenv("FERRY_LAB_MODE") == "timeout" {
+	if mode == "timeout" {
 		listen = &fallbackListener{Listener: listen}
 	}
 	fmt.Println(listen.Addr())

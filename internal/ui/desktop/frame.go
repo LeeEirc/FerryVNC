@@ -61,7 +61,18 @@ func remoteCursor(c rfb.CursorEvent) *core.CustomCursor {
 	}
 }
 
+type monitorView struct {
+	window *monitorWindow
+	view   display.Viewport
+}
+
+type monitorImage struct {
+	window *monitorWindow
+	frame  *display.Frame
+}
+
 type renderSettings struct {
+	extra []monitorView
 	view  display.Viewport
 	prefs display.Preferences
 	floor time.Duration
@@ -79,7 +90,17 @@ func backgroundInterval(life core.Lifecycle, minimized, focused bool) time.Durat
 	return 0
 }
 
+// Multiple views need one complete subscription. The server must not
+// switch between cropped requests as local focus moves between windows.
+func (cfg renderSettings) subscription() image.Rectangle {
+	if len(cfg.extra) > 0 {
+		return image.Rectangle{}
+	}
+	return cfg.view.Region
+}
+
 type submission struct {
+	extra           []monitorImage
 	frame           *display.Frame
 	cursor          *core.CustomCursor
 	updated         bool
@@ -124,6 +145,7 @@ func (q *frameQueue) enqueue(s submission, post func(func()), present func(submi
 func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSettings, direct bool, present func(submission)) {
 	var queue frameQueue
 	var prev *display.Frame
+	var others []monitorImage
 	var cursor *core.CustomCursor
 	var shape *byte
 	var cfg renderSettings
@@ -160,9 +182,9 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			apply(quality.Idle(time.Now()))
 			continue
 		case next := <-settings:
-			regionChanged := next.view.Region != cfg.view.Region
+			regionChanged := next.subscription() != cfg.subscription()
 			if regionChanged {
-				s.SetVideoRegion(next.view.Region)
+				s.SetVideoRegion(next.subscription())
 			}
 			changed := !initialized || next.prefs != cfg.prefs || next.floor != cfg.floor || regionChanged
 			cfg = next
@@ -205,6 +227,29 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		}
 		start := time.Now()
 		frame := prev.Snapshot(s, view, dirty)
+		// Take damage once. Every viewport gets the same updates, even if
+		// the owning window is on a different monitor or is minimized.
+		changed := frame != prev
+		var extra []monitorImage
+		for _, target := range cfg.extra {
+			var old *display.Frame
+			for _, part := range others {
+				if part.window == target.window {
+					old = part.frame
+					break
+				}
+			}
+			if target.view.Width <= 0 || target.view.Height <= 0 {
+				continue
+			}
+			current := old.Snapshot(s, target.view, dirty)
+			if current.Region != target.view.Region {
+				continue
+			}
+			extra = append(extra, monitorImage{target.window, current})
+			changed = changed || current != old
+		}
+		others = extra
 		// Each cursor event has a new immutable pixel buffer. A cursor-only
 		// update can arrive while every desktop tile stays unchanged.
 		cur := s.Cursor()
@@ -214,14 +259,14 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 		}
 		if pixels != shape {
 			shape, cursor = pixels, remoteCursor(cur)
-		} else if frame == prev {
+		} else if !changed {
 			continue
 		}
 		// Only count remote pixel updates presented to the UI. A local zoom,
 		// scroll or cursor-only update can also require a presentation.
-		updated := frame != prev && cost.Updates > 0
+		updated := changed && cost.Updates > 0
 		prev = frame
-		wait := queue.enqueue(submission{frame: frame, cursor: cursor, updated: updated, started: start, posted: time.Now()}, cx.Post, present)
+		wait := queue.enqueue(submission{frame: frame, extra: extra, cursor: cursor, updated: updated, started: start, posted: time.Now()}, cx.Post, present)
 		pacer.Mark(start, interval())
 		if updated && cfg.prefs.Quality == display.Auto && cfg.floor == 0 {
 			now := time.Now()
@@ -246,6 +291,7 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			if status.AppleHighPerformance {
 				continue
 			}
+			view.Region = cfg.subscription()
 			pixels, area := view.Motion(frame.Size, dirty)
 			apply(quality.Observe(now, display.QualitySample{
 				RTT: rtt, Work: wire, Bytes: cost.Bytes, Pixels: pixels, DesktopPixels: area,

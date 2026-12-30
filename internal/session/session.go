@@ -41,6 +41,7 @@ type Options struct {
 	PromptPassword       func(context.Context, error) (string, error)
 	RequireTLS, Files    bool
 	AppleHighPerformance bool
+	AppleDisplays        int // 0 or 1 selects a single virtual display.
 	// X11VNCFiles explicitly selects the file dialect of a known x11vnc
 	// server with a standard RFB greeting, independent of its login method.
 	X11VNCFiles bool
@@ -136,7 +137,8 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	quality := opt.Display.InitialQuality()
 	cfg := rfb.Config{
 		InitialQuality:       &quality,
-		AppleHighPerformance: opt.AppleHighPerformance, ViewOnly: opt.ViewOnly,
+		AppleHighPerformance: opt.AppleHighPerformance, AppleDisplays: opt.AppleDisplays,
+		ViewOnly:       opt.ViewOnly,
 		QueryEncodings: opt.Display.Quality == display.Auto && opt.Display.Encoding == "",
 		QueueUpdate:    s.queueFrame, AllowCopyRect: s.allowCopyRect,
 		Report: opt.Report, Progress: opt.Progress,

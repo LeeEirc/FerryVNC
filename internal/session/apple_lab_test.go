@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"image"
 	"net/netip"
 	"os"
 	"strconv"
@@ -24,11 +25,14 @@ func TestAppleScreenSharingLab(t *testing.T) {
 		t.Fatal("expected a loopback peer")
 	}
 	p := app.Profile{Host: ap.Addr().String(), Port: strconv.Itoa(int(ap.Port())), User: "viewer", AppleHighPerformance: true}
+	mode := os.Getenv("FERRY_LAB_MODE")
+	if mode == "dual" {
+		p.AppleDisplays = 2
+	}
 	addr, opt, err := p.Connection(os.Getenv("FERRY_LAB_PASSWORD"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mode := os.Getenv("FERRY_LAB_MODE")
 	var lookups []uint32
 	if mode == "timeout" {
 		// Ensure the saved SRP password isn't reused as a Type 30 credential.
@@ -91,7 +95,11 @@ func TestAppleScreenSharingLab(t *testing.T) {
 	}
 	s.Key('t', true)
 	s.Key('t', false)
-	s.Pointer(11, 12, 0)
+	if mode == "dual" {
+		s.Pointer(192, 32, 0)
+	} else {
+		s.Pointer(11, 12, 0)
+	}
 	if err := s.Refresh(); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +140,7 @@ func TestAppleScreenSharingLab(t *testing.T) {
 			if codec != "HEVC" || st.Preferred != "HEVC" {
 				t.Fatal(codec)
 			}
-			audio := sound.Available() && (mode == "audio" || mode == "motion")
+			audio := sound.Available() && (mode == "audio" || mode == "motion" || mode == "dual")
 			if (audio && st.AudioPackets < frames/2) || (!audio && st.AudioPackets != 0) {
 				t.Fatalf("expected audio %t, received %d", audio, st.AudioPackets)
 			}
@@ -141,6 +149,31 @@ func TestAppleScreenSharingLab(t *testing.T) {
 					t.Fatalf("too few colour changes, red=%d blue=%d", red, blue)
 				}
 				t.Logf("1080p HEVC frames=%d red=%d blue=%d audio=%d elapsed since first=%s", st.Updates, red, blue, st.AudioPackets, time.Since(first))
+				return
+			}
+			if mode == "dual" {
+				screens := s.Screens()
+				if len(screens) != 2 || screens[0].ID != 1 || screens[1].ID != 2 || screens[0].Rect != image.Rect(0, 0, 128, 64) || screens[1].Rect != image.Rect(128, 0, 256, 64) {
+					t.Fatalf("unexpected dual layout: %+v", screens)
+				}
+				s.Frame(func(b []byte, w, h int) {
+					if w != 256 || h != 64 {
+						t.Fatalf("dual desktop %dx%d", w, h)
+					}
+					for y := range h {
+						for x := range w {
+							i := 4 * (y*w + x)
+							red, blue := b[i+2], b[i]
+							if x >= 128 {
+								red, blue = blue, red
+							}
+							if red < 230 || b[i+1] > 25 || blue > 25 {
+								t.Fatalf("unexpected colour %d,%d: %v", x, y, b[i:i+3])
+							}
+						}
+					}
+				})
+				t.Logf("verified HEVC left red, right blue on %v; frames=%d audio=%d", screens, st.Updates, st.AudioPackets)
 				return
 			}
 			s.Frame(func(b []byte, w, h int) {

@@ -30,6 +30,7 @@ type Profile struct {
 	TLS, Files           bool
 	ViewOnly             bool                `json:",omitempty"`
 	AppleHighPerformance bool                `json:",omitempty"`
+	AppleDisplays        int                 `json:",omitempty"` // 0 and 1 both request one virtual display.
 	AutoReconnect        bool                `json:",omitempty"`
 	X11VNCFiles          bool                `json:",omitempty"`
 	SeparateDownloads    bool                `json:",omitempty"`
@@ -81,9 +82,16 @@ func (p Profile) DisplayAddress() string {
 	return address
 }
 
+func (p Profile) validateDisplay() error {
+	if p.AppleDisplays < 0 || p.AppleDisplays > 2 {
+		return errors.New("Apple 虚拟显示器数量只能为 1 或 2")
+	}
+	return p.Display.Validate()
+}
+
 // Validate checks a favorite without asking for either password.
 func (p Profile) Validate() error {
-	if err := p.Display.Validate(); err != nil {
+	if err := p.validateDisplay(); err != nil {
 		return err
 	}
 	if _, err := p.Address(); err != nil {
@@ -117,6 +125,9 @@ func (p Profile) favoriteKey() Profile {
 	p.ID, p.Starred, p.LastConnected = "", false, 0
 	p.Identity = ServerIdentity{}
 	p.RememberPassword, p.PasswordPending = false, false
+	if p.AppleDisplays == 1 {
+		p.AppleDisplays = 0
+	}
 	return p.Normalized()
 }
 
@@ -125,12 +136,13 @@ func (p Profile) ReviewKey() Profile {
 	p.Name = ""
 	p.AutoReconnect = false
 	p.Display = display.Preferences{}
+	p.AppleDisplays = 0
 	return p.favoriteKey()
 }
 
 // Connection validates the settings and builds session-only options.
 func (p Profile) Connection(password, proxyPassword string) (string, session.Options, error) {
-	if err := p.Display.Validate(); err != nil {
+	if err := p.validateDisplay(); err != nil {
 		return "", session.Options{}, err
 	}
 	address, err := p.Address()
@@ -151,7 +163,8 @@ func (p Profile) Connection(password, proxyPassword string) (string, session.Opt
 	p = p.Normalized()
 	return address, session.Options{
 		Web: p.webEndpoint(), Dial: dial, User: p.User, Password: password, Auth: p.Auth, RequireTLS: p.TLS, TLS: tlsConfig,
-		ViewOnly: p.ViewOnly, Display: p.Display, AppleHighPerformance: p.AppleHighPerformance,
+		ViewOnly: p.ViewOnly, Display: p.Display,
+		AppleHighPerformance: p.AppleHighPerformance, AppleDisplays: p.AppleDisplays,
 		Files: p.Files, X11VNCFiles: p.X11VNCFiles, SeparateDownloads: p.SeparateDownloads,
 	}, nil
 }

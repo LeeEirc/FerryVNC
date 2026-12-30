@@ -17,7 +17,23 @@
 | 音频输出 | macOS 离线解出 480 帧双声道 PCM，只有左声道有测试信号。向默认设备送入静音帧，两轮均回收全部 8 个缓冲区 |
 | 媒体单测 | HEVC 4:2:0 和 4:4:4、四个分带共享参考帧、分片重组、序号回绕、NACK 补包、切换分辨率和密钥、丢弃未通过校验的媒体包 |
 
-在仓库根目录执行以下命令。互通脚本要求单独的 Swipt 工作树，本次使用 `ac88fcf6d46d5c207829d41defa9fcd0dcc90e50`。脚本会在该工作树内临时编译[测试适配器](../scripts/apple-lab/peer.go)，监听 127.0.0.1，使用临时随机密码，退出时清理适配器和服务端进程。Go 首次构建可能需要下载模块。窗口测试使用本机安装的 FFmpeg。动态测试还需带 libx265 的 FFmpeg 命令行工具，脚本在临时目录生成 60 帧动态测试图并循环发送。
+### 双屏和多屏独立窗口
+
+Swipt 测试端原本只提供单屏。双屏用例仅在临时副本中适配显示器声明和布局回复。测试端读取加密通道中的 `0x1d` 请求，核对两台显示器的尺寸和模式，再通过 `1105` 返回两块 128 × 64 的屏幕。HEVC 测试图左红右蓝。客户端逐像素比对完整桌面，窗口测试另行核对分窗后的两个画布、右屏点击和按键，以及关闭副窗口后的合并画面。这项测试无法确认真实 Mac 是否接受相同的显示器请求。
+
+标准 VNC 回环用例使用 `ExtendedDesktopSize`，验证切换屏幕位置后按 ID 映射鼠标、移除屏幕、三屏只读分窗、合并及断开清理。UltraVNC 只报告屏幕数量时，验证远端切换命令。
+
+2026-12-30 在两端分别运行本机回环测试。Windows 端用 Go 1.27.5 和 NSGo 0.8.0 在 Windows Server 2019 x64 上从源码构建，使用打包目录中的原生库。另用实际打包的 `FerryVNC.exe` 连接双屏对端，确认从程序目录加载三个 FFmpeg 库、完成双屏协商并持续收流，关闭会话窗口后进程退出码为 0。Windows SSH 隔离会话设置 `FERRY_LAB_NO_SCREENSHOTS=1`，跳过系统截图，保留原生窗口的画布像素检查与键鼠操作。
+
+| 环境 | 实测结果 |
+| --- | --- |
+| macOS arm64 | 解出 45 帧双屏 HEVC，收到 147 个音频包。原生双窗口分别显示红、蓝，右屏中心点击坐标为 (192, 32)，关闭副窗口后恢复整幅画面 |
+| Windows Server 2019 x64 | 独立测试端确认 Type 36 双屏请求，客户端解出 45 帧，右屏中心点击为 (192, 32)。分别连接有音频和无音频的对端，均能继续显示视频，客户端未播放音频 |
+| Windows 单屏动态画面 | 1920 × 1080 的 HEVC 测试图从首帧到第 120 帧用时 6.60 秒，中心红、蓝各 60 帧。与编译同时运行时曾超过 12 秒限时，停止编译后两轮通过。这是回环接收和解码耗时，不代表实际桌面刷新率 |
+| Windows 回退 | 未收到 HEVC 首帧时，5.61 秒后通过标准 RFB 3.8 和 Type 30 读到预期像素 |
+| 通用分窗 | macOS 与 Windows 原生窗口均通过双屏重排、只读三屏和关闭清理测试。模拟剪贴板验证同一会话内副屏同步，以及主窗口最小化后其他会话的冲突提示。Linux amd64 和 arm64 仅交叉编译 |
+
+在仓库根目录执行以下命令。互通脚本要求单独的 Swipt 工作树，本次使用 `ac88fcf6d46d5c207829d41defa9fcd0dcc90e50`。脚本将所需文件复制到临时目录，再编译[测试适配器](../scripts/apple-lab/peer.go)。测试服务仅监听 127.0.0.1，使用临时随机密码，退出时清理临时目录和服务端进程。Go 首次构建可能需要下载模块。窗口测试使用本机安装的 FFmpeg。动态和双屏测试还需带 libx265 的 FFmpeg 命令行工具，双屏测试另需 Python 3。
 
 ```sh
 go test -race -count=1 ./internal/apple/... ./internal/h264 ./internal/rfb ./internal/session ./internal/app
@@ -29,6 +45,9 @@ CGO_ENABLED=0 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/ru
 GOFLAGS=-race FERRY_LAB_LONG=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 CGO_ENABLED=0 FERRY_LAB_MOTION=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 FERRY_LAB_UI=1 scripts/apple-lab/run.sh "$swipt"
+CGO_ENABLED=0 FERRY_LAB_DUAL=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
+FERRY_LAB_UI=1 FERRY_LAB_DUAL=1 scripts/apple-lab/run.sh "$swipt"
+go tool nsgo test -target macos -count=1 -run '^Test(IndependentMonitor.*|MonitorSwitch|UltraMonitorMenu)$' ./internal/ui/desktop
 ```
 
 ## 首帧与会话内画面设置

@@ -37,28 +37,33 @@ func TestAppleHighPerformanceForm(t *testing.T) {
 		return c.view()
 	})
 	const option, hint = "id:apple-high-performance", "id:apple-high-performance-hint"
+	const displays, current = "id:apple-displays", "id:apple-displays-current"
 	a.Press("id:add-device")
 	a.Type("id:host", "studio.local")
 	a.Press("id:advanced")
-	if a.Find(option).Props.Checked || a.Exists(hint) {
+	if a.Find(option).Props.Checked || a.Exists(hint) || a.Exists(displays) {
 		t.Fatal("Apple screen sharing must be opt-in")
 	}
 	a.Press(option)
+	if a.Find(current).Text != "1 台" {
+		t.Fatal("a new Apple connection must default to a single display")
+	}
 	if got := a.Find(hint).Text; !strings.Contains(got, "显示器可能变黑") ||
 		!strings.Contains(got, "标准 VNC") || !strings.Contains(got, "macOS") {
 		t.Errorf("incomplete high performance warning %q", got)
 	}
+	chooseDisplay(t, a, "apple-displays", "2 台")
 	a.Press("id:advanced")
-	if !a.Exists("role:button 高级选项 · Apple 高性能") {
-		t.Fatal("collapsed form hid high performance mode")
+	if !a.Exists("role:button 高级选项 · Apple 高性能（双屏）") {
+		t.Fatal("collapsed form hid dual display mode")
 	}
 	a.Press("id:update-favorite")
-	if len(saved) != 1 || !saved[0].AppleHighPerformance || saved[0].Display != (display.Preferences{}) {
+	if len(saved) != 1 || !saved[0].AppleHighPerformance || saved[0].AppleDisplays != 2 || saved[0].Display != (display.Preferences{}) {
 		t.Fatal("saving Apple preference changed fallback display settings")
 	}
 	a.Press("role:button studio.local:5900")
 	a.Press("id:detail-connect")
-	if !a.Find(option).Props.Checked {
+	if !a.Find(option).Props.Checked || a.Find(current).Text != "2 台" {
 		t.Fatal("saved Apple preference was not restored")
 	}
 	a.Press("id:tls")
@@ -75,18 +80,37 @@ func TestAppleHighPerformanceForm(t *testing.T) {
 		t.Fatal("Apple screen sharing should be eligible")
 	}
 	a.Press("id:proxy-ssh")
-	if a.Exists(option) {
+	if a.Exists(option) || a.Exists(displays) {
 		t.Fatal("high performance offered over a proxy")
 	}
 	a.Press("id:proxy-direct")
 	chooseTransport(t, a, "WSS")
-	if a.Exists(option) {
+	if a.Exists(option) || a.Exists(displays) {
 		t.Fatal("high performance offered over a gateway")
 	}
 	a.Press("id:new")
 	a.Press("id:advanced")
-	if a.Find(option).Props.Checked {
+	if a.Find(option).Props.Checked || a.Exists(displays) {
 		t.Fatal("new connection inherited a device's Apple preference")
+	}
+	a.Press(option)
+	if a.Find(current).Text != "1 台" {
+		t.Fatal("new connection inherited dual displays")
+	}
+	a.Resize(320, 700)
+	a.ScrollIntoView(displays)
+	if a.Find(displays).Frame.Size.Width < 70 || a.Find(hint).Frame.Size.Width < 120 ||
+		a.Find(displays).Frame.Size.Width+a.Find(hint).Frame.Size.Width > a.Find("id:connection-form").Frame.Size.Width-48 {
+		t.Fatal("virtual display picker and warning do not fit the narrow form")
+	}
+	chooseDisplay(t, a, "apple-displays", "2 台")
+	a.Press(option)
+	if a.Exists(displays) {
+		t.Fatal("disabled high performance mode still shows virtual displays")
+	}
+	a.Press(option)
+	if a.Find(current).Text != "1 台" {
+		t.Fatal("re-enabling high performance mode kept a stale display count")
 	}
 }
 

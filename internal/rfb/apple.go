@@ -7,6 +7,7 @@ import (
 	"image"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +43,12 @@ type appleDesktop struct {
 	ready   chan struct{}
 	failed  chan error
 	packets atomic.Uint64
+
+	// The TCP layout and matching UDP pictures can arrive in either order.
+	// These fields and the active screen list share Conn.display.
+	layoutSize image.Point
+	screens    []Screen
+	changed    chan struct{}
 }
 
 func (c *Conn) AppleAudioPackets() uint64 {
@@ -74,7 +81,7 @@ func (h *handshake) openApple() (*Conn, error) {
 		}
 		return user, password, err
 	}
-	client, err := control.Open(h.conn, credentials, 0, 0, h.cfg.ViewOnly)
+	client, err := control.OpenDisplays(h.conn, credentials, 0, 0, h.cfg.ViewOnly, h.cfg.AppleDisplays)
 	if err != nil {
 		var network net.Error
 		switch {
@@ -101,9 +108,13 @@ func (h *handshake) openApple() (*Conn, error) {
 		return nil, errAppleUnavailable
 	}
 	life, stop := context.WithCancel(context.Background())
-	a := &appleDesktop{control: client, media: receiver, stop: stop, ready: make(chan struct{}, 1), failed: make(chan error, 2)}
+	a := &appleDesktop{
+		control: client, media: receiver, stop: stop,
+		ready: make(chan struct{}, 1), failed: make(chan error, 2), changed: make(chan struct{}, 1),
+	}
 	c := &Conn{nc: h.conn, apple: a, traffic: h.cfg.Traffic, negotiated: h.negotiated, name: client.Name}
 	c.video.stats.Requested = EncodingQuality{Compression: 6, JPEG: -1}
+	client.OnLayout = c.appleLayout
 	client.OnResize = func(w, h int) error {
 		offer, err := receiver.Resize(w, h)
 		if err != nil || len(offer) == 0 {
@@ -190,8 +201,49 @@ func (a *appleDesktop) signal() {
 	}
 }
 
+// appleLayout accepts only server-confirmed rectangles. A request for two
+// displays does not guarantee two screens, nor equal sizes or positions.
+func (c *Conn) appleLayout(w, h int, screens []control.Screen) error {
+	var layout []Screen
+	if len(screens) > 1 {
+		layout = make([]Screen, len(screens))
+		for i, screen := range screens {
+			layout[i] = Screen(screen)
+		}
+	}
+	c.display.Lock()
+	defer c.display.Unlock()
+	c.apple.layoutSize, c.apple.screens = image.Pt(w, h), layout
+	// A resize announcement may precede its first HEVC frame. Keep the
+	// windows on their current canvas until play publishes the new size.
+	if c.width == w && c.height == h {
+		c.updateAppleLayout()
+	}
+	return nil
+}
+
+// Called with display locked. Publish immutable snapshots, including a
+// layout-only change. A single Apple canvas cannot use RFB SetDesktopSize.
+func (c *Conn) updateAppleLayout() {
+	var next []Screen
+	if image.Pt(c.width, c.height) == c.apple.layoutSize {
+		next = c.apple.screens
+	}
+	if !slices.Equal(next, c.layout) {
+		c.layout = next
+		select {
+		case c.apple.changed <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (a *appleDesktop) receive(c *Conn) (Event, error) {
 	select {
+	case <-a.changed:
+		c.display.RLock()
+		defer c.display.RUnlock()
+		return LayoutEvent{Screens: c.layout}, nil
 	case err := <-a.failed:
 		return nil, err
 	case <-a.ready:
@@ -264,6 +316,7 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		if c.width != w || c.height != h {
 			c.frame = make([]byte, len(frame))
 			c.width, c.height = w, h
+			c.updateAppleLayout()
 		}
 		copy(c.frame, frame)
 		c.display.Unlock()

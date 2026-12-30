@@ -20,6 +20,25 @@ type peerStatus struct {
 	epoch                string
 }
 
+// A split desktop has a single clipboard owner. A visible secondary
+// window still counts even when its main window has been minimized.
+func (v *viewer) hasDesktopWindow(requireFocus bool) bool {
+	matches := func(cx *core.Scope) bool {
+		env, w := cx.Env(), cx.CurrentWindow()
+		return !env.Minimized() && (w == nil || w.Visible()) &&
+			(!requireFocus || env.WindowFocused() && env.Lifecycle() == core.LifecycleActive)
+	}
+	if matches(v.cx) {
+		return true
+	}
+	for _, win := range v.detached.Get() {
+		if !win.w.Closed() && matches(win.cx) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *deviceCenter) watchClipboardPeers() {
 	cx := c.cx
 	p := &c.clipboardPeers
@@ -33,9 +52,9 @@ func (c *deviceCenter) watchClipboardPeers() {
 			p.close()
 			return
 		}
-		visible := inPlace && !cx.Env().Minimized()
+		visible := inPlace && c.hasDesktopWindow(false)
 		for _, v := range windows {
-			if v.window.Visible() && !v.cx.Env().Minimized() {
+			if v.hasDesktopWindow(false) {
 				visible = true
 				break
 			}

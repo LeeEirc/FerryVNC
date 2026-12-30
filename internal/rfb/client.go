@@ -38,6 +38,7 @@ type JPEGDecoder func([]byte) (image.Image, error)
 
 type Config struct {
 	AppleHighPerformance bool // Opt in to Apple media on a direct desktop connection.
+	AppleDisplays        int  // 0 or 1 for one virtual display, 2 for two.
 	ViewOnly             bool
 	KasmVNC              bool // HTTPS Basic login was completed by the transport.
 	Auth                 AuthMode

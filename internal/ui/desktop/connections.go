@@ -144,6 +144,9 @@ func (c *deviceCenter) advancedButton(*core.Scope) core.Node {
 		}
 		if c.directTCP() && c.appleHighPerformance.Get() {
 			label += " · Apple 高性能"
+			if c.appleDisplays.Get() == "2" {
+				label += "（双屏）"
+			}
 		}
 		if c.viewOnly.Get() {
 			label += " · 只读"

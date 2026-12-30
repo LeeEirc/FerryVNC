@@ -43,7 +43,7 @@ func (v *viewer) clipboardConflict() bool {
 	}
 	if v.center != nil {
 		for _, other := range v.center.windows.Get() {
-			if other != v && other.window.Visible() && !other.cx.Env().Minimized() {
+			if other != v && other.hasDesktopWindow(false) {
 				return true
 			}
 		}
@@ -69,11 +69,9 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 	})
 	waiting := core.NewSignal(cx, false)
 	manualCopies := core.NewSignal(cx, 0)
-	window, life := cx.CurrentWindow(), cx.Context()
+	life := cx.Context()
 	active := func() bool {
-		env := cx.Env()
-		return life.Err() == nil && !v.disconnecting && s.Err() == nil && env.Lifecycle() == core.LifecycleActive &&
-			env.WindowFocused() && !env.Minimized() && (window == nil || window.Visible())
+		return life.Err() == nil && !v.disconnecting && s.Err() == nil && v.hasDesktopWindow(true)
 	}
 	// Hiding the device center preserves the draft. Pause only while the
 	// form is visible, then start with a fresh baseline on either side.

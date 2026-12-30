@@ -37,7 +37,7 @@ func TestUltraMonitorMenu(t *testing.T) {
 
 	sendLayout(p, 0, 0, 2, 2, 42)
 	a.Press("id:more-menu")
-	a.WaitUntil(time.Second, func() bool { return !a.Find("id:follow-window").Props.Disabled })
+	a.WaitUntil(3*time.Second, func() bool { return a.Exists("id:follow-window") && !a.Find("id:follow-window").Props.Disabled })
 	a.Press("id:follow-window")
 	p.Send([]byte{252, 2, 0, 0})
 	a.WaitFor("id:feedback", time.Second)

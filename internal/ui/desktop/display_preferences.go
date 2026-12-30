@@ -57,12 +57,17 @@ func (c *deviceCenter) applePerformanceOption(*core.Scope) core.Node {
 	return core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
 		toggle("apple-high-performance", "Apple 高性能屏幕共享（HEVC）", c.appleHighPerformance, c.busy.Get),
 		core.Show{When: c.appleHighPerformance.Get, Then: func(*core.Scope) core.Node {
-			return core.Text{TestID: "apple-high-performance-hint", Class: muted, Style: hintType, ContentFunc: func() string {
+			displays := c.choiceField("apple-displays", "虚拟显示器", c.appleDisplays, []base.SelectItem{
+				{Value: "1", Title: "1 台"}, {Value: "2", Title: "2 台"},
+			}, c.appleDisplays.Set)
+			displays.Style = core.Style{Gap: 5, Width: core.Pt(88)}
+			hint := core.Text{TestID: "apple-high-performance-hint", Class: muted, Style: hintType.Merge(grow), ContentFunc: func() string {
 				if auth := c.auth.Get(); c.tls.Get() || auth != rfb.AuthAuto && auth != rfb.AuthApple {
 					return "高性能模式需使用自动协商或 Apple 屏幕共享认证，且不支持严格 TLS。按当前设置将使用标准 VNC。"
 				}
 				return "远端显示器可能变黑。仅 macOS 客户端可播放声音。不支持时自动回退到标准 VNC，标准 Apple 认证不加密画面。"
 			}}
+			return row(12, displays, hint)
 		}},
 	}}
 }

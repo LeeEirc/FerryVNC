@@ -36,6 +36,7 @@ On Linux, choose one command and substitute your address or device name. See the
 ferryvnc 192.0.2.10:5900
 ferryvnc --device "Lab PC"
 ferryvnc --device "Lab PC" --quality smooth --max-fps 30 --encoding tight
+ferryvnc studio.local --username alice --apple-high-performance --apple-displays 2
 ferryvnc 'ferryvnc://alice@192.0.2.10?quality=smooth&max-fps=30&encoding=tight'
 ferryvnc wss://gateway.example.com/websockify
 ferryvnc --protocol kasmvnc https://desktop.example.com --username alice
@@ -46,7 +47,9 @@ Save a [display mode, frame rate limit and preferred encoding](docs/GUIDE.md#画
 
 With both quality and encoding set to Auto, FerryVNC tries [H.264](docs/GUIDE.md#h264-视频) during sustained motion across a large area and requests lossless updates when the screen settles. This works with RFB Open H.264 and standalone KasmVNC with AVC software encoding enabled. Desktop installers include a minimal [FFmpeg](https://ffmpeg.org/) software decoder. No separate installation is needed. Conventional VNC encodings remain available if the server does not support video.
 
-[Apple High Performance Screen Sharing](docs/GUIDE.md#apple-高性能屏幕共享) is experimental. Enable it under Advanced options for a direct Mac connection or use `--apple-high-performance`. It uses HEVC video and plays remote audio on macOS. If the server or media path is unavailable at startup, FerryVNC tries standard VNC. The remote display may go dark. Only local interoperability has been tested.
+Windows, macOS and Linux clients with an HEVC decoder can use experimental [Apple High Performance Screen Sharing](docs/GUIDE.md#apple-高性能屏幕共享) to connect directly to a Mac. Only macOS clients play remote audio. Enable it in Advanced Options or pass `--apple-high-performance`. The remote Mac’s physical display may go dark. If high performance is unavailable at startup, FerryVNC tries standard VNC.
+
+FerryVNC requests one virtual display by default. To request two, select two displays in Advanced Options or add `--apple-displays 2`. You can open them in separate windows once the Mac reports a dual-display layout.
 
 Scripts can set `FERRYVNC_PASSWORD` for one launch. A browser or another app can open a temporary session with `ferryvnc://alice@192.0.2.10:5900`. Links reject embedded passwords and never read passwords from the environment or credential store.
 
@@ -55,7 +58,8 @@ Scripts can set `FERRYVNC_PASSWORD` for one launch. A browser or another app can
 - **[Device center](docs/GUIDE.md#连接管理)** — Search saved devices, star favorites, and revisit recent connections in card or list view. Device cards use built-in artwork and never capture the remote screen.
 - **[WebSocket gateways](docs/GUIDE.md#websocket-网关)** — Connect to binary RFB endpoints such as websockify over WS or WSS, directly or through SSH or SOCKS5. WSS supports a custom gateway CA.
 - **[KasmVNC](docs/GUIDE.md#kasmvnc)** — Tested with standalone KasmVNC 1.5.2 over WSS with HTTPS Basic authentication. Supports WebP and QOI, UTF-8 text clipboard sync, and desktop resizing. Kasm Workspaces session provisioning, web login forms, and file transfers are unavailable in this mode.
-- **[Remote desktop](docs/GUIDE.md#远程桌面)** — Control the remote desktop or connect in view-only mode. Use the remote cursor, send key combinations, refresh the screen, and switch between full screen, fit-to-window and scrollable original size. View one monitor or the entire desktop on servers that report a layout. Compatible UltraVNC servers can also switch the captured monitor. Single-monitor sessions can match the remote resolution to the window.
+- **[Remote desktop](docs/GUIDE.md#远程桌面)** — Control the remote desktop or connect in view-only mode. Use the remote cursor, send key combinations, refresh the screen, and switch between full screen, fit-to-window and scrollable original size. Supported single-monitor sessions can match the remote resolution to the window.
+- **[Multiple monitors](docs/GUIDE.md#显示器与分辨率)** — When the server reports a layout, view one monitor, show the entire desktop or open separate windows in the same session. UltraVNC servers that report only a monitor count support switching the captured monitor but cannot provide separate views.
 - **[Display modes](docs/GUIDE.md#画面模式)** — Auto starts lossless at up to 60 FPS, adapts encoding preferences to measured transfer and decode costs, and can enable Tight JPEG during sustained motion. Choose High Definition, Smooth or Data Saver for fixed settings. FerryVNC requests updates for the selected monitor and slows down background sessions.
 - **[File transfer](docs/GUIDE.md#文件传输)** — Open the panel to check permissions, manage remote folders, monitor progress, or cancel tasks. Reconnect before quitting the app to review interrupted or paused transfers and restart them individually from the beginning. If the server allows multiple connections, you can dedicate one to downloads and check each connection’s traffic in Performance Details.
 - **[Text clipboard](docs/GUIDE.md#文本剪贴板)** — Copy text manually or enable two-way sync for the current session. Servers with UTF-8 support can transfer Chinese text. Sync pauses when the window loses focus and resumes with newly copied text only.

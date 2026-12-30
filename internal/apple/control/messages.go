@@ -179,10 +179,10 @@ func (c *Client) rectangle(code int32, header []byte) ([]byte, error) {
 			}
 			// Skip the version and logical dimensions. Retina backing
 			// pixels can change independently of the logical desktop.
-			return nil, c.resize(data[6:10])
+			return nil, c.updateLayout(data[6:10], data)
 		}
 	case desktopSize:
-		return nil, c.resize(header[4:8])
+		return nil, c.updateLayout(header[4:8], nil)
 	case encryptionInfo:
 		var data [36]byte
 		if _, err := io.ReadFull(r, data[:]); err != nil {
@@ -201,18 +201,4 @@ func (c *Client) rectangle(code int32, header []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: unexpected encoding %d", ErrUnsupported, code)
 	}
 	return nil, nil
-}
-
-func (c *Client) resize(size []byte) error {
-	w, h := int(binary.BigEndian.Uint16(size)), int(binary.BigEndian.Uint16(size[2:]))
-	// A display transition can report a temporary empty desktop. Both
-	// DesktopSize and AppleDisplayLayout can then report the same size.
-	if w == 0 || h == 0 || w > (64<<20)/h || c.backing == [2]int{w, h} {
-		return nil
-	}
-	c.backing = [2]int{w, h}
-	if c.OnResize != nil {
-		return c.OnResize(w, h)
-	}
-	return nil
 }

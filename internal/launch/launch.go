@@ -21,12 +21,12 @@ const Usage = `用法：
   FerryVNC
   FerryVNC 主机[:端口] [--username 用户名] [--password 密码] [--ca-file 文件 | --accept-tlsvnc]
   FerryVNC 主机[:端口] --x11vnc-files [--ca-file 文件 | --accept-tlsvnc]
-  FerryVNC 主机[:端口] --apple-high-performance [--username 用户名]
+  FerryVNC 主机[:端口] --apple-high-performance [--apple-displays 1|2] [--username 用户名]
   FerryVNC --host 主机 [--port 端口] [--username 用户名] [--password 密码] [--ca-file 文件 | --accept-tlsvnc]
   FerryVNC wss://主机[:端口]/websockify [--username 用户名] [--password 密码] [--ca-file 文件]
   FerryVNC --protocol kasmvnc https://主机[:端口] [--username 用户名] [--password 密码] [--ca-file 文件]
   FerryVNC kasmvnc://主机[:端口]/websockify [--username 用户名] [--password 密码] [--ca-file 文件]
-  FerryVNC --device 设备名称或ID [--password 密码] [--accept-tlsvnc] [--x11vnc-files] [--apple-high-performance]
+  FerryVNC --device 设备名称或ID [--password 密码] [--accept-tlsvnc] [--x11vnc-files] [--apple-high-performance] [--apple-displays 1|2]
   FerryVNC ferryvnc://[用户名@]主机[:端口]
   FerryVNC ferryvnc://[用户名@]主机[:端口]/websockify?transport=wss
   FerryVNC ferryvnc://[用户名@]主机[:端口]?transport=kasmvnc
@@ -49,6 +49,8 @@ KasmVNC 仅使用 WSS，默认端口 443，默认路径 /websockify。可在 --p
 登录后首次使用文件传输时查询权限。此选项不改变认证方式、加密或证书校验，链接不接受此选项。
 --apple-high-performance 在本次直连 Mac 时尝试高性能屏幕共享（HEVC），远端显示器可能变黑。
 仅 macOS 客户端可播放声音。不支持时按原有设置自动回退到标准 VNC。链接不接受此选项。
+--apple-displays 1|2 指定本次请求的虚拟显示器数量，默认 1 台。需同时指定 --apple-high-performance，
+或使用已开启高性能屏幕共享的设备。链接不接受此选项。
 `
 
 type Request struct {
@@ -60,6 +62,20 @@ type Request struct {
 	overrides            displayOptions
 	x11VNCFiles          bool // Apply to a copy of the saved device after lookup.
 	appleHighPerformance bool
+	appleDisplays        int
+}
+
+func (r Request) applyApple(p *app.Profile) error {
+	if r.appleHighPerformance {
+		p.AppleHighPerformance = true
+	}
+	if r.appleDisplays != 0 {
+		if !p.AppleHighPerformance {
+			return errors.New("--apple-displays 需要 --apple-high-performance 或已开启高性能屏幕共享的设备")
+		}
+		p.AppleDisplays = r.appleDisplays
+	}
+	return nil
 }
 
 // Keep an omitted option distinct from an explicit reset to auto until
@@ -139,7 +155,7 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 			r.appleHighPerformance = true
 			continue
 		case "--host", "--port", "--username", "--device", "--password", "--protocol", "--ca-file",
-			"--quality", "--max-fps", "--encoding":
+			"--quality", "--max-fps", "--encoding", "--apple-displays":
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
 					return Request{}, errArguments
@@ -158,6 +174,16 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 		values[key] = value
 	}
 
+	if v := values["--apple-displays"]; v != "" {
+		switch v {
+		case "1":
+			r.appleDisplays = 1
+		case "2":
+			r.appleDisplays = 2
+		default:
+			return Request{}, errors.New("--apple-displays 只能为 1 或 2")
+		}
+	}
 	r.Device = values["--device"]
 	if r.Device != "" {
 		if values["--host"] != "" || values["--port"] != "" || values["--username"] != "" || values["--protocol"] != "" {
@@ -172,7 +198,9 @@ func Parse(args []string, lookupEnv func(string) (string, bool)) (Request, error
 		if r.AcceptTLSVNC && r.Profile.Transport == webvnc.KasmVNC {
 			return Request{}, errKasmTLS
 		}
-		r.Profile.AppleHighPerformance = r.appleHighPerformance
+		if err := r.applyApple(&r.Profile); err != nil {
+			return Request{}, err
+		}
 		if r.x11VNCFiles {
 			if !r.Profile.Files {
 				return Request{}, errX11Files
@@ -372,8 +400,8 @@ func (r Request) Resolve(profiles []app.Profile) (app.Profile, error) {
 		if err := r.overrides.apply(&p.Display); err != nil {
 			return app.Profile{}, err
 		}
-		if r.appleHighPerformance {
-			p.AppleHighPerformance = true
+		if err := r.applyApple(&p); err != nil {
+			return app.Profile{}, err
 		}
 		if r.x11VNCFiles {
 			if !p.Normalized().Files {

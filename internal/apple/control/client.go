@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"strings"
 )
@@ -27,12 +26,17 @@ type Client struct {
 	// Set OnResize before the first ReadMedia. It is called by the reader
 	// when the pixel dimensions change, and may send a new media offer.
 	OnResize func(width, height int) error
+	// OnLayout follows OnResize when the canvas changes. Register before
+	// ReadMedia. A nil list clears stale screen crops on a new canvas or
+	// when the server does not provide usable screen bounds.
+	OnLayout func(width, height int, screens []Screen) error
 
 	wire         records
 	remaining    int
 	viewOnly     bool
 	announcement []byte
 	backing      [2]int
+	screens      []Screen
 	pixelBytes   int
 }
 
@@ -42,6 +46,17 @@ const securitySRP = 36
 // The caller owns handshake deadlines and connection lifetime. Only ErrUnsupported is
 // a signal to retry using standard RFB.
 func Open(conn net.Conn, credentials func() (string, string, error), width, height int, viewOnly bool) (*Client, error) {
+	return OpenDisplays(conn, credentials, width, height, viewOnly, 1)
+}
+
+// OpenDisplays requests one (0 or 1) or two virtual displays. Width and
+// height specify each display's mode, independent of the aggregate backing
+// dimensions reported by the host.
+func OpenDisplays(conn net.Conn, credentials func() (string, string, error), width, height int, viewOnly bool, displays int) (*Client, error) {
+	if displays < 0 || displays > 2 {
+		return nil, fmt.Errorf("%w: invalid display count %d", ErrUnsupported, displays)
+	}
+	displays = max(1, displays)
 	if err := writeAll(conn, []byte("RFB 003.889\n")); err != nil {
 		return nil, err
 	}
@@ -86,10 +101,8 @@ func Open(conn net.Conn, credentials func() (string, string, error), width, heig
 	if err := c.initialize(); err != nil {
 		return nil, err
 	}
-	if width <= 0 || height <= 0 {
-		width, height = c.Width, c.Height
-	}
-	if width > 65535 || height > 65535 || width <= 0 || height <= 0 {
+	config := c.displayConfig(width, height, displays)
+	if config == nil {
 		return nil, ErrUnsupported
 	}
 	// Apple can attach an initial port announcement to EncryptionInfo.
@@ -110,7 +123,7 @@ func Open(conn net.Conn, credentials func() (string, string, error), width, heig
 	if err := writeAll(conn, []byte{0x12, 0, 0, 2, 0, 1, 0, 0}); err != nil {
 		return nil, err
 	}
-	if _, err := c.wire.send(displayConfig(width, height)); err != nil {
+	if _, err := c.wire.send(config); err != nil {
 		return nil, err
 	}
 	if _, err := c.wire.send(list); err != nil {
@@ -179,28 +192,6 @@ func prelude(viewOnly bool) []byte {
 		mode = 0
 	}
 	return append(b, 0x0a, 0, 0, mode)
-}
-
-// A single SDR mode at 60 Hz with equal logical and backing dimensions.
-func displayConfig(width, height int) []byte {
-	const descLen = 156 + 28
-	b := make([]byte, 12+descLen)
-	b[0] = 0x1d
-	binary.BigEndian.PutUint16(b[2:], uint16(len(b)-4))
-	binary.BigEndian.PutUint16(b[4:], 1)
-	binary.BigEndian.PutUint16(b[6:], 1)
-	d := b[12:]
-	binary.BigEndian.PutUint16(d, descLen)
-	copy(d[2:], "FerryVNC")
-	binary.BigEndian.PutUint16(d[154:], 1)
-	for i, n := range []int{width, height} {
-		binary.BigEndian.PutUint32(d[130+4*i:], math.Float32bits(float32(n)*25.4/110))
-		binary.BigEndian.PutUint32(d[138+4*i:], uint32(n))
-		binary.BigEndian.PutUint32(d[156+4*i:], uint32(n))
-		binary.BigEndian.PutUint32(d[164+4*i:], uint32(n))
-	}
-	binary.BigEndian.PutUint64(d[172:], math.Float64bits(60))
-	return b
 }
 
 // Wake the TCP metadata sender without subscribing to a second, continuous

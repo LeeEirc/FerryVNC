@@ -18,13 +18,18 @@ import (
 
 func TestAppleSessionWindowLab(t *testing.T) {
 	addr := os.Getenv("FERRY_LAB_ADDR")
-	if addr == "" || os.Getenv("FERRY_LAB_MODE") != "audio" {
+	dual := os.Getenv("FERRY_LAB_MODE") == "dual"
+	if addr == "" || !dual && os.Getenv("FERRY_LAB_MODE") != "audio" {
 		t.Skip("requires scripts/apple-lab with audio")
 	}
 	if ap, err := netip.ParseAddrPort(addr); err != nil || !ap.Addr().IsLoopback() {
 		t.Fatal("expected a loopback peer")
 	}
-	req, err := launch.Parse([]string{addr, "--username", "viewer", "--apple-high-performance"}, nil)
+	args := []string{addr, "--username", "viewer", "--apple-high-performance"}
+	if dual {
+		args = append(args, "--apple-displays", "2")
+	}
+	req, err := launch.Parse(args, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,13 +44,41 @@ func TestAppleSessionWindowLab(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	a := startUI(t, func(cx *core.Scope) core.Node {
+	a := monitorTestApp(t, func(cx *core.Scope) core.Node {
 		v := newViewer(cx)
 		v.active.Set(activeDesktop{session: s})
 		v.diagnostic.Set(formatDiagnostic(reports, rfb.AuthAuto, false))
 		return v.desktop(cx, s, req.Profile)
 	})
 	waitForCanvas(a, 5*time.Second)
+	// A native Windows test can run in an isolated session without an
+	// interactive desktop. Keep all canvas pixel and input checks active.
+	screenshots := nsgotest.Target() != "" && os.Getenv("FERRY_LAB_NO_SCREENSHOTS") != "1"
+	if dual {
+		a.WaitUntil(3*time.Second, func() bool {
+			return len(s.Screens()) == 2 && screenPixel(a.Find("id:canvas"), image.Pt(256, 64), 0, 255)
+		})
+		second := splitMonitor(t, a)
+		a.WaitUntil(3*time.Second, func() bool {
+			return screenPixel(a.Find("id:canvas"), image.Pt(128, 64), 255, 0) && screenPixel(second.Find("id:canvas"), image.Pt(128, 64), 0, 255)
+		})
+		second.MouseDown("id:canvas", core.MouseButtonLeft)
+		second.MouseUp("id:canvas", core.MouseButtonLeft)
+		second.KeyDown("a")
+		second.KeyUp("a")
+		if screenshots {
+			a.Screenshot("apple-left")
+			second.Screenshot("apple-right")
+		}
+		second.Close()
+		a.WaitUntil(3*time.Second, func() bool {
+			return len(a.Surfaces()) == 1 && screenPixel(a.Find("id:canvas"), image.Pt(256, 64), 0, 255)
+		})
+		if screenshots {
+			a.Screenshot("apple-merged")
+		}
+		return
+	}
 	img := a.Find("id:canvas").Children[0].Image.Source.Pixels
 	if img.Bounds().Size() != image.Pt(128, 64) {
 		t.Fatalf("wrong image %s", img.Bounds())
@@ -65,7 +98,7 @@ func TestAppleSessionWindowLab(t *testing.T) {
 			return a.Find("id:frame-encoding").Text == "HEVC" && a.Find("id:frame-update").Text == "SRTP 推送" &&
 				(!sound.Available() || strings.Contains(a.Find("id:frame-report").Text, "AAC-ELD"))
 		})
-		if nsgotest.Target() != "" {
+		if screenshots {
 			a.ScrollIntoView("id:frame-report")
 			a.Screenshot("apple-session")
 		}

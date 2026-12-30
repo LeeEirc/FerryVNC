@@ -166,6 +166,60 @@ func TestAppleHighPerformanceOption(t *testing.T) {
 	}
 }
 
+func TestAppleDisplaysOption(t *testing.T) {
+	const mode, count = "--apple-high-performance", "--apple-displays"
+	r, err := Parse([]string{"studio", count, "2", mode, "--encoding=tight"}, nil)
+	if err != nil || !r.Profile.AppleHighPerformance || r.Profile.AppleDisplays != 2 || r.Profile.Display.Encoding != "tight" {
+		t.Fatalf("unexpected Apple display options: %+v, %v", r, err)
+	}
+	for _, args := range [][]string{
+		{"studio", count, "2"}, {"studio", count + "=1"},
+		{"studio", mode, count}, {"studio", mode, count + "=0"}, {"--device", "studio", count + "=3"},
+		{"studio", mode, count + "=01"}, {"studio", mode, count + "=1", count, "2"},
+		{"ferryvnc://studio?apple-displays=2"}, {"ferryvnc://studio", mode, count, "2"},
+	} {
+		if r, err := Parse(args, nil); err == nil || r != (Request{}) {
+			t.Errorf("accepted invalid display option: %v", args)
+		}
+	}
+	base := app.Profile{ID: "studio", Host: "studio.local", Port: "5900"}
+	devices := []app.Profile{base}
+	r, err = Parse([]string{"--device", base.ID, count + "=2"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Resolve(devices); err == nil || devices[0] != base {
+		t.Fatal("display count alone enabled high performance mode")
+	}
+	explicit, err := Parse([]string{"--device", base.ID, mode, count, "2"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := explicit.Resolve(devices); err != nil || !p.AppleHighPerformance || p.AppleDisplays != 2 || devices[0] != base {
+		t.Fatal("explicit opt-in must apply to the launch copy only", err)
+	}
+	devices[0].AppleHighPerformance = true
+	if p, err := r.Resolve(devices); err != nil || p.AppleDisplays != 2 || devices[0].AppleDisplays != 0 {
+		t.Fatal("existing high performance opt-in was not used for this launch", err)
+	}
+	devices[0].AppleDisplays = 2
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--device", base.ID}, 2},
+		{[]string{"--device", base.ID, mode, count, "1"}, 1},
+	} {
+		r, err := Parse(tc.args, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := r.Resolve(devices); err != nil || p.AppleDisplays != tc.want || devices[0].AppleDisplays != 2 {
+			t.Fatalf("device override %q: %d, %v", tc.args, p.AppleDisplays, err)
+		}
+	}
+}
+
 func TestWebSocketCommand(t *testing.T) {
 	const query = "token=a%2Fb%3D%3D&route=one+two&route=three"
 	for _, tc := range []struct {

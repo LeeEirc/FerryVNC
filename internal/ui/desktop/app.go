@@ -39,6 +39,7 @@ type viewer struct {
 	displayPrefs      *core.Signal[display.Preferences]
 	transferLimits    *core.Signal[transferLimits]
 	original          *core.Signal[bool]
+	detached          *core.Signal[[]*monitorWindow]
 	monitorID         *core.Signal[*uint32] // nil means the entire desktop. ID 0 is valid.
 	reviews           map[app.Profile]*fileReview
 	cx                *core.Scope
@@ -69,6 +70,7 @@ func newViewer(cx *core.Scope) *viewer {
 		cx: cx, life: cx.Context(),
 		displayPrefs: core.NewSignal(cx, display.Preferences{}), original: core.NewSignal(cx, false),
 		transferLimits: core.NewSignal(cx, transferLimits{}),
+		detached:       core.NewSignalFunc[[]*monitorWindow](cx, nil, nil),
 		monitorID:      core.NewSignal[*uint32](cx, nil),
 		msg:            core.NewSignal(cx, ""), diagnostic: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
 		progress: core.NewSignal(cx, ""), readyAt: core.NewSignal(cx, time.Time{}),
@@ -87,6 +89,7 @@ type connectionDraft struct {
 	transport, webPath                  *core.Signal[string]
 	quality, maxFPS, encoding           *core.Signal[string]
 	appleHighPerformance                *core.Signal[bool]
+	appleDisplays                       *core.Signal[string]
 	ca                                  *core.Signal[string]
 	auth                                *core.Signal[rfb.AuthMode]
 	tls, files, viewOnly, autoReconnect *core.Signal[bool]
@@ -101,8 +104,8 @@ func newDraft(cx *core.Scope) connectionDraft {
 		name:  core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
 		transport: core.NewSignal(cx, ""), webPath: core.NewSignal(cx, ""),
 		quality: core.NewSignal(cx, ""), maxFPS: core.NewSignal(cx, ""), encoding: core.NewSignal(cx, ""),
-		appleHighPerformance: core.NewSignal(cx, false),
-		user:                 core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
+		appleHighPerformance: core.NewSignal(cx, false), appleDisplays: core.NewSignal(cx, "1"),
+		user: core.NewSignal(cx, ""), password: core.NewSignal(cx, ""),
 		ca:   core.NewSignal(cx, ""),
 		auth: core.NewSignal(cx, rfb.AuthAuto), tls: core.NewSignal(cx, false), files: core.NewSignal(cx, true),
 		viewOnly: core.NewSignal(cx, false), autoReconnect: core.NewSignal(cx, false),
@@ -111,6 +114,9 @@ func newDraft(cx *core.Scope) connectionDraft {
 		editing: core.NewSignal[*app.Profile](cx, nil),
 	}
 	cx.Effect(func() {
+		if !d.appleHighPerformance.Get() {
+			d.appleDisplays.Set("1")
+		}
 		if !d.files.Get() {
 			d.separateDownloads.Set(false)
 			d.x11VNCFiles.Set(false)
@@ -135,6 +141,9 @@ func (c *deviceCenter) profile() app.Profile {
 		SeparateDownloads:    c.separateDownloads.Get(),
 		AppleHighPerformance: c.directTCP() && c.appleHighPerformance.Get(),
 	}.Normalized()
+	if p.AppleHighPerformance && c.appleDisplays.Get() == "2" {
+		p.AppleDisplays = 2
+	}
 	if c.canImportCA() {
 		p.CAPEM = c.ca.Get()
 	}
@@ -182,6 +191,7 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.quality.Set(string(p.Display.Quality))
 	c.encoding.Set(p.Display.Encoding)
 	c.appleHighPerformance.Set(p.AppleHighPerformance)
+	c.appleDisplays.Set(strconv.Itoa(max(1, p.AppleDisplays)))
 	fps := ""
 	if p.Display.MaxFPS != 0 {
 		fps = strconv.Itoa(p.Display.MaxFPS)

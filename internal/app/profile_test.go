@@ -41,6 +41,35 @@ func TestProfileDisplayPersistence(t *testing.T) {
 	}
 }
 
+func TestProfileAppleDisplays(t *testing.T) {
+	base := Profile{Host: "studio.local", Port: "5900", User: "alice", AppleHighPerformance: true}
+	for _, n := range []int{0, 1, 2} {
+		p := base
+		p.AppleDisplays = n
+		data, err := json.Marshal(p)
+		var saved Profile
+		if err != nil || json.Unmarshal(data, &saved) != nil || saved != p || saved.Validate() != nil {
+			t.Fatalf("virtual display settings failed to round trip: %s, %v", data, err)
+		}
+		if bytes.Contains(data, []byte("AppleDisplays")) != (n != 0) {
+			t.Fatalf("incorrect optional field: %s", data)
+		}
+		if !saved.SameLogin(base) || saved.ReviewKey() != base.ReviewKey() || (saved.favoriteKey() == base.favoriteKey()) != (n < 2) {
+			t.Fatalf("unexpected device identities with %d virtual displays", n)
+		}
+		if _, opt, err := saved.Connection("", ""); err != nil || !opt.AppleHighPerformance || opt.AppleDisplays != n {
+			t.Fatalf("lost session display count %d: %v", n, err)
+		}
+	}
+	for _, n := range []int{-1, 3} {
+		p := base
+		p.AppleDisplays = n
+		if _, _, err := p.Connection("", ""); err == nil || p.Validate() == nil {
+			t.Fatalf("accepted invalid virtual display count %d", n)
+		}
+	}
+}
+
 func TestProfileAuthentication(t *testing.T) {
 	var p Profile
 	if err := json.Unmarshal([]byte(`{"Host":"studio","Port":"5900","TLS":true}`), &p); err != nil || p.Auth != rfb.AuthAuto || p.RememberPassword {

@@ -47,6 +47,9 @@ type videoBatch struct {
 // stale geometry restores the desktop. Keep the ID so a move or resize can be
 // handled before the UI has consumed the new layout.
 func (s *Session) SetVideoRegion(r image.Rectangle) {
+	if s.conn != nil && s.conn.Negotiated().AppleHighPerformance() {
+		return // SRTP always carries the entire canvas. Only the viewport changes.
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := &s.video

@@ -16,6 +16,7 @@ import (
 )
 
 type screenControls struct {
+	windows     *monitorWindows
 	screens     *core.Signal[[]rfb.Screen]
 	ultraCount  *core.Signal[int]
 	switchUltra func(int)
@@ -210,7 +211,11 @@ func (d screenControls) monitorMenu(screens []rfb.Screen) base.Submenu {
 	add := func(id, name string, screen *rfb.Screen) {
 		item := desktopMenuItem(id, name, func() {
 			if screen == nil {
-				d.monitorID.Set(nil)
+				d.windows.merge()
+				return
+			}
+			if win := d.windows.existing(screen.ID); win != nil {
+				win.w.Focus()
 				return
 			}
 			id := screen.ID
@@ -226,5 +231,6 @@ func (d screenControls) monitorMenu(screens []rfb.Screen) base.Submenu {
 	for i, screen := range screens {
 		add(fmt.Sprintf("monitor-%d", i+1), fmt.Sprintf("显示器 %d · %d × %d", i+1, screen.Rect.Dx(), screen.Rect.Dy()), &screens[i])
 	}
+	menu.Children = append(menu.Children, d.windows.actions(screens)...)
 	return menu
 }
