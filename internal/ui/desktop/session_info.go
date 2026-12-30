@@ -34,24 +34,32 @@ func (info sessionInfo) control(open *core.Signal[bool], showName bool) core.Nod
 	return core.Group{trigger, info.popup(open, trigger.Ref, showName, false)}
 }
 
-func (info sessionInfo) popup(open *core.Signal[bool], anchor *core.Ref, showName, alignLeft bool) core.Node {
+func (info sessionInfo) popup(open *core.Signal[bool], anchor *core.Ref, showName, inTitleBar bool) core.Node {
 	// Leave the overlay in the main window so it samples the remote frame.
 	// Anchored overlays may be promoted to separate native windows.
 	return core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
-		const width = 290
-		bounds, _ := anchor.Bounds()
-		top := bounds.Origin.Y + bounds.Size.Height + 12
-		style := glassPopup(16, 15)
-		style.Top, style.Width = core.Pt(top), core.Pt(width)
+		position := core.NewSignal(cx, core.BoundsEvent{})
+		cx.WatchBounds(func() *core.Ref { return anchor }, position.Set)
 		return core.Overlay{
-			Role: core.RoleDialog, Label: "连接信息", Class: glassSurface, Style: style,
+			Role: core.RoleDialog, Label: "连接信息", Class: glassSurface, Style: glassPopup(16, 15),
 			StyleFunc: func() core.Style {
-				window := cx.Env().Window()
-				left := max(12, (window.Width-width)/2)
-				if alignLeft {
-					left = max(12, min(bounds.Origin.X, window.Width-width-12))
+				pos := position.Get()
+				width, margin := core.Points(290), core.Points(12)
+				left := (pos.Host.Width - width) / 2
+				top := pos.Frame.Origin.Y + pos.Frame.Size.Height + margin
+				if inTitleBar {
+					// The status button changes width as title metrics collapse.
+					margin = 8
+					width = max(width, pos.Frame.Size.Width)
+					left = pos.Frame.Origin.X
+					top = titleHeight(cx, sessionTitleHeight) + margin
 				}
-				return core.Style{Left: core.Pt(left), MaxWidth: core.Pt(max(0, window.Width-left-12)), MaxHeight: core.Pt(max(0, window.Height-top-12))}
+				left = max(margin, min(left, pos.Host.Width-width-margin))
+				return core.Style{
+					Left: core.Pt(left), Top: core.Pt(top), Width: core.Pt(width),
+					MaxWidth:  core.Pt(max(0, pos.Host.Width-left-margin)),
+					MaxHeight: core.Pt(max(0, pos.Host.Height-top-margin)),
+				}
 			},
 			OnCancel: func() { open.Set(false) },
 			OnPressOutside: func(at core.Point) {

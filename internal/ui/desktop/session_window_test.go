@@ -95,6 +95,9 @@ func TestSessionTitleBar(t *testing.T) {
 	}
 	w.Press("id:session-info")
 	details := w.WaitFor("id:session-details", time.Second).Bounds()
+	if nsgotest.Target() != "" {
+		w.Screenshot("session-titlebar-info")
+	}
 	if details.Origin.X > size.Width/3 || details.Origin.Y < view.Origin.Y || w.Find("id:address").Text != ln.Addr().String() ||
 		w.Find("id:viewport-y").Bounds() != view {
 		t.Fatalf("expected details under the left side of the title, got %v", details)
@@ -111,6 +114,43 @@ func TestSessionTitleBar(t *testing.T) {
 	}
 	p.FT(14, 0, 0, "")
 	w.Press("id:files")
+}
+
+func TestSessionTitleBarInfoPosition(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulate changing window control insets")
+	}
+	const name = "开发工作站 · Desktop 01"
+	a, ln := namedWindowTestCenter(t, name)
+	a.Press("id:device-connect-a")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	w := a.Surface("title:" + name)
+	w.WaitFor("id:session-info", 4*time.Second)
+	sendLayout(p, 0, 0, 1920, 1080, 42)
+	w.WaitFor("text:1920 × 1080", 3*time.Second)
+	w.Press("id:session-info")
+	check := func() {
+		t.Helper()
+		trigger := w.Find("id:session-info").Bounds()
+		view := w.Find("id:viewport-y").Bounds()
+		popup := w.Find("id:session-details").Parent.Bounds()
+		if popup.Origin.X != trigger.Origin.X || popup.Origin.Y != view.Origin.Y+8 ||
+			popup.Size.Width != max(290, trigger.Size.Width) ||
+			popup.Origin.X+popup.Size.Width > view.Size.Width ||
+			popup.Origin.Y+popup.Size.Height > view.Origin.Y+view.Size.Height {
+			t.Fatalf("misaligned connection info: trigger %v, viewport %v, popup %v", trigger, view, popup)
+		}
+	}
+	check()
+	a.SetWindowEnvironment(name, func(e *core.Environment) { e.TitleBar = core.Edges{Left: 78, Top: 58} })
+	check()
+	w.Resize(500, 360)
+	check()
+	a.SetWindowEnvironment(name, func(e *core.Environment) { e.TitleBar = core.Edges{Right: 138, Top: 38} })
+	check()
+	w.Resize(1120, 740)
+	check()
 }
 
 func TestSessionTitleBarCompact(t *testing.T) {
