@@ -31,12 +31,13 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache-dependency-path: go.sum
       - name: Test Windows authentication without and with bundled DLLs
         shell: bash
         run: |
@@ -48,12 +49,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache-dependency-path: go.sum
       - name: Check video policy and lossless decoder
         shell: bash
         run: |
@@ -76,7 +78,7 @@ jobs:
             echo 'Cycles end at decoded updates. They do not measure presentation FPS.'
           } >> "$GITHUB_STEP_SUMMARY"
           jq -se 'map(.server) | unique | length == 6' matrix.jsonl
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: vnc-matrix
