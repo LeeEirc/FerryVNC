@@ -363,12 +363,13 @@ func (c *Conn) update() error {
 		}
 		return nil
 	}
-	if fallback {
-		if err := c.SetEncodingQuality(c.FrameStats().Requested); err != nil {
-			return err
-		}
-	}
 	if resized || fallback {
+		q := c.FrameStats().Requested
+		if fallback || c.H264Deferred(q) && c.useH264(false) {
+			if err := c.SetEncodingQuality(q); err != nil {
+				return err
+			}
+		}
 		return c.Refresh()
 	}
 	return c.RequestChanges()

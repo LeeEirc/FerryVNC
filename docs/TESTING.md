@@ -118,7 +118,9 @@ go tool nsgo test -target macos -count=1 -run '^Test(IndependentMonitor.*|Monito
 
 以下回归可单独执行。下载和画面设置用例需要可加载的 FFmpeg，请检查日志中的跳过项。模拟的 UltraVNC 对端在下载期间分别发送真实 H.264 4:4:4 帧和超出宽度限制的桌面更新。两个用例都检查原连接能否正确处理在途视频、收齐文件并显示常规编码画面。显卡丢失和 KasmVNC 回退使用模拟解码器。
 
-媒体端口测试覆盖默认端口协商、切屏和仅变更音频端口。用真实回环 UDP 检查新端口的加密音视频收发和反馈，使用虚拟时钟验证连续变更不会延长恢复期限。
+针对预设 H.264 且初始桌面过大的情况，`TestVideoH264ResizeDuringDownload/oversized_at_login` 分别在首帧前和首帧后缩小桌面。检查客户端能否在同一连接中恢复 H.264、收齐下载文件，并在用户改选 Raw 时保留新选择。
+
+媒体端口测试覆盖默认端口协商、切屏和仅变更音频端口。未启用音频后端时，`TestPendingMediaPorts/video_only_default` 和 `video_only_resize` 要求客户端接受原视频答复，继续使用原协商的密钥。用真实回环 UDP 检查新端口的加密音视频收发和反馈，使用虚拟时钟验证连续变更不会延长恢复期限。
 
 ```sh
 go test -v -count=1 -run 'Test(VideoH264(Fallback|Resize)DuringDownload|H264DesktopLimits|H264ContextBudget|AVCDeviceLossAfterHistoryEviction|KasmDecoderFallback|AVCFailureRequiresCompletePayloadAndLocalError|SessionDisplayH264Fallback)$' ./internal/session ./internal/h264 ./internal/rfb ./internal/ui/desktop
@@ -134,6 +136,8 @@ go test -race -count=5 -run 'Test(PendingMediaPorts|PendingPortDeadline|AudioRec
 同日复测时，macOS arm64 和 Windows x64 都通过了新增的六项随包回归。在两个系统的原生窗口中改变分辨率，未发送 H.264 请求的会话缩小后可重新选择。已经回退的会话保持停用，重连后恢复 H.264、帧率和硬解偏好。两端也都在回环 UDP 上验证了协商中的端口变更。
 
 macOS 另用真实 AVC 码流验证从 3840 × 2160 切换至 4096 × 2160。仅重置新区域时保留的旧参考帧使总面积超限，连接回退到常规编码。重置全部上下文时可以继续解码 H.264。切换至 7680 × 4320 时也能回退并保持连接。
+
+macOS arm64 和 Windows x64 还用 TCP 回环模拟了初始桌面为 7680 × 4320 的会话。客户端先请求 Tight，收到 3840 × 2160 的分辨率更新后在同一连接上改为请求 H.264。两端各运行两轮，均正确解码 4K 测试帧，左上、中心和右下的像素校验通过。
 
 ## 首帧与会话内画面设置
 
@@ -213,6 +217,12 @@ scripts/build.sh macos_arm64
 scripts/test-decoders.sh dist/FerryVNC-0.1.0-macos_arm64
 CGO_ENABLED=0 go test -count=1 -tags no_h264 ./internal/h264 ./internal/rfb ./internal/session
 ```
+
+### Windows 历史版本补签自检
+
+2026-12-31，在 Windows Server 2019 x64 上开启 `core.autocrlf=true`，从对应标签归档源码并解出校验过 SHA-256 的原发布安装包。使用带 `-build.42.2` 后缀的版本名调用[补签自检](../scripts/test-windows-release.sh)。rc.1 通过 TurboJPEG 测试，rc.2、rc.3 另通过 GnuTLS 测试，rc.4、rc.8 还通过随包 FFmpeg 解码测试。此次未调用签名服务。
+
+rc.2、rc.3 的脚本在默认归档时带 CRLF，本次使用的 Git Bash 可以读取，macOS Bash 执行其中的 `set -euo pipefail` 会报错。使用 `git -c core.autocrlf=false archive` 后，两个版本的脚本都保留了 LF，两个环境均能解析。
 
 ## H.264 视频与编码回退
 

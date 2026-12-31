@@ -346,12 +346,63 @@ func TestVideoH264FallbackDuringDownload(t *testing.T) {
 }
 
 func TestVideoH264ResizeDuringDownload(t *testing.T) {
+	t.Run("oversized at login", checkDeferredVideoDownload)
 	if !h264.Available() {
 		t.Skip("local FFmpeg not available")
 	}
 	// DesktopSize grows beyond the AVC width limit. Keep this test's
 	// framebuffer small while exercising the same policy as three 4K heads.
 	checkVideoDownloadFallback(t, []byte{0, 0, 0, 1, 0, 0, 0, 0, 0x20, 1, 0, 2, 255, 255, 255, 33}, 8193)
+}
+
+func checkDeferredVideoDownload(t *testing.T) {
+	for _, stage := range []string{"before first frame", "after first frame", "changed preference"} {
+		t.Run(stage, func(t *testing.T) {
+			prefs := display.Preferences{Encoding: "h264"}
+			s, p, enc := modernSessionAtWidth(t, Options{Files: true, Display: prefs}, 8, true, nil, 8193)
+			if st := s.VideoStatus(); slices.Contains(enc, 50) || st.H264Disabled || st.Preferred != "Tight" {
+				t.Fatal("unexpected initial video advertisement or permanent fallback", enc, st)
+			}
+			if stage != "before first frame" {
+				p.Send(videoPixel())
+				p.Want([]byte{3, 1, 0, 0, 0, 0, 0x20, 1, 0, 2})
+			}
+			if stage == "changed preference" {
+				prefs.Encoding = "raw"
+				s.SetVideoPolicy(prefs.InitialQuality(), false)
+				p.Want([]byte{2, 0})
+				ids := p.ReadN(4 * int(binary.BigEndian.Uint16(p.ReadN(2))))
+				if binary.BigEndian.Uint32(ids) != 0 {
+					t.Fatal("did not select Raw")
+				}
+			}
+			dst := filepath.Join(t.TempDir(), "out")
+			done := make(chan error, 1)
+			go func() { done <- s.Download(t.Context(), "/a", dst, nil) }()
+			beginDownload(t, p.Peer, 4)
+			p.FT(uvft.Block, 0, 0, "ab")
+			p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 255, 255, 255, 33})
+			want := "Tight"
+			if prefs.Encoding == "raw" {
+				want = "Raw"
+			} else if h264.Available() {
+				p.wantQuality(prefs.InitialQuality(), true)
+				want = "H.264"
+			}
+			p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+			if st := s.VideoStatus(); st.H264Disabled || st.Preferred != want {
+				t.Fatalf("after shrink got %s, want %s", st.Preferred, want)
+			}
+			p.FT(uvft.Block, 0, 0, "cd")
+			p.FT(uvft.End, 0, 0, "")
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(dst); err != nil || string(got) != "abcd" {
+				t.Fatal("download interrupted by resize", got, err)
+			}
+		})
+	}
 }
 
 func checkVideoDownloadFallback(t *testing.T, packet []byte, width uint16) {

@@ -19,6 +19,12 @@ import (
 // (e.g. probing a generic 3.8 server for files) are test failures.
 func modernSession(t *testing.T, opt Options, minor int, ultra bool, auxiliary func(testpeer.Peer)) (*Session, peer) {
 	t.Helper()
+	s, p, _ := modernSessionAtWidth(t, opt, minor, ultra, auxiliary, 2)
+	return s, p
+}
+
+func modernSessionAtWidth(t *testing.T, opt Options, minor int, ultra bool, auxiliary func(testpeer.Peer), width uint16) (*Session, peer, []uint32) {
+	t.Helper()
 	makePipe := func() (net.Conn, testpeer.Peer) {
 		c, server := net.Pipe()
 		t.Cleanup(func() { c.Close(); server.Close() })
@@ -49,7 +55,7 @@ func modernSession(t *testing.T, opt Options, minor int, ultra bool, auxiliary f
 		s, err = Dial(t.Context(), "localhost:5900", opt)
 		done <- err
 	}()
-	modernInit(t, p, minor, ultra)
+	modernInit(t, p, minor, ultra, width)
 	p.ReadN(20) // SetPixelFormat
 	p.Want([]byte{2, 0})
 	encodings := make([]uint32, binary.BigEndian.Uint16(p.ReadN(2)))
@@ -59,7 +65,7 @@ func modernSession(t *testing.T, opt Options, minor int, ultra bool, auxiliary f
 	if slices.Contains(encodings, 0xffff8005) != ultra {
 		t.Fatalf("unexpected MonitorInfo negotiation for UltraVNC=%t: %x", ultra, encodings)
 	}
-	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	p.Want([]byte{3, 0, 0, 0, 0, 0, byte(width >> 8), byte(width), 0, 2})
 	if auxiliary != nil {
 		auxiliary(aux)
 	}
@@ -70,10 +76,10 @@ func modernSession(t *testing.T, opt Options, minor int, ultra bool, auxiliary f
 	if err := s.WaitForDownloads(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	return s, peer{p, t}
+	return s, peer{p, t}, encodings
 }
 
-func modernInit(t *testing.T, p testpeer.Peer, minor int, ultra bool) {
+func modernInit(t *testing.T, p testpeer.Peer, minor int, ultra bool, width uint16) {
 	t.Helper()
 	p.Send(fmt.Appendf(nil, "RFB 003.%03d\n", minor))
 	p.Want([]byte("RFB 003.008\n"))
@@ -86,7 +92,7 @@ func modernInit(t *testing.T, p testpeer.Peer, minor int, ultra bool) {
 	p.Want([]byte{1})
 	p.Send([]byte{0, 0, 0, 0})
 	p.Want([]byte{1}) // ClientInit only once, after the final status
-	init := append([]byte{0, 2, 0, 2}, make([]byte, 16)...)
+	init := append([]byte{byte(width >> 8), byte(width), 0, 2}, make([]byte, 16)...)
 	init = binary.BigEndian.AppendUint32(init, uint32(len(testpeer.DesktopName)))
 	p.Send(append(init, testpeer.DesktopName...))
 }
@@ -148,7 +154,7 @@ func TestUltraFilePermissionDenied(t *testing.T) {
 
 func TestUltraUnicodeDownloadUsesConfirmedChannel(t *testing.T) {
 	s, p := modernSession(t, Options{Files: true, SeparateDownloads: true}, 8, true, func(aux testpeer.Peer) {
-		modernInit(t, aux, 8, true)
+		modernInit(t, aux, 8, true, 2)
 	})
 	done := make(chan error, 1)
 	go func() { _, err := s.List(t.Context(), "/"); done <- err }()
@@ -192,7 +198,7 @@ func TestUltraAuxiliaryConnection(t *testing.T) {
 					wantClosed(t, aux)
 					return
 				}
-				modernInit(t, aux, 8, true)
+				modernInit(t, aux, 8, true, 2)
 			})
 			if s.DownloadFallback() == match {
 				t.Fatal("unexpected file channel selection")

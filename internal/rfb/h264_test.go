@@ -99,11 +99,11 @@ func TestH264DesktopLimits(t *testing.T) {
 		// Avoid allocating a full framebuffer just to inspect the request.
 		large := &Conn{width: 7680, height: 4320, negotiated: Negotiation{KasmVNC: kasm}}
 		checkImages(large, false)
-		if large.h264.advertised.Load() {
-			t.Fatal("would accept unadvertised video")
+		if large.h264.advertised.Load() || large.H264Disabled() {
+			t.Fatal("oversized startup advertised or permanently disabled video")
 		}
 		// Without a prior video request a smaller layout can still opt in.
-		c := &Conn{negotiated: Negotiation{KasmVNC: kasm}}
+		c := large
 		if err := c.resize(8193, 2, nil); err != nil || c.PreferredEncoding(q) == video.H264 {
 			t.Fatal("ignored width limit", err)
 		}

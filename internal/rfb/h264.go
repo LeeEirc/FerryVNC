@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/LeeEirc/FerryVNC/internal/h264"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 // Open H.264, https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#open-h264-encoding
@@ -60,15 +61,18 @@ func (c *Conn) useH264(advertise bool) bool {
 	c.display.RLock()
 	defer c.display.RUnlock()
 	if c.width != 0 && !h264.ValidSize(c.width, c.height) {
-		if advertise {
-			c.h264.disabled.Store(true)
-		}
 		return false
 	}
 	if advertise {
 		c.h264.advertised.Store(true)
 	}
 	return !c.H264Disabled()
+}
+
+// H264Deferred distinguishes a first request suppressed by the canvas size
+// from a permanent fallback. The server has not seen AVC on this connection.
+func (c *Conn) H264Deferred(requested EncodingQuality) bool {
+	return requested.Preferred == video.H264 && !c.h264.advertised.Load() && h264.Available()
 }
 
 // Only the reader owns payload and releases active video contexts.

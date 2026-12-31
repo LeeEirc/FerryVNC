@@ -99,7 +99,8 @@ func (r *Receiver) Handle(b []byte) ([]byte, error) {
 		// There is no transaction ID on the answer. Finish one exchange
 		// before using the latest layout and ports together. The answer
 		// can already reflect the new size, but cannot retarget our sockets.
-		portsChanged := s.audioPort != r.audioPort || s.videoPort != r.videoPort
+		// A video-only receiver has no audio socket to retarget.
+		portsChanged := s.videoPort != r.videoPort || (r.sound && s.audioPort != r.audioPort)
 		sizeChanged := (s.offerW != r.width || s.offerH != r.height) && (cfg.width != r.width || cfg.height != r.height)
 		if portsChanged || sizeChanged {
 			return r.start(r.audioPort, r.videoPort)

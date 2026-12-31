@@ -74,44 +74,11 @@ func TestPendingMediaPorts(t *testing.T) {
 			t.Fatal("missed audio-only port change")
 		}
 	})
-	t.Run("resize", func(t *testing.T) {
-		r := newReceiver(t, true)
-		a1, v1, a2, v2 := listener(t), listener(t), listener(t), listener(t)
-		p1, p2 := mediaPorts(port(a1), port(v1)), mediaPorts(port(a2), port(v2))
-		handle(t, r, p1, true)
-		handle(t, r, testAnswer(t, message{}.number(1, 77), true), false)
-		first, err := r.Resize(960, 540)
-		if err != nil || len(first) == 0 {
-			t.Fatal("missing resize offer", err)
-		}
-		deadline := r.recovery
-		handle(t, r, p1, false)
-		handle(t, r, mediaPorts(port(a1), port(v2)), false)
-		if b, err := r.Resize(1280, 720); err != nil || b != nil {
-			t.Fatal("overlapping resize", err)
-		}
-		handle(t, r, p2, false)
-		handle(t, r, p2, false)
-		if _, err := r.Handle(mediaPorts(port(v2), port(v2))); !errors.Is(err, badMessage) {
-			t.Fatal("invalid port pair accepted", err)
-		}
-		// This answer already matches the latest layout. Only the change
-		// in UDP endpoints requires another offer and fresh keys.
-		answer := testAnswer(t, message{}.number(1, 77).number(4, 1280).number(5, 720), true)
-		next := handle(t, r, answer, true)
-		if deadline == nil || r.recovery != deadline || r.generation != 3 || bytes.Equal(first[20:128], next[20:128]) {
-			t.Fatal("expected one fresh offer sharing the original deadline")
-		}
-		videoKeys := next[128+int(binary.BigEndian.Uint16(next[10:])):]
-		desc, err := description(videoKeys[92:], 5)
-		if err != nil || desc.n[4] != 1280 || desc.n[5] != 720 {
-			t.Fatal("lost pending layout", err)
-		}
-		handle(t, r, p2, false)
-		handle(t, r, answer, false)
-
-		// Use both new UDP endpoints, checking the receiver reports and
-		// delivering authenticated packets with the replacement offer.
+	videoKeys := func(offer []byte) []byte { return offer[128+int(binary.BigEndian.Uint16(offer[10:])):] }
+	// Check receiver reports and authenticated packets using the exact offer
+	// the peer answered. A replacement offer would invalidate these keys.
+	checkDelivery := func(t *testing.T, r *Receiver, audio, video *net.UDPConn, offer []byte) {
+		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 		done := make(chan error, 1)
@@ -148,11 +115,13 @@ func TestPendingMediaPorts(t *testing.T) {
 			case err := <-done:
 				t.Fatal("early receiver exit", err)
 			case <-ctx.Done():
-				t.Fatal("lost packet on new port", pt)
+				t.Fatal("lost packet on negotiated port", pt)
 			}
 		}
-		send(a2, next[36:128], audioPT, 13)
-		send(v2, videoKeys, videoPT, 77)
+		if audio != nil {
+			send(audio, offer[36:128], audioPT, 13)
+		}
+		send(video, videoKeys(offer), videoPT, 77)
 		r.mu.Lock()
 		recovered := r.recovery == nil
 		r.mu.Unlock()
@@ -163,6 +132,70 @@ func TestPendingMediaPorts(t *testing.T) {
 		if err := <-done; !errors.Is(err, net.ErrClosed) {
 			t.Fatal(err)
 		}
+	}
+	t.Run("video only default", func(t *testing.T) {
+		r := newReceiver(t, false)
+		v := listener(t)
+		r.peer.Port = port(v) - 1
+		offer, err := r.Offer()
+		if err != nil || len(offer) == 0 {
+			t.Fatal("missing default offer", err)
+		}
+		// A late notice drops the unused audio port, leaving video intact.
+		handle(t, r, mediaPorts(0, port(v)), false)
+		handle(t, r, testAnswer(t, message{}.number(1, 77), false), false)
+		checkDelivery(t, r, nil, v, offer)
+	})
+	t.Run("video only resize", func(t *testing.T) {
+		r := newReceiver(t, false)
+		a, v := listener(t), listener(t)
+		first := handle(t, r, mediaPorts(0, port(v)), true)
+		feedback(t, v, serverContext(t, videoKeys(first)))
+		answer := testAnswer(t, message{}.number(1, 77), false)
+		handle(t, r, answer, false)
+		offer, err := r.Resize(960, 540)
+		if err != nil || len(offer) == 0 {
+			t.Fatal("missing resize offer", err)
+		}
+		handle(t, r, mediaPorts(port(a), port(v)), false)
+		handle(t, r, answer, false)
+		checkDelivery(t, r, nil, v, offer)
+	})
+	t.Run("resize", func(t *testing.T) {
+		r := newReceiver(t, true)
+		a1, v1, a2, v2 := listener(t), listener(t), listener(t), listener(t)
+		p1, p2 := mediaPorts(port(a1), port(v1)), mediaPorts(port(a2), port(v2))
+		handle(t, r, p1, true)
+		handle(t, r, testAnswer(t, message{}.number(1, 77), true), false)
+		first, err := r.Resize(960, 540)
+		if err != nil || len(first) == 0 {
+			t.Fatal("missing resize offer", err)
+		}
+		deadline := r.recovery
+		handle(t, r, p1, false)
+		handle(t, r, mediaPorts(port(a1), port(v2)), false)
+		if b, err := r.Resize(1280, 720); err != nil || b != nil {
+			t.Fatal("overlapping resize", err)
+		}
+		handle(t, r, p2, false)
+		handle(t, r, p2, false)
+		if _, err := r.Handle(mediaPorts(port(v2), port(v2))); !errors.Is(err, badMessage) {
+			t.Fatal("invalid port pair accepted", err)
+		}
+		// This answer already matches the latest layout. Only the change
+		// in UDP endpoints requires another offer and fresh keys.
+		answer := testAnswer(t, message{}.number(1, 77).number(4, 1280).number(5, 720), true)
+		next := handle(t, r, answer, true)
+		if deadline == nil || r.recovery != deadline || r.generation != 3 || bytes.Equal(first[20:128], next[20:128]) {
+			t.Fatal("expected one fresh offer sharing the original deadline")
+		}
+		desc, err := description(videoKeys(next)[92:], 5)
+		if err != nil || desc.n[4] != 1280 || desc.n[5] != 720 {
+			t.Fatal("lost pending layout", err)
+		}
+		handle(t, r, p2, false)
+		handle(t, r, answer, false)
+		checkDelivery(t, r, a2, v2, next)
 	})
 }
 

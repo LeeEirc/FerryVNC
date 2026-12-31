@@ -221,7 +221,10 @@ func (s *Session) planVideo() videoBatch {
 		b.probe = true
 		v.nextProbe = time.Now().Add(5 * time.Second)
 	}
-	if b.quality != v.sent {
+	// A saved AVC preference may have been suppressed at startup. Retry
+	// only if the new canvas fits, before requesting its first full frame.
+	resume := v.resized && s.conn.H264Deferred(b.quality) && s.conn.PreferredEncoding(b.quality) == video.H264
+	if b.quality != v.sent || resume {
 		b.change = true
 		leavingVideo := b.quality.Preferred != video.H264 && s.conn.PreferredEncoding(v.sent) == video.H264
 		if b.quality.JPEG >= 0 {
@@ -306,6 +309,9 @@ func (s *Session) VideoStatus() VideoStatus {
 	status := VideoStatus{FrameStats: s.conn.FrameStats(), KasmVNC: s.conn.Negotiated().KasmVNC}
 	status.H264Supported, status.H264Known = s.conn.H264Support()
 	status.H264Disabled = s.conn.H264Disabled()
+	if s.conn.H264Deferred(status.Requested) {
+		status.Requested.Preferred = video.Default
+	}
 	status.AppleHighPerformance = s.conn.Negotiated().AppleHighPerformance()
 	status.AppleFallback = s.appleFallback
 	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()
