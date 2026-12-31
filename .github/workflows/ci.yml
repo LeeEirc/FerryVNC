@@ -10,9 +10,13 @@ on:
         type: string
         required: false
       require_macos_notarization:
-        description: 仅在 macOS 安装包通过 Developer ID 签名和公证验证后发布
+        description: 要求 macOS 签名及公证（仅手动预发布可取消）
         type: boolean
-        default: false
+        default: true
+      require_windows_signature:
+        description: 要求 Windows 主程序、卸载程序及安装程序签名（仅手动预发布可取消）
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -158,7 +162,9 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/build-macos-signed.sh
       - name: Require a signed and notarized macOS installer
-        if: runner.os == 'macOS' && inputs.require_macos_notarization
+        if: >-
+          runner.os == 'macOS' && (github.event_name != 'workflow_dispatch' ||
+          needs.prepare.outputs.prerelease != 'true' || inputs.require_macos_notarization)
         env:
           SIGNED: ${{ steps.macos.outcome == 'success' }}
         run: |
@@ -177,7 +183,18 @@ jobs:
           SIGNPANEL_API_TOKEN: ${{ secrets.SIGNPANEL_API_TOKEN }}
         shell: bash
         run: go run ./scripts/signwindows "$VERSION"
-      - name: Select installer and test bundled native libraries
+      # signwindows verifies Authenticode on all three executables and reads
+      # back the final payload. A skipped signing step must also fail closed.
+      - name: Require verified Windows signatures
+        if: >-
+          runner.os == 'Windows' && steps.windows.outcome != 'success' &&
+          (github.event_name != 'workflow_dispatch' ||
+          needs.prepare.outputs.prerelease != 'true' || inputs.require_windows_signature)
+        shell: bash
+        run: |
+          echo "::error::This release requires verified signatures on FerryVNC, the uninstaller and the installer."
+          exit 1
+      - name: Test bundled libraries and H.264 fallback during file transfers
         id: package
         shell: bash
         env:

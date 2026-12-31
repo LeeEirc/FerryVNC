@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 	"time"
+
+	"github.com/LeeEirc/FerryVNC/internal/h264"
 )
 
 const maxPixels = 64 << 20
@@ -108,6 +110,9 @@ func (c *Conn) resize(w, h int, screens []Screen) error {
 	c.layout = screens
 	if w == c.width && h == c.height {
 		return nil
+	}
+	if c.h264.advertised.Load() && !c.H264Disabled() && !h264.ValidSize(w, h) {
+		c.h264.disable()
 	}
 	if !c.filesOnly {
 		c.frame = make([]byte, 4*w*h)

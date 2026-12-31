@@ -81,7 +81,6 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		return fmt.Sprintf("%d × %d · %.0f%%", sz.X, sz.Y, g.Scale*100)
 	}
 	full := main.full
-	apple := s.Negotiated().AppleHighPerformance()
 	actions := displayActions(cx, s, v.original, feedback, v.displayPrefs, editDisplay, editAudio, screens.menu(key.ViewOnly, main.reset))
 	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly, v.ready))
 	identity := sessionInfo{profile: profile, prefs: v.displayPrefs, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presentation: &presentation}
@@ -115,7 +114,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Children: []core.Node{screen, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
 	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
-		Children: []core.Node{content, v.restoreFileReview(key, p), sessionDisplayDialog(editDisplay, v.displayPrefs, apple), sessionAudioDialog(editAudio, v.displayPrefs)}}
+		Children: []core.Node{content, v.restoreFileReview(key, p), sessionDisplayDialog(editDisplay, v.displayPrefs, s), sessionAudioDialog(editAudio, v.displayPrefs)}}
 	files := filesButton(p, key.ViewOnly, false)
 	menuOpen := core.NewSignal(cx, false)
 	var title core.Node

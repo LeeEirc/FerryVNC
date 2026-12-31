@@ -29,11 +29,12 @@ func TestSoftwareVideoPreference(t *testing.T) {
 	s := &c.h264
 	defer s.close()
 	red, split, repeat := testpeer.H264Frames()
-	dst := make([]byte, 32*16*4)
+	var pixels pixelDecoder
 	for i, src := range [][]byte{red, split, repeat} {
 		c.SetSoftwareVideo(i == 1)
 		s.payload = src
-		if err := s.decode(image.Rect(0, 0, 32, 16), 0, dst); err != nil || len(s.contexts) != 1 {
+		dst, err := s.decode(image.Rect(0, 0, 32, 16), 0, &pixels)
+		if err != nil || len(s.contexts) != 1 {
 			t.Fatalf("lost the H.264 reference at frame %d: %v", i, err)
 		}
 		if i > 0 && dst[0] < 240 {
@@ -73,6 +74,95 @@ func TestH264OptIn(t *testing.T) {
 				t.Fatalf("did not restore Kasm image mode: %v", images)
 			}
 		}
+	}
+}
+
+func TestH264DesktopLimits(t *testing.T) {
+	q := EncodingQuality{Compression: 6, JPEG: -1, Preferred: video.H264}
+	for _, kasm := range []bool{false, true} {
+		checkImages := func(c *Conn, restoring bool) {
+			t.Helper()
+			if c.PreferredEncoding(q) == video.H264 {
+				t.Fatal("reported video on an oversized desktop")
+			}
+			b := c.appendEncodings(nil, q, false)
+			ids := make([]int32, binary.BigEndian.Uint16(b[2:]))
+			if err := binary.Read(bytes.NewReader(b[4:]), binary.BigEndian, ids); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(ids, 50) || slices.Contains(ids, 17) || slices.Contains(ids, -1027) ||
+				slices.Contains(ids, -1025) != (kasm && restoring) {
+				t.Fatalf("incorrect fallback encodings for Kasm=%t: %v", kasm, ids)
+			}
+		}
+		// Never announce AVC on an 8K canvas, even if manually selected.
+		// Avoid allocating a full framebuffer just to inspect the request.
+		large := &Conn{width: 7680, height: 4320, negotiated: Negotiation{KasmVNC: kasm}}
+		checkImages(large, false)
+		if large.h264.advertised.Load() {
+			t.Fatal("would accept unadvertised video")
+		}
+		// Without a prior video request a smaller layout can still opt in.
+		c := &Conn{negotiated: Negotiation{KasmVNC: kasm}}
+		if err := c.resize(8193, 2, nil); err != nil || c.PreferredEncoding(q) == video.H264 {
+			t.Fatal("ignored width limit", err)
+		}
+		if err := c.resize(2, 2, nil); err != nil || c.H264Disabled() {
+			t.Fatal("disabled an unused codec", err)
+		}
+		c.appendEncodings(nil, q, false)
+		if !h264.Available() {
+			continue
+		}
+		if !c.h264.advertised.Load() {
+			t.Fatal("expected video on the smaller desktop")
+		}
+		if err := c.resize(2, 8193, nil); err != nil || !c.H264Disabled() {
+			t.Fatal("did not disable video after resize", err)
+		}
+		checkImages(c, true)
+		if err := c.resize(2, 2, nil); err != nil {
+			t.Fatal(err)
+		}
+		checkImages(c, true) // stale controller or manual selection
+	}
+}
+
+func TestH264ContextBudget(t *testing.T) {
+	// The server resized from 3840 to 4096 and resets only the new
+	// rectangle. Both frames fit individually but exceed the total limit.
+	old := image.Rect(0, 0, 3840, 2160)
+	next := image.Rect(0, 0, 4096, 2160)
+	d := &failingAVC{}
+	c := &Conn{width: next.Dx(), height: next.Dy()}
+	c.h264.advertised.Store(true)
+	c.h264.contexts = []h264Context{{rect: old, decoder: d}}
+	c.h264.area = old.Dx() * old.Dy()
+	var refreshes int
+	c.queueUpdate = func(full bool) {
+		if full {
+			refreshes++
+		}
+	}
+	frame := []byte{0, 0, 0, 1, 0, 0, 0, 0, 16, 0, 8, 112, 0, 0, 0, 50, 0, 0, 0, 2, 0, 0, 0, 1, 11, 22}
+	c.r = bufio.NewReader(bytes.NewReader(append(frame, 2))) // Bell
+	if ev, err := c.Receive(); err != nil || ev != (BellEvent{}) {
+		t.Fatal("lost stream framing after context budget exhaustion", ev, err)
+	}
+	if !d.closed || !c.H264Disabled() || c.h264.area != 0 || refreshes != 1 || cap(c.decoder.pixels) != 0 {
+		t.Fatalf("failed to release the old decoder before pixel allocation: refreshes=%d", refreshes)
+	}
+	// In-flight rectangles still have to fit the desktop and be complete.
+	c.width = 8193
+	binary.BigEndian.PutUint16(frame[8:], 8193)
+	c.r = bufio.NewReader(bytes.NewReader(frame[:len(frame)-1]))
+	if _, err := c.Receive(); !errors.Is(err, io.EOF) {
+		t.Fatal("accepted a truncated in-flight payload", err)
+	}
+	binary.BigEndian.PutUint16(frame[8:], 8194)
+	c.r = bufio.NewReader(bytes.NewReader(frame))
+	if _, err := c.Receive(); !errors.Is(err, ErrProtocol) {
+		t.Fatal("accepted video outside the framebuffer", err)
 	}
 }
 
@@ -228,16 +318,16 @@ func TestKasmH264MovingScreens(t *testing.T) {
 	red, split, _ := testpeer.H264Frames()
 	s.payload = red
 	for _, id := range []int{1, 2} {
-		if err := s.decode(image.Rect(0, 0, 2, 2), id, make([]byte, 16)); err != nil {
+		if _, err := s.decode(image.Rect(0, 0, 2, 2), id, &pixelDecoder{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s.payload = split
-	if err := s.decode(image.Rect(0, 2, 2, 4), 1, make([]byte, 16)); err != nil {
+	if _, err := s.decode(image.Rect(0, 2, 2, 4), 1, &pixelDecoder{}); err != nil {
 		t.Fatal(err)
 	}
 	s.payload = red
-	if err := s.decode(image.Rect(0, 2, 4, 5), 1, make([]byte, 48)); err != nil {
+	if _, err := s.decode(image.Rect(0, 2, 4, 5), 1, &pixelDecoder{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.contexts) != 2 || s.area != 16 {
@@ -257,7 +347,7 @@ func TestH264ContextLifetime(t *testing.T) {
 	decode := func(i int, src []byte) {
 		t.Helper()
 		s.payload = src
-		if err := s.decode(area(i), 0, make([]byte, 16)); err != nil {
+		if _, err := s.decode(area(i), 0, &pixelDecoder{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -287,7 +377,7 @@ func TestH264ContextLifetime(t *testing.T) {
 	}
 	decode(0, red)
 	s.close()
-	if err := s.decode(area(0), 0, make([]byte, 16)); !errors.Is(err, net.ErrClosed) {
+	if _, err := s.decode(area(0), 0, &pixelDecoder{}); !errors.Is(err, net.ErrClosed) {
 		t.Fatal(err)
 	}
 }

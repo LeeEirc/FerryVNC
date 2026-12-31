@@ -45,9 +45,38 @@ type h264Stream struct {
 	area     int
 }
 
-// H264Disabled reports a local decoder failure on this connection only.
+// H264Disabled reports a local decoder failure or exceeded pixel budget
+// on this connection only.
 // Keep the advertised bit to recognize already queued video rectangles.
 func (c *Conn) H264Disabled() bool { return c.h264.disabled.Load() }
+
+// Servers may encode the whole desktop, even when only a small area is
+// requested. Serialize the first advertisement with changes to the canvas.
+// A large desktop which has never requested video can still shrink to fit.
+func (c *Conn) useH264(advertise bool) bool {
+	if c.H264Disabled() || !h264.Available() {
+		return false
+	}
+	c.display.RLock()
+	defer c.display.RUnlock()
+	if c.width != 0 && !h264.ValidSize(c.width, c.height) {
+		if advertise {
+			c.h264.disabled.Store(true)
+		}
+		return false
+	}
+	if advertise {
+		c.h264.advertised.Store(true)
+	}
+	return !c.H264Disabled()
+}
+
+// Only the reader owns payload and releases active video contexts.
+func (s *h264Stream) disable() {
+	s.disabled.Store(true)
+	s.close()
+	s.payload = nil
+}
 
 // SetSoftwareVideo updates this connection's H.264 and HEVC decoders. It
 // reports a preference change, not whether the next keyframe has arrived.
@@ -134,12 +163,26 @@ func (s *h264Stream) kasmHeader(r *bufio.Reader) (size, screen int, err error) {
 	return size, int(b[0]) + 1, err
 }
 
-func (s *h264Stream) decode(rect image.Rectangle, screen int, dst []byte) error {
+func (s *h264Stream) decode(rect image.Rectangle, screen int, d *pixelDecoder) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return net.ErrClosed
+		return nil, net.ErrClosed
 	}
+	// Check the context budget before allocating a large output buffer.
+	dec, err := s.decoder(rect, screen)
+	if err != nil {
+		return nil, err
+	}
+	dst := d.buffer(4 * rect.Dx() * rect.Dy())
+	if err := dec.Decode(s.payload, dst); err != nil {
+		return nil, err
+	}
+	s.backend = h264.Backend(dec)
+	return dst, nil
+}
+
+func (s *h264Stream) decoder(rect image.Rectangle, screen int) (h264.Decoder, error) {
 	for i, ctx := range s.contexts {
 		if ctx.screen == screen && (screen != 0 || ctx.rect == rect) {
 			if ctx.rect.Size() != rect.Size() {
@@ -149,7 +192,7 @@ func (s *h264Stream) decode(rect image.Rectangle, screen int, dst []byte) error 
 			ctx.rect = rect
 			copy(s.contexts[i:], s.contexts[i+1:])
 			s.contexts[len(s.contexts)-1] = ctx
-			return s.decodeFrame(ctx.decoder, dst)
+			return ctx.decoder, nil
 		}
 	}
 	if len(s.contexts) == maxH264Contexts {
@@ -157,34 +200,31 @@ func (s *h264Stream) decode(rect image.Rectangle, screen int, dst []byte) error 
 	}
 	area := rect.Dx() * rect.Dy()
 	if area > maxH264Area-s.area {
-		return invalid("too many active H.264 pixels")
+		// A different rectangle's reference pictures can remain valid
+		// after a resize. Our aggregate limit is not a wire error.
+		return nil, h264.ErrUnavailable
 	}
 	dec, err := s.preference.New(rect.Dx(), rect.Dy())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.contexts = append(s.contexts, h264Context{rect: rect, screen: screen, decoder: dec})
 	s.area += area
-	return s.decodeFrame(dec, dst)
-}
-
-func (s *h264Stream) decodeFrame(dec h264.Decoder, dst []byte) error {
-	if err := dec.Decode(s.payload, dst); err != nil {
-		return err
-	}
-	s.backend = h264.Backend(dec)
-	return nil
+	return dec, nil
 }
 
 func (c *Conn) readH264(rect image.Rectangle, n, screen int) error {
 	s := &c.h264
 	w, h := rect.Dx(), rect.Dy()
-	if !h264.ValidSize(w, h) {
-		return invalid("oversized H.264 rectangle")
-	}
 	if s.disabled.Load() {
+		// Headers, length and desktop bounds have already been checked.
+		// In-flight frames on an enlarged desktop can exceed decoder
+		// limits. Drain exactly their payloads without allocating pixels.
 		_, err := c.r.Discard(n)
 		return err
+	}
+	if !h264.ValidSize(w, h) {
+		return invalid("oversized H.264 rectangle")
 	}
 	if cap(s.payload) < n {
 		s.payload = make([]byte, n)
@@ -193,16 +233,14 @@ func (c *Conn) readH264(rect image.Rectangle, n, screen int) error {
 	if _, err := io.ReadFull(c.r, s.payload); err != nil {
 		return err
 	}
-	pix := c.decoder.buffer(4 * w * h)
-	if err := s.decode(rect, screen, pix); err != nil {
+	pix, err := s.decode(rect, screen, &c.decoder)
+	if err != nil {
 		if !errors.Is(err, h264.ErrUnavailable) {
 			return invalid("H.264 decode: %v", err)
 		}
 		// Only a complete, bounded payload leaves the next rectangle
 		// aligned. Never paint partial output or reuse stale references.
-		s.disabled.Store(true)
-		s.close()
-		s.payload = nil
+		s.disable()
 		return nil
 	}
 	c.paint(pix, rect.Min.X, rect.Min.Y, w, h)

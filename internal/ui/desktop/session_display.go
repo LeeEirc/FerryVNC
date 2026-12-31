@@ -2,18 +2,48 @@ package desktop
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/h264"
+	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Apply decoder, encoding and FPS preferences in a single update.
-func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Preferences], apple bool) core.Node {
+func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Preferences], s *session.Session) core.Node {
 	return core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
+		apple := s.Negotiated().AppleHighPerformance()
 		initial := prefs.GetUntracked()
 		codec := core.NewSignal(cx, initial.Encoding)
+		blocked := core.NewSignal(cx, "")
+		// Only watch while the dialog is open. A resize can undo a size
+		// restriction, but a decoder fallback lasts until the next login.
+		refresh := func() bool {
+			switch {
+			case !h264.Available():
+				blocked.Set("FFmpeg 解码库不可用，无法选择 H.264。")
+				return false
+			case s.VideoStatus().H264Disabled:
+				blocked.Set("本次连接已停用 H.264，重新连接后可再试。")
+				return false
+			case !h264.ValidSize(s.Size()):
+				blocked.Set("远端桌面过大，降低远端分辨率后可再试 H.264。")
+			default:
+				blocked.Set("")
+			}
+			return true
+		}
+		if !apple {
+			var sample func()
+			sample = func() {
+				if refresh() {
+					cx.AfterFunc(250*time.Millisecond, sample)
+				}
+			}
+			sample()
+		}
 		hardware := core.NewSignal(cx, !initial.Playback.SoftwareOnly)
 		fps := core.NewSignal(cx, "")
 		if initial.MaxFPS != 0 {
@@ -23,11 +53,19 @@ func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Pr
 		draft := func() display.Preferences {
 			p := prefs.Get()
 			p.Playback.SoftwareOnly = !hardware.Get()
-			p.Encoding, p.MaxFPS = codec.Get(), display.ParseFPS(fps.Get())
+			p.MaxFPS = display.ParseFPS(fps.Get())
+			// Changing FPS or hardware must not erase the user's codec
+			// preference for automatic reconnect.
+			if codec.Get() != "h264" || blocked.Get() == "" {
+				p.Encoding = codec.Get()
+			}
 			return p
 		}
 		invalid := func() bool { return draft().Validate() != nil }
 		apply := func() {
+			if !apple && codec.Get() == "h264" {
+				refresh() // a fallback can precede the next sample
+			}
 			if !invalid() {
 				prefs.Set(draft())
 				dismiss()
@@ -39,14 +77,25 @@ func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Pr
 			if id == "" {
 				id = "auto"
 			}
-			codecs.Children = append(codecs.Children, presetButton("codec-"+id, c.Title, c.Value, codec))
+			b := presetButton("codec-"+id, c.Title, c.Value, codec)
+			if c.Value == "h264" {
+				b.Disabled = func() bool { return blocked.Get() != "" }
+			}
+			b.Selected = func() bool {
+				value := draft().Encoding
+				if value == "h264" && blocked.Get() != "" {
+					value = ""
+				}
+				return c.Value == value
+			}
+			codecs.Children = append(codecs.Children, b)
 		}
-		hint := core.Text{Class: muted, Style: hintType, ContentFunc: func() string {
+		hint := core.Text{TestID: "session-codec-hint", Class: muted, Style: hintType, ContentFunc: func() string {
+			if reason := blocked.Get(); reason != "" {
+				return reason
+			}
 			switch codec.Get() {
 			case "h264":
-				if !h264.Available() {
-					return "FFmpeg 解码库不可用，将使用常规编码。"
-				}
 				return "H.264 适合动态画面，需要服务端支持。"
 			case "raw":
 				return "Raw 占用带宽较多，建议在高速局域网使用。"

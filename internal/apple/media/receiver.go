@@ -16,11 +16,15 @@ import (
 // Receiver owns UDP sockets bound to the control connection's interface.
 // It never reads, writes, or closes the caller's encrypted control connection.
 type Receiver struct {
-	local, peer   *net.TCPAddr
-	width, height int
-	sound         bool
+	local, peer *net.TCPAddr
+	sound       bool
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// Latest requested layout and peer ports. The outstanding offer in
+	// current keeps the snapshot used to negotiate its own sockets.
+	width, height        int
+	audioPort, videoPort int
+
 	current    *streams
 	playing    *streams
 	generation uint64
@@ -93,11 +97,12 @@ func (r *Receiver) Handle(b []byte) ([]byte, error) {
 		}
 		s.cfg = cfg
 		// There is no transaction ID on the answer. Finish one exchange
-		// before sending the most recent layout requested in the meantime.
-		// A server may have already picked that geometry, or capped an
-		// otherwise unchanged request to its own maximum.
-		if (s.offerW != r.width || s.offerH != r.height) && (cfg.width != r.width || cfg.height != r.height) {
-			return r.start(s.audioPort, s.videoPort)
+		// before using the latest layout and ports together. The answer
+		// can already reflect the new size, but cannot retarget our sockets.
+		portsChanged := s.audioPort != r.audioPort || s.videoPort != r.videoPort
+		sizeChanged := (s.offerW != r.width || s.offerH != r.height) && (cfg.width != r.width || cfg.height != r.height)
+		if portsChanged || sizeChanged {
+			return r.start(r.audioPort, r.videoPort)
 		}
 		s.video.source = cfg.videoID
 		s.audio.source = cfg.audioID
@@ -138,7 +143,7 @@ func (r *Receiver) Resize(w, h int) ([]byte, error) {
 	if s == nil || s.cfg.width == 0 || s.cfg.width == w && s.cfg.height == h {
 		return nil, nil
 	}
-	return r.start(s.audioPort, s.videoPort)
+	return r.start(r.audioPort, r.videoPort)
 }
 
 // Offer initiates negotiation on the default ports if the peer omits the
@@ -178,8 +183,11 @@ func (r *Receiver) start(audio, video int) ([]byte, error) {
 	if video <= 0 || video > 65535 || video == audio {
 		return nil, badMessage
 	}
+	// A late ports rectangle can supersede the default ports or those used
+	// for a resize. Record even a switch back to the original pair.
+	r.audioPort, r.videoPort = audio, video
 	if r.current != nil && r.current.cfg.width == 0 {
-		return nil, nil // duplicate announcement while waiting for an answer
+		return nil, nil
 	}
 	s := &streams{
 		offerW: r.width, offerH: r.height, audioPort: audio, videoPort: video,

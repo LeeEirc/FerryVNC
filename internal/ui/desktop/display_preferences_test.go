@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"encoding/binary"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -355,13 +356,18 @@ func TestSessionDisplayLive(t *testing.T) {
 		}
 	})
 	open()
-	a.Press("id:codec-h264")
+	first := int32(50)
+	if h264.Available() {
+		a.Press("id:codec-h264")
+	} else {
+		if !a.Find("id:codec-h264").Props.Disabled || !strings.Contains(a.Find("id:session-codec-hint").Text, "FFmpeg") {
+			t.Fatal("offered H.264 without a decoder")
+		}
+		a.Press("id:codec-raw")
+		first = 0
+	}
 	a.Press("id:fps-30")
 	a.Press("id:apply-display")
-	first := int32(7)
-	if h264.Available() {
-		first = 50
-	}
 	expectEncodingHints(t, p, first)
 	open()
 	a.Press("id:codec-auto")
@@ -372,6 +378,88 @@ func TestSessionDisplayLive(t *testing.T) {
 	pressDesktopAction(a, "frame-mode")
 	if a.Find("id:mode-auto").Props.Label != "自动（15–60 FPS）" || !a.Find("id:mode-hd").Props.Checked {
 		t.Fatal("auto reset lost quality or retained cap")
+	}
+}
+
+func TestSessionDisplayH264Fallback(t *testing.T) {
+	if !h264.Available() {
+		t.Skip("requires FFmpeg")
+	}
+	a, ln := mockLogin(t)
+	defer ln.Close()
+	a.Press("id:advanced")
+	a.Press("id:auto-reconnect")
+	a.Press("id:connect")
+	p := testpeer.Accept(t, ln, 6)
+	p.SetDeadline(time.Now().Add(20 * time.Second))
+	desktopFrame(p)
+	waitForPeerFrame(a)
+	open := func() {
+		t.Helper()
+		pressDesktopAction(a, "session-display")
+		a.WaitFor("id:session-codec-hint", 2*time.Second)
+	}
+	resize := func(width uint16, fallback bool) {
+		t.Helper()
+		hi, lo := byte(width>>8), byte(width)
+		p.Send([]byte{0, 0, 0, 1, 0, 0, 0, 0, hi, lo, 0, 2, 255, 255, 255, 33})
+		if fallback {
+			expectEncodingHints(t, p, 7)
+		}
+		p.Want([]byte{3, 0, 0, 0, 0, 0, hi, lo, 0, 2})
+		a.Advance(300 * time.Millisecond) // sample the new size on the dialog's clock
+	}
+	disabled := func() bool { return a.Find("id:codec-h264").Props.Disabled }
+	// An uncommitted choice becomes unavailable while the dialog is open.
+	open()
+	a.Press("id:codec-h264")
+	resize(8193, false)
+	if !disabled() || !a.Find("id:codec-auto").Props.Selected || !strings.Contains(a.Find("id:session-codec-hint").Text, "桌面过大") {
+		t.Fatal("oversized desktop did not invalidate H.264 draft")
+	}
+	a.Press("id:apply-display")
+	// No video has been advertised yet. A smaller canvas restores the choice.
+	open()
+	resize(2, false)
+	if disabled() {
+		t.Fatal("a temporary size restriction survived resizing back")
+	}
+	a.Press("id:codec-h264")
+	a.Press("id:apply-display")
+	expectEncodingHints(t, p, 50)
+
+	// After an actual fallback, only a new connection can advertise H.264.
+	open()
+	resize(8193, true)
+	if !disabled() || !strings.Contains(a.Find("id:session-codec-hint").Text, "重新连接") {
+		t.Fatal("fallback did not update the open dialog")
+	}
+	resize(2, false)
+	a.Press("id:fps-24")
+	a.Press("id:session-hardware")
+	a.Press("id:apply-display")
+	open()
+	if !disabled() || a.Find("id:codec-h264").Props.Selected || !strings.Contains(a.Find("id:session-codec-hint").Text, "重新连接") {
+		t.Fatal("missing per-connection H.264 fallback")
+	}
+	a.Press("id:cancel-display")
+	p.Close()
+	a.WaitFor("id:connection-stage", 3*time.Second)
+	// Native dialog transitions can consume the first accept's deadline.
+	// Give the automatic reconnect its own window, starting at disconnect.
+	if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	next := testpeer.AcceptInit(t, ln, 6, testpeer.DesktopName)
+	next.ReadN(20)
+	expectEncodingHints(t, next, 50)
+	next.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	desktopFrame(next)
+	a.WaitFor("id:canvas", 2*time.Second)
+	waitForPeerFrame(a)
+	open()
+	if disabled() || !a.Find("id:codec-h264").Props.Selected || a.Find("id:session-fps").Text != "24" || a.Find("id:session-hardware").Props.Checked {
+		t.Fatal("reconnect lost display preferences or retained the H.264 lockout")
 	}
 }
 

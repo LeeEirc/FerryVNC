@@ -116,11 +116,13 @@ go tool nsgo test -target macos -count=1 -run '^Test(IndependentMonitor.*|Monito
 - `resize` 从带音轨的 128 × 64 红色画面切换到无音轨的 96 × 64 蓝色画面。确认音轨状态随协商更新，此后停止推帧，静止超过 5 秒仍保持连接。
 - `resize-timeout` 和 `resize-no-frame` 分别模拟重新协商未收到答复和答复后没有视频。断言超时可被重连策略识别，未开启自动重连时不复用连接参数。启用后按规定等待并重新连接，验证收到加密 HEVC 画面。后一种场景还检查是否多次请求关键帧。
 
-以下回归可单独执行。运行下载用例时需要可加载的 FFmpeg，请检查日志中的跳过项。测试通过模拟的 UltraVNC 对端发送真实 H.264 4:4:4 帧，检查回退前开始的下载能否在原连接完成。显卡丢失和 KasmVNC 回退使用模拟解码器。音频收包测试在真实回环 UDP 上注入读写错误，退避计时和连续切屏的超时边界使用虚拟时钟。
+以下回归可单独执行。下载和画面设置用例需要可加载的 FFmpeg，请检查日志中的跳过项。模拟的 UltraVNC 对端在下载期间分别发送真实 H.264 4:4:4 帧和超出宽度限制的桌面更新。两个用例都检查原连接能否正确处理在途视频、收齐文件并显示常规编码画面。显卡丢失和 KasmVNC 回退使用模拟解码器。
+
+媒体端口测试覆盖默认端口协商、切屏和仅变更音频端口。用真实回环 UDP 检查新端口的加密音视频收发和反馈，使用虚拟时钟验证连续变更不会延长恢复期限。
 
 ```sh
-go test -v -count=1 -run 'Test(VideoH264FallbackDuringDownload|AVCDeviceLossAfterHistoryEviction|KasmDecoderFallback|AVCFailureRequiresCompletePayloadAndLocalError)$' ./internal/session ./internal/h264 ./internal/rfb
-go test -race -count=5 -run 'Test(AudioReceiveRecovery|AudioRetryBackoff|Reconfigure.*|Clipboard.*|FetchClipboard|VideoReportMedia|VideoReportDecoderFallback)$' ./internal/apple/media ./internal/apple/control ./internal/ui/desktop
+go test -v -count=1 -run 'Test(VideoH264(Fallback|Resize)DuringDownload|H264DesktopLimits|H264ContextBudget|AVCDeviceLossAfterHistoryEviction|KasmDecoderFallback|AVCFailureRequiresCompletePayloadAndLocalError|SessionDisplayH264Fallback)$' ./internal/session ./internal/h264 ./internal/rfb ./internal/ui/desktop
+go test -race -count=5 -run 'Test(PendingMediaPorts|PendingPortDeadline|AudioReceiveRecovery|AudioRetryBackoff|Reconfigure.*|Clipboard.*|FetchClipboard|VideoReportMedia|VideoReportDecoderFallback)$' ./internal/apple/media ./internal/apple/control ./internal/ui/desktop
 ```
 
 2026-12-31 在 macOS arm64 和 Windows Server 2019 x64 上，上述四个独立对端场景均通过。两种超时场景都在切换后约 5 秒触发，重新登录后收到加密 HEVC 画面。两端也都通过了 H.264 回退期间的同连接下载测试。此次未连接运行 Apple 屏幕共享服务的实体 Mac。
@@ -128,6 +130,10 @@ go test -race -count=5 -run 'Test(AudioReceiveRecovery|AudioRetryBackoff|Reconfi
 - macOS 使用随包 FFmpeg 验证 VideoToolbox 与软解切换、单屏和双屏窗口，并通过系统音频设备的静音样本测试。
 - Windows 虚拟机通过 31 项专项测试，包括 AAC 离线解码和无默认音频设备时继续播放视频。打包程序连接双屏、加载随包解码库并正常退出。使用 FFmpeg 软件解码，未验证实体显卡或扬声器。
 - Windows 弱网回环测试与编译并行时，有一轮在第 315 帧仍处于降级状态。编译结束后按相同条件连续两轮通过，补包等待由 100 毫秒降至约 33 和 31 毫秒。端点负载产生的抖动也会影响此项结果。
+
+同日复测时，macOS arm64 和 Windows x64 都通过了新增的六项随包回归。在两个系统的原生窗口中改变分辨率，未发送 H.264 请求的会话缩小后可重新选择。已经回退的会话保持停用，重连后恢复 H.264、帧率和硬解偏好。两端也都在回环 UDP 上验证了协商中的端口变更。
+
+macOS 另用真实 AVC 码流验证从 3840 × 2160 切换至 4096 × 2160。仅重置新区域时保留的旧参考帧使总面积超限，连接回退到常规编码。重置全部上下文时可以继续解码 H.264。切换至 7680 × 4320 时也能回退并保持连接。
 
 ## 首帧与会话内画面设置
 
@@ -200,7 +206,7 @@ go tool nsgo test -target macos -count=1 -run '^(TestDisplayDevice|TestDisplayFi
 
 未签名和临时签名的 DMG 均通过自检。解压发布流程生成的 FFmpeg 源码附件，禁止构建脚本下载后重新编译，三个动态库与签名前的 SHA-256 一致。使用包内库运行 `BenchmarkDecodeH264`，每组预热后解码 60 帧，取三组单帧平均耗时的中位数。720p 为 0.98 ms，1080p 为 2.09 ms，3840 × 2160 为 8.38 ms，仅包含解析、软件解码和 BGRX 转换。
 
-在构建主机复测时，将 NSGo 的应用输出目录传给[解码自检](../scripts/test-decoders.sh)。脚本在临时目录中执行 JPEG 和 H.264 测试，避免改动已签名的应用。以下命令使用 `nsgo.yaml` 中的默认版本。
+在构建主机复测时，将 NSGo 的应用输出目录传给[解码自检](../scripts/test-decoders.sh)。脚本在临时目录中测试随包解码库，避免改动已签名的应用。发布前还会逐项检查大桌面、累计像素上限、KasmVNC 回退、两种下载中回退和会话设置，共六项。缺少用例或跳过任一项都会阻止发布。Linux 还会在仅保留软件解码库时重复这些检查。Windows 需要完整的随包 DLL，包括 `avutil-60.dll` 依赖的 `libwinpthread-1.dll`。以下命令使用 `nsgo.yaml` 中的默认版本。
 
 ```sh
 scripts/build.sh macos_arm64

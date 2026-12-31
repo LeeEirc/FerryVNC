@@ -153,7 +153,7 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	}
 	request := "请求"
 	if status.H264Disabled {
-		lines = append(lines, "H.264  解码失败，本次连接已切回常规编码")
+		lines = append(lines, "H.264  本次连接已切回常规编码，重新连接后可再试")
 	} else if status.Requested.Preferred == video.H264 {
 		if status.Preferred == video.H264.String() {
 			request = "备用编码"

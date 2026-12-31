@@ -52,6 +52,7 @@ jobs:
           file="ferryvnc-$version-windows-x64-setup-unsigned.exe"
           digest=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$file\") | .digest")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -77,10 +78,30 @@ jobs:
           SIGNPANEL_API_TOKEN: ${{ secrets.SIGNPANEL_API_TOKEN }}
         run: go run ./scripts/signwindows "$VERSION"
       - name: Verify signed package and test bundled libraries
+        env:
+          SOURCE_SHA: ${{ steps.release.outputs.sha }}
         run: |
-          app="build/signed/FerryVNC-$VERSION-windows_x64"
-          scripts/test-decoders.sh "$app"
-          scripts/test-windows-gnutls.sh "$app"
+          # Use the matched release's probes. Older installers predate HEVC
+          # and FDK-AAC. Keep the signing tool and workflow on master.
+          app="$PWD/build/signed/FerryVNC-$VERSION-windows_x64"
+          checks=$(mktemp -d build/release-tests.XXXXXXXX)
+          git archive "$SOURCE_SHA" -- go.mod go.sum internal scripts | tar -xf - -C "$checks"
+          (
+            cd "$checks"
+            # rc.1–rc.3 ran the JPEG check inline, before FFmpeg was bundled.
+            if [[ "$VERSION" == 0.1.0-rc.[123] ]]; then
+              mkdir jpeg
+              cp "$app/turbojpeg.dll" jpeg/
+              CGO_ENABLED=0 go test -c -o jpeg/decoder.exe ./internal/turbojpeg
+              jpeg/decoder.exe -test.v -test.run '^TestDecoder$' | tee jpeg.log
+              grep -q '^--- PASS: TestDecoder ' jpeg.log
+            else
+              bash scripts/test-decoders.sh "$app"
+            fi
+            if [[ "$VERSION" != 0.1.0-rc.1 ]]; then
+              bash scripts/test-windows-gnutls.sh "$app"
+            fi
+          )
           cd build/signed/releases
           sha256sum --check "ferryvnc-$VERSION-windows-x64-setup.exe.sha256"
       - uses: actions/upload-artifact@v7

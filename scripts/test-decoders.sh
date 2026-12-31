@@ -62,6 +62,32 @@ FERRY_REQUIRE_FFMPEG=1 "$probe/h264.test.exe" -test.v -test.timeout=60s \
 grep -q '^--- PASS: TestBundledFFmpeg ' "$tmp/h264.log"
 grep -q '^--- PASS: TestHEVC ' "$tmp/h264.log"
 grep -q '^--- PASS: TestDecoderReferenceFrames ' "$tmp/h264.log"
+
+# The pre-build test run can skip AVC when the runner has no system FFmpeg.
+# Exercise the actual RFB and file-transfer paths beside the selected libraries.
+# A missing, renamed or skipped test must also fail the release.
+go test -c -o "$probe/rfb.test.exe" ./internal/rfb
+go test -c -o "$probe/session.test.exe" ./internal/session
+go test -c -o "$probe/desktop.test.exe" ./internal/ui/desktop
+require_tests() {
+  local binary=$1 name
+  shift
+  local IFS='|'
+  FERRY_REQUIRE_FFMPEG=1 "$probe/$binary.test.exe" -test.v -test.timeout=90s \
+    -test.run "^($*)$" | tee "$tmp/$binary.log"
+  for name in "$@"; do
+    grep -q "^--- PASS: $name " "$tmp/$binary.log" || {
+      echo "Required test did not pass: $name" >&2
+      return 1
+    }
+  done
+}
+check_video_sessions() {
+  require_tests rfb TestH264DesktopLimits TestH264ContextBudget TestKasmDecoderFallback
+  require_tests session TestVideoH264FallbackDuringDownload TestVideoH264ResizeDuringDownload
+  require_tests desktop TestSessionDisplayH264Fallback
+}
+check_video_sessions
 if [[ $platform == linux ]]; then
   # Exercise the fallback as on a clean desktop without libva. Only the
   # probe's temporary copy is modified, never the original application.
@@ -72,6 +98,7 @@ if [[ $platform == linux ]]; then
     -test.run '^Test(BundledFFmpeg|BundledDesktopGPU)$' | tee "$tmp/software.log"
   grep -q '^--- PASS: TestBundledFFmpeg ' "$tmp/software.log"
   grep -q '^--- PASS: TestBundledDesktopGPU ' "$tmp/software.log"
+  check_video_sessions
 fi
 if [[ $platform != darwin ]]; then
   grep -q '^--- PASS: TestBundledDesktopGPU ' "$tmp/h264.log"

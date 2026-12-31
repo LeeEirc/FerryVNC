@@ -342,6 +342,20 @@ func TestVideoH264FallbackDuringDownload(t *testing.T) {
 	}
 	packet := binary.BigEndian.AppendUint32(videoH264()[:16], uint32(len(avc)))
 	packet = append(binary.BigEndian.AppendUint32(packet, 1), avc...)
+	checkVideoDownloadFallback(t, packet, 2)
+}
+
+func TestVideoH264ResizeDuringDownload(t *testing.T) {
+	if !h264.Available() {
+		t.Skip("local FFmpeg not available")
+	}
+	// DesktopSize grows beyond the AVC width limit. Keep this test's
+	// framebuffer small while exercising the same policy as three 4K heads.
+	checkVideoDownloadFallback(t, []byte{0, 0, 0, 1, 0, 0, 0, 0, 0x20, 1, 0, 2, 255, 255, 255, 33}, 8193)
+}
+
+func checkVideoDownloadFallback(t *testing.T, packet []byte, width uint16) {
+	t.Helper()
 	s, p := modernSession(t, Options{Files: true, Display: display.Preferences{Quality: display.Auto}}, 8, true, nil)
 	p.Send([]byte{150, 0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 1, 255, 254, 0, 2, 0, 0, 0, 50})
 	push := []byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2}
@@ -358,12 +372,15 @@ func TestVideoH264FallbackDuringDownload(t *testing.T) {
 	p.FT(uvft.Block, 0, 0, "ab")
 	p.Send(packet)
 	p.wantQuality(display.Smooth.Quality(), true)
+	binary.BigEndian.PutUint16(push[6:], width)
 	p.Want(push)
-	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	p.Want(append([]byte{3, 0}, push[2:]...))
 	if st := s.VideoStatus(); !st.H264Disabled || !st.H264Supported || st.CanTryH264(image.Pt(2, 2)) || st.Preferred != "Tight" {
 		t.Fatal("server capability and local eligibility should be independent", st)
 	}
-	p.Send(videoH264()) // Already in flight. Must not trigger a second refresh.
+	inFlight := videoH264()
+	binary.BigEndian.PutUint16(inFlight[8:], width)
+	p.Send(inFlight) // Must not trigger another refresh or lose file framing.
 	p.FT(uvft.Block, 0, 0, "cd")
 	p.FT(uvft.End, 0, 0, "")
 	if err := <-done; err != nil {
@@ -373,12 +390,18 @@ func TestVideoH264FallbackDuringDownload(t *testing.T) {
 		t.Fatal("download did not survive the codec change", got, err)
 	}
 	p.Send(videoPixel())
-	select {
-	case <-s.Frames():
-	case <-time.After(time.Second):
-		t.Fatal("missing replacement frame")
+	// A resize notification may precede the replacement pixel.
+	deadline := time.After(time.Second)
+	var cost UpdateCost
+	for cost.Updates == 0 {
+		select {
+		case <-s.Frames():
+			_, cost = s.TakeFrameUpdates()
+		case <-deadline:
+			t.Fatal("missing replacement frame")
+		}
 	}
-	if _, cost := s.TakeFrameUpdates(); cost.Updates != 1 || cost.Areas[video.Raw] != 1 {
+	if cost.Updates != 1 || cost.Areas[video.Raw] != 1 {
 		t.Fatal("discarded video reported as damage", cost)
 	}
 	q.Compression++

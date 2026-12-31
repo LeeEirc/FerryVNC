@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
@@ -21,7 +20,11 @@ const encodingSupportedEncodings = -131070 // LibVNCServer, 0xfffe0002
 // stronger evidence than a server banner or a desktop name, neither of
 // which grants any additional protocol or authentication capabilities.
 func (c *Conn) PreferredEncoding(q EncodingQuality) video.Codec {
-	if q.Preferred == video.H264 && (c.H264Disabled() || !h264.Available()) {
+	return c.preferredEncoding(q, false)
+}
+
+func (c *Conn) preferredEncoding(q EncodingQuality, advertise bool) video.Codec {
+	if q.Preferred == video.H264 && !c.useH264(advertise) {
 		q.Preferred = video.Default
 	}
 	switch {
@@ -74,7 +77,7 @@ func (c *Conn) appendEncodings(dst []byte, q EncodingQuality, query bool) []byte
 		-312, -313, int32(-256 + q.Compression)}
 	// Promote a single codec without removing fallbacks or moving CopyRect
 	// ahead of pixel encodings. Do not send a second SetPixelFormat.
-	first := pixelCodes[c.PreferredEncoding(q)]
+	first := pixelCodes[c.preferredEncoding(q, true)]
 	if first == encodingOpenH264 {
 		if c.negotiated.KasmVNC {
 			// KasmVNC uses its own packet format and a separate AVC
@@ -83,8 +86,6 @@ func (c *Conn) appendEncodings(dst []byte, q EncodingQuality, query bool) []byte
 			prefs = append(prefs, kasmStreamingAVCSoftware)
 		}
 		prefs = append(prefs, first)
-		// Keep accepting in-flight video after a preference change.
-		c.h264.advertised.Store(true)
 	} else if c.negotiated.KasmVNC && c.h264.advertised.Load() {
 		prefs = append(prefs, kasmStreamingImages)
 	}

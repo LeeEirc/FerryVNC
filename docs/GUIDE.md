@@ -201,7 +201,7 @@ ferryvnc --device "工作室 Mac" --apple-displays 1
 - 「连接信息 → 连接诊断 → 性能详情」显示实际解码器、声音状态、同步时钟、抖动和补包情况。客户端先按 RTP 时间戳安排播放，收到两路有效的 RTCP 发送方报告后，按共同的发送时间对齐音视频。40–90 毫秒是目标缓冲时间，实际播放延迟还受设备和网络影响。静音、音量为零、没有音轨或输出不可用时，画面无需等待声音。
 - 弱网下会延长补包等待（范围为 12–100 毫秒），必要时请求新的关键帧。画面模式为「自动」时，本地显示暂时限制在最多 30 FPS，网络恢复后解除这一限制。若弱网期间需要重新协商媒体，客户端会将建议码率上限从 60 Mbps 降至 15 Mbps，并撤回 60 FPS 请求。已建立的媒体流不会仅为改变码率而重连。
 - 使用代理、WebSocket、严格 TLS、其他指定认证方式或缺少 HEVC 解码器时，沿用原连接设置。服务端不支持高性能协商、拒绝媒体或媒体协商后约 5 秒未解出首帧时，会尝试标准 VNC。认证或完整性校验失败时停止，不用其他方式重试登录。
-- 已经看到桌面后，如果远端切换分辨率或重新分配媒体端口，客户端会等待新画面。协商得到答复后仍无画面时，会重复请求关键帧。约 5 秒内仍未解出新画面，会提示重新协商超时。已开启「自动重连」且符合重连条件的连接会重新登录。正常显示过新画面后，桌面静止不会触发此超时。
+- 等待协商答复时，如果远端又修改分辨率或音视频 UDP 端口，客户端会记住最新设置，收到答复后按需再次协商。已显示过桌面时，连续变更共用同一个超时期限。协商得到答复后仍无画面时，会重复请求关键帧。约 5 秒内仍未解出新画面，会提示重新协商超时。已开启「自动重连」且符合重连条件的连接会重新登录。正常显示过新画面后，桌面静止不会触发此超时。
 - 高性能登录成功后再回退，只允许标准 Apple 认证（Type 30）。**标准 Apple 认证不加密桌面画面**，请在可信网络内使用。如需严格校验证书，请继续使用严格 TLS。
 
 ### H.264 视频
@@ -222,7 +222,9 @@ ferryvnc 'ferryvnc://alice@desktop.example.com?transport=kasmvnc&quality=smooth&
 
 H.264 按低延迟 8 位 YUV 4:2:0 视频流解码。单个视频区域的宽、高上限各为 8192 像素，同一连接最多保留 64 个解码上下文，总面积不超过 16,777,216 像素。Open H.264 单次更新中每个视频区域最多包含 16 MiB 数据和 256 帧。
 
-如果本机无法转换收到的 H.264 像素格式，或硬解中断且缺少软解所需的参考帧，客户端会在当前连接中撤回 H.264 偏好并请求完整画面。键鼠和文件传输可以继续使用。即使手动指定了 H.264，本次连接也会沿用常规编码，重新连接后才能再试。可在「连接诊断 → 性能详情」查看回退提示。
+如果整个桌面超过上述宽、高或像素总量限制（例如 7680 × 4320），客户端会使用常规编码。切换分辨率时，如果服务端保留了旧画面的参考帧，新旧区域合计也可能超出限制。
+
+使用 H.264 期间遇到这些限制、本机无法转换像素格式，或硬解中断且缺少软解所需的参考帧时，客户端会在当前连接中撤回 H.264 并请求完整画面。键鼠和正在进行的文件传输可以继续使用。「更多 → 编码与帧率」会停用 H.264 选项并提示原因。调整帧率或硬解开关会保留原编码偏好，重新连接后可再试。可在「连接诊断 → 性能详情」查看回退提示。
 
 H.264 和 HEVC 默认尝试硬件解码。macOS 使用 VideoToolbox，Windows 使用 D3D11VA，Linux 使用 VA-API。Linux 硬解需要可访问的渲染设备和匹配的驱动。显卡支持 HEVC 4:2:0 不代表也支持 4:4:4。设备、驱动或码流格式不支持时自动尝试软件解码。宽度小于 128 或高度小于 64 像素的视频区域直接使用软件解码。排查兼容性问题时，可设置环境变量 `FERRY_DISABLE_HWACCEL=1` 后重启客户端。
 
@@ -552,12 +554,14 @@ Tight 无损、ZRLE 和 Zlib 使用 `github.com/klauspost/compress/flate` 解压
 [GitHub Actions 工作流](../.github/workflows/ci.yml) 仅在推送标签或手动运行时触发。各平台产物可从当次运行的 **Artifacts** 下载。四个目标均通过测试和构建，且 8 个安装包、AppImage 更新文件、FFmpeg、FDK-AAC、macOS 与 Windows GnuTLS 源码包及 SHA-256 校验均通过后，工作流会创建 GitHub Release 并上传附件。
 
 - **推送标签** — `v1.2.3`、`1.2.3` 和 `v1.2.3-rc.1` 等版本标签决定构建版本。其他标签沿用 [nsgo.yaml](../nsgo.yaml) 中的版本。预发布版本标记为 **Pre-release**。
-- **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。勾选「仅在 macOS 安装包通过 Developer ID 签名和公证验证后发布」后，签名或公证票据验证未通过会阻止本次发布。默认保留未签名包回退。
+- **手动发布** — 在 **Actions → FerryVNC → Run workflow** 选择分支并填写标签。留空时使用 `v` 加项目版本。新标签指向本次构建的提交。直接选择标签运行时，以所选标签为准。两项签名要求默认勾选。只有手动运行预发布版本时，才可按平台取消相应要求。
 - **重复发布** — 已有同名 Release，或从分支手动发布时标签已存在，工作流会给新标签和安装包版本追加构建号。例如 `v1.2.3-build.42`，同一次运行的第 2 次尝试为 `v1.2.3-build.42.2`。原版本的预发布状态不变。若仍重名或新标签在构建期间被占用，发布停止，保留已有标签和附件。
 
 ### 安装包签名
 
-Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包，再在独立目录 `build/signed/` 尝试签名。未配置签名、签名或验签失败、已启用的公证失败或超时时，工作流发出警告，改用该平台的原始安装包。**只有未签名的安装包、对应的 `.sha256` 文件及 Actions 产物名带 `-unsigned`**。标签、Release 标题和 Linux 文件名保持不变。原始构建、解码测试、macOS 和 Windows 包内 GnuTLS 握手测试和发布文件校验仍须通过。
+推送标签（包括预发布标签）和发布正式版时，macOS 必须通过 Developer ID 签名和公证票据验证，Windows 主程序、卸载程序和安装程序必须全部通过验签。未配置签名、验证失败或超时都会阻止发布。
+
+手动预发布时，工作流仍会在 `build/signed/` 尝试签名。仅对明确取消要求的平台，签名步骤跳过或失败时，工作流会发出警告并使用该平台的原始安装包。**只有未签名的安装包、对应的 `.sha256` 文件及 Actions 产物名带 `-unsigned`**。标签、Release 标题和 Linux 文件名保持不变。所有版本均须通过构建、随包解码、H.264 回退期间的文件下载、macOS 和 Windows 包内 GnuTLS 握手测试，以及发布文件校验。
 
 | 平台 | 签名成功 | 未签名 |
 | --- | --- | --- |
@@ -579,15 +583,15 @@ Windows 和 macOS 分别判断签名结果。工作流先生成原始安装包�
 | `APPLE_ID_PASSWORD` | 公证用的 [App 专用密码](https://support.apple.com/zh-cn/102654)，请勿填入日常登录密码 |
 | `APPLE_TEAM_ID` | 公证用的团队 ID。签名时也可用它指定团队，省略时从证书识别 |
 
-[签名脚本](../scripts/build-macos-signed.sh)在临时钥匙串中选择唯一匹配的证书，签署并验证 TurboJPEG 和 FFmpeg 动态库、应用和 DMG。仅当 `APPLE_ID`、`APPLE_ID_PASSWORD`、`APPLE_TEAM_ID` 三项齐全时才向 Apple [提交公证并装订票据](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。缺少任一项就只签名，签名成功后保留原文件名。可在 Actions 的 macOS 签名步骤查看是否进行了公证。
+[签名脚本](../scripts/build-macos-signed.sh)在临时钥匙串中选择唯一匹配的证书，签署并验证 TurboJPEG 和 FFmpeg 动态库、应用和 DMG。仅当 `APPLE_ID`、`APPLE_ID_PASSWORD`、`APPLE_TEAM_ID` 三项齐全时才向 Apple [提交公证并装订票据](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。缺少任一项时脚本只签名，工作流要求公证时会在票据验证步骤停止。可在 Actions 的 macOS 签名步骤查看是否进行了公证。
 
 签名用于确认发布者和文件完整性。公证是 Apple 对软件进行的自动检查，包括检查已知恶意软件。通过 GitHub Release 等渠道公开分发时，应启用公证，否则 [macOS 的默认安全设置](https://support.apple.com/zh-cn/102445)可能阻止用户首次打开下载的应用。本机开发调试通常可跳过公证。
 
 #### Windows
 
-配置 `SIGNPANEL_URL`（HTTPS 服务根地址，也可放在 Actions Variables 中）和 `SIGNPANEL_API_TOKEN`（仅放在 Secrets 中）。[Windows 打包工具](../scripts/signwindows/main.go)从 NSGo 生成的原始安装包中取出主程序 `FerryVNC.exe` 和卸载程序 `Uninstall.exe`，分别签名后重新封装，最后签署安装程序 `*-windows-x64-setup.exe`。第三方 DLL 和许可说明保留原样。[签名脚本](../scripts/sign-windows.ps1)逐个核对返回文件的大小、SHA-256 和 Authenticode 签名。打包工具会重新打开签名后的安装包，核对所有文件。常规发布时，签名失败会回退到完整的未签名包。
+配置 `SIGNPANEL_URL`（HTTPS 服务根地址，也可放在 Actions Variables 中）和 `SIGNPANEL_API_TOKEN`（仅放在 Secrets 中）。[Windows 打包工具](../scripts/signwindows/main.go)从 NSGo 生成的原始安装包中取出主程序 `FerryVNC.exe` 和卸载程序 `Uninstall.exe`，分别签名后重新封装，最后签署安装程序 `*-windows-x64-setup.exe`。第三方 DLL 和许可说明保留原样。[签名脚本](../scripts/sign-windows.ps1)逐个核对返回文件的大小、SHA-256 和 Authenticode 签名。打包工具会重新打开签名后的安装包，核对所有文件。
 
-要为现有 Release 的未签名 Windows 包补签，可在 `master` 运行 [Sign an existing Windows release](../.github/workflows/windows-resign.yml)，填写版本标签和原发布工作流的运行 ID。工作流校验原提交、标签及发布包摘要，从原构建产物重新打包，完成签名、解码与 GnuTLS 测试后输出安装包和校验文件。该工作流只生成附件，不会修改原标签或 Release。发布时先上传并核对两个新附件，再移除原来的 `-unsigned` 安装包和对应的校验文件。
+要为现有 Release 的未签名 Windows 包补签，可在 `master` 运行 [Sign an existing Windows release](../.github/workflows/windows-resign.yml)，填写版本标签和原发布工作流的运行 ID。工作流校验原提交、标签及发布包摘要，使用 `master` 的签名工具重新封装原构建产物，再用原发布提交的测试验证该版本随包提供的解码库和 GnuTLS，最后输出安装包和校验文件。该工作流只生成附件，不会修改原标签或 Release。发布时先上传并核对两个新附件，再移除原来的 `-unsigned` 安装包和对应的校验文件。
 
 ## 代码与许可
 
