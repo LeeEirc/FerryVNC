@@ -14,7 +14,7 @@ const (
 	maxRepair      = 100 * time.Millisecond
 )
 
-// NetworkStats accumulates video counters over the life of one receiver.
+// NetworkStats accumulates counters over the life of one receiver.
 // Lost counts gaps abandoned by the reorder buffer. Recovered includes
 // out-of-order originals as well as retransmissions received before expiry.
 // Late arrivals count as packets, but no longer reach the decoder.
@@ -25,6 +25,10 @@ type NetworkStats struct {
 	VideoClockRate                                     uint32
 	VideoJitter, RepairWindow                          time.Duration
 	Degraded                                           bool
+	// AudioRetrying clears on the next valid audio packet. AudioStopped
+	// indicates a terminal failure of this audio stream, not a muted device.
+	AudioRetrying, AudioStopped bool
+	AudioRetries                uint64
 }
 
 type network struct {

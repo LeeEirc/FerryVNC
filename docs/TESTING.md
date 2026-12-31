@@ -90,7 +90,7 @@ Swipt 测试端原本只提供单屏。双屏用例仅在临时副本中适配�
 | Windows 回退 | 未收到 HEVC 首帧时，5.61 秒后通过标准 RFB 3.8 和 Type 30 读到预期像素 |
 | 通用分窗 | macOS 与 Windows 原生窗口均通过双屏重排、只读三屏和关闭清理测试。模拟剪贴板验证同一会话内副屏同步，以及主窗口最小化后其他会话的冲突提示。Linux amd64 和 arm64 仅交叉编译 |
 
-在仓库根目录执行以下命令。互通脚本要求单独的 Swipt 工作树，本次使用 `ac88fcf6d46d5c207829d41defa9fcd0dcc90e50`。脚本将所需文件复制到临时目录，再编译[测试适配器](../scripts/apple-lab/peer.go)。测试服务仅监听 127.0.0.1，使用临时随机密码，退出时清理临时目录和服务端进程。Go 首次构建可能需要下载模块。窗口测试使用本机安装的 FFmpeg。动态和双屏测试还需带 libx265 的 FFmpeg 命令行工具，双屏测试另需 Python 3。
+在仓库根目录执行以下命令。互通脚本要求单独的 Swipt 工作树，本次使用 `ac88fcf6d46d5c207829d41defa9fcd0dcc90e50`。脚本将所需文件复制到临时目录，再编译[测试适配器](../scripts/apple-lab/peer.go)。测试服务仅监听 127.0.0.1，使用临时随机密码，退出时清理临时目录和服务端进程。Go 首次构建可能需要下载模块。窗口测试使用本机安装的 FFmpeg。动态、双屏和分辨率切换测试还需带 libx265 的 FFmpeg 命令行工具，双屏测试另需 Python 3。
 
 ```sh
 go test -race -count=1 ./internal/apple/... ./internal/h264 ./internal/rfb ./internal/session ./internal/app
@@ -100,12 +100,34 @@ scripts/build-ffmpeg.sh macos_arm64
 swipt=/path/to/swipt
 CGO_ENABLED=0 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 GOFLAGS=-race FERRY_LAB_LONG=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
+CGO_ENABLED=0 FERRY_LAB_RECOVERY=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 CGO_ENABLED=0 FERRY_LAB_MOTION=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 FERRY_LAB_UI=1 scripts/apple-lab/run.sh "$swipt"
 CGO_ENABLED=0 FERRY_LAB_DUAL=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 FERRY_LAB_UI=1 FERRY_LAB_DUAL=1 scripts/apple-lab/run.sh "$swipt"
 go tool nsgo test -target macos -count=1 -run '^Test(IndependentMonitor.*|MonitorSwitch|UltraMonitorMenu)$' ./internal/ui/desktop
 ```
+
+### 编码回退与媒体恢复
+
+`FERRY_LAB_RECOVERY=1` 在独立 Swipt 对端上依次验证以下场景。剪贴板使用合成文本，测试不会读取或写入系统剪贴板。
+
+- `clipboard` 发送中文和表情，主动获取不同的回复，订阅远端变更，再取消订阅并手动读取。
+- `resize` 从带音轨的 128 × 64 红色画面切换到无音轨的 96 × 64 蓝色画面。确认音轨状态随协商更新，此后停止推帧，静止超过 5 秒仍保持连接。
+- `resize-timeout` 和 `resize-no-frame` 分别模拟重新协商未收到答复和答复后没有视频。断言超时可被重连策略识别，未开启自动重连时不复用连接参数。启用后按规定等待并重新连接，验证收到加密 HEVC 画面。后一种场景还检查是否多次请求关键帧。
+
+以下回归可单独执行。运行下载用例时需要可加载的 FFmpeg，请检查日志中的跳过项。测试通过模拟的 UltraVNC 对端发送真实 H.264 4:4:4 帧，检查回退前开始的下载能否在原连接完成。显卡丢失和 KasmVNC 回退使用模拟解码器。音频收包测试在真实回环 UDP 上注入读写错误，退避计时和连续切屏的超时边界使用虚拟时钟。
+
+```sh
+go test -v -count=1 -run 'Test(VideoH264FallbackDuringDownload|AVCDeviceLossAfterHistoryEviction|KasmDecoderFallback|AVCFailureRequiresCompletePayloadAndLocalError)$' ./internal/session ./internal/h264 ./internal/rfb
+go test -race -count=5 -run 'Test(AudioReceiveRecovery|AudioRetryBackoff|Reconfigure.*|Clipboard.*|FetchClipboard|VideoReportMedia|VideoReportDecoderFallback)$' ./internal/apple/media ./internal/apple/control ./internal/ui/desktop
+```
+
+2026-12-31 在 macOS arm64 和 Windows Server 2019 x64 上，上述四个独立对端场景均通过。两种超时场景都在切换后约 5 秒触发，重新登录后收到加密 HEVC 画面。两端也都通过了 H.264 回退期间的同连接下载测试。此次未连接运行 Apple 屏幕共享服务的实体 Mac。
+
+- macOS 使用随包 FFmpeg 验证 VideoToolbox 与软解切换、单屏和双屏窗口，并通过系统音频设备的静音样本测试。
+- Windows 虚拟机通过 31 项专项测试，包括 AAC 离线解码和无默认音频设备时继续播放视频。打包程序连接双屏、加载随包解码库并正常退出。使用 FFmpeg 软件解码，未验证实体显卡或扬声器。
+- Windows 弱网回环测试与编译并行时，有一轮在第 315 帧仍处于降级状态。编译结束后按相同条件连续两轮通过，补包等待由 100 毫秒降至约 33 和 31 毫秒。端点负载产生的抖动也会影响此项结果。
 
 ## 首帧与会话内画面设置
 

@@ -133,21 +133,18 @@ func (c *Client) ReadMedia() ([]byte, error) {
 			case 0:
 				c.remaining = int(size)
 			case 0x14:
-				if err := skip(r, uint32(size)); err != nil {
+				if err := c.readStatus(size); err != nil {
 					return nil, err
 				}
 			case 0x1c:
 				return readBody(r, size)
 			}
-		case 3, 0x1f: // ServerCutText or Apple pasteboard
-			end := 8
-			if b[0] == 0x1f {
-				end = 16
-			}
-			if _, err := io.ReadFull(r, b[1:end]); err != nil {
+		case 3:
+			if err := c.readCutText(); err != nil {
 				return nil, err
 			}
-			if err := skip(r, binary.BigEndian.Uint32(b[end-4:])); err != nil {
+		case 0x1f:
+			if err := c.readPasteboard(); err != nil {
 				return nil, err
 			}
 		default:

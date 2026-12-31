@@ -3,8 +3,11 @@ package session
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"image"
 	"image/jpeg"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -14,6 +17,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
+	"github.com/LeeEirc/FerryVNC/internal/uvft"
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
@@ -57,6 +61,8 @@ func (p peer) wantQuality(q display.Quality, ultra bool) {
 			p.t.Fatalf("unexpected H.264 preference in %v", enc)
 		}
 		q.Preferred = video.Default
+	} else if slices.Contains(enc, 50) {
+		p.t.Fatalf("unexpected H.264 advertisement in %v", enc)
 	}
 	got := display.Quality{Compression: -1, JPEG: -1}
 	for _, code := range enc {
@@ -322,6 +328,65 @@ func TestVideoAutoH264(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestVideoH264FallbackDuringDownload(t *testing.T) {
+	if !h264.Available() {
+		t.Skip("local FFmpeg not available")
+	}
+	// A 32x16 red yuv444p IDR from libx264. The AVC decoder accepts the
+	// stream but our pixel converter supports only 4:2:0 AVC.
+	avc, err := hex.DecodeString("00000167f4100a91972ec044000003000400000300ca1000000168ce0f19200000016588843a24500010c78a000207b1400043ca4f80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := binary.BigEndian.AppendUint32(videoH264()[:16], uint32(len(avc)))
+	packet = append(binary.BigEndian.AppendUint32(packet, 1), avc...)
+	s, p := modernSession(t, Options{Files: true, Display: display.Preferences{Quality: display.Auto}}, 8, true, nil)
+	p.Send([]byte{150, 0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 1, 255, 254, 0, 2, 0, 0, 0, 50})
+	push := []byte{150, 1, 0, 0, 0, 0, 0, 2, 0, 2}
+	p.Want(push)
+	q := display.Smooth.Quality()
+	q.Preferred = video.H264
+	s.SetVideoPolicy(q, true)
+	p.wantQuality(q, true)
+
+	dst := filepath.Join(t.TempDir(), "out")
+	done := make(chan error, 1)
+	go func() { done <- s.Download(t.Context(), "/a", dst, nil) }()
+	beginDownload(t, p.Peer, 4)
+	p.FT(uvft.Block, 0, 0, "ab")
+	p.Send(packet)
+	p.wantQuality(display.Smooth.Quality(), true)
+	p.Want(push)
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	if st := s.VideoStatus(); !st.H264Disabled || !st.H264Supported || st.CanTryH264(image.Pt(2, 2)) || st.Preferred != "Tight" {
+		t.Fatal("server capability and local eligibility should be independent", st)
+	}
+	p.Send(videoH264()) // Already in flight. Must not trigger a second refresh.
+	p.FT(uvft.Block, 0, 0, "cd")
+	p.FT(uvft.End, 0, 0, "")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "abcd" || !s.FilesAvailable() {
+		t.Fatal("download did not survive the codec change", got, err)
+	}
+	p.Send(videoPixel())
+	select {
+	case <-s.Frames():
+	case <-time.After(time.Second):
+		t.Fatal("missing replacement frame")
+	}
+	if _, cost := s.TakeFrameUpdates(); cost.Updates != 1 || cost.Areas[video.Raw] != 1 {
+		t.Fatal("discarded video reported as damage", cost)
+	}
+	q.Compression++
+	s.SetVideoPolicy(q, true) // A stale controller sample still requests H.264.
+	q.Preferred = video.Default
+	p.wantQuality(q, true)
+	s.Key('a', true)
+	p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'a'})
 }
 
 func TestVideoRepairH264Fallback(t *testing.T) {

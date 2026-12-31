@@ -209,9 +209,48 @@ func (s *Session) Pointer(x, y int, buttons byte) {
 	}
 	s.enqueue(input{move: true, buttons: buttons, send: func() error { return s.conn.Pointer(x, y, buttons) }})
 }
+
+func (s *Session) ClipboardCapabilities() rfb.ClipboardCapabilities {
+	caps := s.conn.ClipboardCapabilities()
+	if s.viewOnly {
+		caps.Send, caps.Auto = false, false
+	}
+	return caps
+}
+
+func (s *Session) SetClipboardMonitoring(enabled bool) error {
+	caps := s.ClipboardCapabilities()
+	if !caps.Auto {
+		return errors.New("当前连接不支持自动同步剪贴板")
+	}
+	if !caps.Pull {
+		return nil
+	}
+	return s.enqueue(input{send: func() error { return s.conn.SetClipboardMonitoring(enabled) }})
+}
+
+// FetchClipboard reads the current remote text on explicit demand. Keep a
+// pull behind already queued input without blocking input on its reply.
+func (s *Session) FetchClipboard(ctx context.Context) (string, error) {
+	if !s.ClipboardCapabilities().Pull {
+		return "", errors.New("当前连接不支持主动获取剪贴板")
+	}
+	if err := s.flushInput(); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
+	return s.conn.FetchClipboard(ctx)
+}
+
 func (s *Session) SetClipboard(text string) error {
 	if s.viewOnly {
 		return errors.New("只读模式下无法发送剪贴板文本")
+	}
+	if !s.ClipboardCapabilities().Send {
+		return errors.New("当前连接不支持发送剪贴板文本")
 	}
 	if !s.conn.ClipboardFits(text) {
 		return errors.New("剪贴板内容过长")

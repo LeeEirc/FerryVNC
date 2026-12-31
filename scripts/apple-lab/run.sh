@@ -82,6 +82,12 @@ if [[ ${FERRY_LAB_DUAL:-} == 1 ]]; then
         -f hevc "$clip"
 elif [[ ${FERRY_LAB_UI:-} == 1 ]]; then
     modes=(audio)
+elif [[ ${FERRY_LAB_RECOVERY:-} == 1 ]]; then
+    modes=(clipboard resize resize-timeout resize-no-frame)
+    export FERRY_LAB_RESIZED="$tmp/resize.hevc"
+    ffmpeg -v error -f lavfi -i 'color=blue:size=96x64,format=yuv444p' \
+        -frames:v 1 -c:v libx265 -x265-params 'pools=1:keyint=1:repeat-headers=1:info=0:log-level=error' \
+        -f hevc "$FERRY_LAB_RESIZED"
 elif [[ ${FERRY_LAB_IMPAIRED:-} == 1 ]];then
     modes=(impaired)
 elif [[ ${FERRY_LAB_MOTION:-} == 1 ]]; then
@@ -120,6 +126,11 @@ for mode in "${modes[@]}"; do
     else
         grep -F 'Input rfb.ViewerKey' "$tmp/$mode.log"
         grep -F 'Input rfb.ViewerPointer' "$tmp/$mode.log"
+        if [[ "$mode" == clipboard ]]; then
+            grep -F 'Input rfb.ViewerClipboard' "$tmp/$mode.log"
+        elif [[ "$mode" == resize* ]]; then
+            grep -F 'Reconfiguring media' "$tmp/$mode.log"
+        fi
         if [[ "$mode" == dual ]]; then
             grep -F 'Validated encrypted 0x1d displays=2 each=128x64' "$tmp/$mode.log"
             if [[ ${FERRY_LAB_UI:-} == 1 ]]; then

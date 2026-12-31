@@ -14,6 +14,8 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing/common/buf"
@@ -87,7 +89,15 @@ func standard(c net.Conn) {
 	io.Copy(io.Discard, c)
 }
 
+type labState struct {
+	server                   *rfb.Server
+	mode                     string
+	resizeRequested, resized atomic.Bool
+	received, sharing        atomic.Bool
+}
+
 type peer struct {
+	lab           *labState
 	width, height int
 	dual          bool
 	pictures      [][][]byte // frame, RTP payload, byte
@@ -147,6 +157,21 @@ func (p peer) DualLayout(request, single []byte) ([]byte, error) {
 func (p peer) SessionStarted(*rfb.ServerSession) { log.Println("Session started") }
 func (p peer) HandleEvent(_ *rfb.ServerSession, event rfb.ViewerEvent) {
 	log.Printf("Input %T", event)
+	l := p.lab
+	switch e := event.(type) {
+	case rfb.ViewerPointer:
+		if strings.HasPrefix(l.mode, "resize") && l.resizeRequested.CompareAndSwap(false, true) {
+			l.server.ScreenChanged(rfb.ServerScreen{Width: 96, Height: 64, Scale: 1})
+		}
+	case rfb.ViewerClipboard:
+		text, ok := e.Clipboard.Text()
+		l.received.Store(ok && text == "本地🌊")
+	case rfb.ViewerClipboardSharing:
+		l.sharing.Store(e.Enabled)
+		if e.Enabled && l.mode == "clipboard" {
+			l.server.ClipboardChanged()
+		}
+	}
 	if e, ok := event.(rfb.ViewerPointer); ok && p.dual {
 		if os.Getenv("FERRY_LAB_UI") == "1" {
 			if e.Buttons&1 != 0 && e.X >= p.width && e.X < 2*p.width && e.Y >= 0 && e.Y < p.height {
@@ -157,33 +182,57 @@ func (p peer) HandleEvent(_ *rfb.ServerSession, event rfb.ViewerEvent) {
 		}
 	}
 }
-func (p peer) Clipboard(context.Context) (*rfb.Clipboard, error) { return nil, nil }
-func (p peer) SessionEnded(_ *rfb.ServerSession, err error)      { log.Println("End", err) }
-func (p peer) OpenVideo(_ context.Context, req media.ServerVideoRequest) (media.ServerVideoSource, error) {
+func (p peer) Clipboard(context.Context) (*rfb.Clipboard, error) {
+	if p.lab.mode == "clipboard" && p.lab.received.Load() {
+		if p.lab.sharing.Load() {
+			return rfb.NewTextClipboard("自动更新🌊"), nil
+		}
+		return rfb.NewTextClipboard("远端回复🌊"), nil
+	}
+	return nil, nil
+}
+func (p peer) SessionEnded(_ *rfb.ServerSession, err error) { log.Println("End", err) }
+func (p peer) OpenVideo(ctx context.Context, req media.ServerVideoRequest) (media.ServerVideoSource, error) {
 	log.Printf("Offer mode=%v audio=%v", req.Mode, req.Audio)
 	if p.dual {
 		p.width *= 2
 	}
-	return &video{source: source{impaired: os.Getenv("FERRY_LAB_MODE") == "impaired", ssrc: 1234, pt: 100, pace: time.Second / 30, ticks: media.VideoClockRate / 30, frames: p.pictures}, rx: req.ClientSSRC, width: p.width, height: p.height}, nil
+	var paused, freeze bool
+	if p.lab.resizeRequested.Load() && p.lab.resized.CompareAndSwap(false, true) {
+		log.Println("Reconfiguring media")
+		switch p.lab.mode {
+		case "resize-timeout":
+			<-ctx.Done()
+			return nil, ctx.Err()
+		case "resize-no-frame":
+			paused = true
+		case "resize":
+			freeze = true
+			p.pictures = staticPicture(readNALs(os.Getenv("FERRY_LAB_RESIZED")))
+		}
+		p.width = 96
+	}
+	return &video{source: source{paused: paused, freeze: freeze, impaired: os.Getenv("FERRY_LAB_MODE") == "impaired", ssrc: 1234, pt: 100, pace: time.Second / 30, ticks: media.VideoClockRate / 30, frames: p.pictures}, rx: req.ClientSSRC, width: p.width, height: p.height}, nil
 }
 func (p peer) OpenAudio() (media.ServerAudioSource, error) {
-	if len(p.sound) == 0 {
+	if len(p.sound) == 0 || p.lab.mode == "resize" && p.lab.resized.Load() {
 		return nil, media.ErrAudioUnsupported
 	}
 	return &audio{source{ssrc: 2345, pt: 101, pace: 10 * time.Millisecond, ticks: 480, frames: [][][]byte{{p.sound}}}}, nil
 }
 
 type source struct {
-	impaired     bool
-	held         media.ServerPacket
-	releaseAt    uint16
-	ssrc, ticks  uint32
-	pt           byte
-	seq          uint16
-	pace         time.Duration
-	frames       [][][]byte
-	frame, index int
-	next         time.Time
+	paused, freeze bool
+	impaired       bool
+	held           media.ServerPacket
+	releaseAt      uint16
+	ssrc, ticks    uint32
+	pt             byte
+	seq            uint16
+	pace           time.Duration
+	frames         [][][]byte
+	frame, index   int
+	next           time.Time
 }
 type video struct {
 	source
@@ -244,7 +293,7 @@ func (s *source) ReadPackets(ctx context.Context, dst []media.ServerPacket) (int
 }
 func (s *source) read(ctx context.Context, dst []media.ServerPacket) (int, error) {
 	// Let the native window settle once the test picture is on screen.
-	if s.pt == 100 && (os.Getenv("FERRY_LAB_MODE") == "timeout" ||
+	if s.pt == 100 && (s.paused || s.freeze && s.seq >= 10 || os.Getenv("FERRY_LAB_MODE") == "timeout" ||
 		os.Getenv("FERRY_LAB_UI") == "1" && s.seq >= 45) {
 		<-ctx.Done()
 		return 0, ctx.Err()
@@ -286,32 +335,40 @@ func (s *source) read(ctx context.Context, dst []media.ServerPacket) (int, error
 	dst[0] = media.ServerPacket{Buffer: b, Arrival: time.Now()}
 	return 1, nil
 }
-func main() {
-	raw, err := os.ReadFile(os.Args[1])
+func readNALs(path string) [][]byte {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		log.Fatal(err)
 	}
-	mode := os.Getenv("FERRY_LAB_MODE")
-	p := peer{width: 128, height: 64, dual: mode == "dual"}
 	prefix := []byte{0, 0, 1}
-	nals := bytes.Split(bytes.ReplaceAll(raw, []byte{0, 0, 0, 1}, prefix), prefix)
+	return bytes.Split(bytes.ReplaceAll(raw, []byte{0, 0, 0, 1}, prefix), prefix)
+}
+
+func staticPicture(nals [][]byte) [][][]byte {
+	// One aggregation packet carrying the static test pattern.
+	payload := []byte{48 << 1, 1, 0, 0}
+	for _, nal := range nals {
+		if len(nal) == 0 {
+			continue
+		}
+		payload = binary.BigEndian.AppendUint16(payload, uint16(len(nal)))
+		payload = append(payload, nal...)
+	}
+	return [][][]byte{{payload}}
+}
+
+func main() {
+	mode := os.Getenv("FERRY_LAB_MODE")
+	p := peer{width: 128, height: 64, dual: mode == "dual", lab: &labState{mode: mode}}
+	nals := readNALs(os.Args[1])
 	if mode == "motion" {
 		p.width, p.height = 1920, 1080
 		p.pictures = packetize(nals)
 	} else {
-		// One aggregation packet carrying the static test pattern.
-		payload := []byte{48 << 1, 1, 0, 0}
-		for _, nal := range nals {
-			if len(nal) == 0 {
-				continue
-			}
-			payload = binary.BigEndian.AppendUint16(payload, uint16(len(nal)))
-			payload = append(payload, nal...)
-		}
-		p.pictures = [][][]byte{{payload}}
+		p.pictures = staticPicture(nals)
 	}
 	// One 480-sample silent AAC-ELD-SBR packet encoded locally from zeros.
-	if mode == "audio" || mode == "impaired" || mode == "motion" || p.dual {
+	if mode == "audio" || mode == "impaired" || mode == "motion" || mode == "resize" || p.dual {
 		p.sound = []byte{0, 0x68, 0x34, 0x39, 0x70, 8, 0xc0, 0, 0, 0xe, 0x18, 0, 0x18, 0}
 	}
 	listen, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -327,6 +384,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	p.lab.server = server
 	defer server.Close()
 	if mode == "timeout" {
 		listen = &fallbackListener{Listener: listen}

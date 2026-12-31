@@ -152,9 +152,15 @@ func rfbSecurity(s *session.Session, matched bool) string {
 
 func (info sessionInfo) clipboardStatus() string {
 	switch {
+	case info.clip.prepared.Get() != "":
+		return "等待确认"
 	case info.clip.waiting.Get():
 		return "等待远端文本"
-	case info.profile.ViewOnly:
+	case !info.clip.caps.Send && !info.clip.caps.Receive:
+		return "不可用"
+	case !info.clip.caps.Receive:
+		return "仅发送"
+	case !info.clip.caps.Send || info.profile.ViewOnly:
 		return "仅接收"
 	case info.clip.conflict():
 		return "多窗口 · 仅手动收发"

@@ -6,9 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"image"
+	"io"
 	"net"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/testpeer"
@@ -102,6 +104,88 @@ func TestKasmH264Support(t *testing.T) {
 	}
 	if ok, known := c.H264Support(); !ok || !known || c.UpdatesStarted() != 1 {
 		t.Fatalf("Kasm AVC support = %t, %t after %d updates", ok, known, c.UpdatesStarted())
+	}
+}
+
+type failingAVC struct {
+	err    error
+	closed bool
+}
+
+func (d *failingAVC) Decode(_, dst []byte) error { dst[0] = 255; return d.err }
+func (d *failingAVC) Close()                     { d.closed = true }
+
+func TestKasmDecoderFallback(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	p := testpeer.New(t, server)
+	p.SetDeadline(time.Now().Add(5 * time.Second))
+	c := &Conn{nc: client, negotiated: Negotiation{KasmVNC: true}}
+	if err := c.resize(2, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.video.stats.Requested = EncodingQuality{Compression: 6, JPEG: -1, Preferred: video.H264}
+	c.h264.advertised.Store(true)
+	d := &failingAVC{err: h264.ErrUnavailable}
+	c.h264.contexts = []h264Context{{rect: image.Rect(0, 0, 2, 2), screen: 1, decoder: d}}
+	avc := []byte{0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 17, 0, 0x10, 0, 1, 1, 42}
+	copyRect := []byte{0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0}
+	// A copy in the same update depends on missing pixels. A second
+	// video update was already queued before the image mode request.
+	wire := append([]byte{0, 0, 0, 2}, avc...)
+	wire = append(wire, copyRect...)
+	wire = append(wire, 0, 0, 0, 1)
+	wire = append(wire, avc...)
+	c.r = bufio.NewReader(bytes.NewReader(append(wire, 2)))
+	done := make(chan error, 1)
+	go func() {
+		ev, err := c.Receive()
+		if err == nil && ev != (BellEvent{}) {
+			err = errors.New("unexpected damage after decoder failure")
+		}
+		done <- err
+	}()
+	p.Want([]byte{2, 0})
+	ids := make([]int32, binary.BigEndian.Uint16(p.ReadN(2)))
+	if err := binary.Read(p, binary.BigEndian, ids); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(ids, -1025) || slices.Contains(ids, 17) || slices.Contains(ids, -1027) || slices.Contains(ids, 50) {
+		t.Fatal("did not restore Kasm image mode", ids)
+	}
+	p.Want([]byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 2})
+	p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 2})
+	if err := <-done; err != nil || !d.closed || !c.H264Disabled() || c.frame[0] != 0 || c.FrameStats().Updates != 0 {
+		t.Fatal("expected a single recovery with no partial pixels", err)
+	}
+	// In-flight packets still need a valid header and all payload bytes.
+	c.r = bufio.NewReader(bytes.NewReader(append([]byte{0, 0, 0, 1}, avc[:len(avc)-1]...)))
+	if _, err := c.Receive(); !errors.Is(err, io.EOF) {
+		t.Fatal("accepted truncated in-flight video", err)
+	}
+}
+
+func TestAVCFailureRequiresCompletePayloadAndLocalError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		err  error
+		want error
+	}{
+		{"truncated", []byte{1}, h264.ErrUnavailable, io.ErrUnexpectedEOF},
+		{"malformed", []byte{1, 2}, errors.New("invalid picture"), ErrProtocol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c Conn
+			defer c.h264.close()
+			r := image.Rect(0, 0, 2, 2)
+			c.h264.contexts = []h264Context{{rect: r, decoder: &failingAVC{err: tc.err}}}
+			c.r = bufio.NewReader(bytes.NewReader(tc.data))
+			if err := c.readH264(r, 2, 0); !errors.Is(err, tc.want) || c.H264Disabled() {
+				t.Fatal("expected fatal error", err)
+			}
+		})
 	}
 }
 

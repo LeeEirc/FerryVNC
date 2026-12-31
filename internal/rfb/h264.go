@@ -3,6 +3,7 @@ package rfb
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"image"
 	"io"
 	"net"
@@ -34,6 +35,7 @@ type h264Context struct {
 type h264Stream struct {
 	preference h264.Preference
 	advertised atomic.Bool
+	disabled   atomic.Bool
 	backend    string // reader only
 	payload    []byte // reader only, never held under mu during socket I/O
 
@@ -42,6 +44,10 @@ type h264Stream struct {
 	contexts []h264Context // least recently used first
 	area     int
 }
+
+// H264Disabled reports a local decoder failure on this connection only.
+// Keep the advertised bit to recognize already queued video rectangles.
+func (c *Conn) H264Disabled() bool { return c.h264.disabled.Load() }
 
 // SetSoftwareVideo updates this connection's H.264 and HEVC decoders. It
 // reports a preference change, not whether the next keyframe has arrived.
@@ -172,6 +178,14 @@ func (s *h264Stream) decodeFrame(dec h264.Decoder, dst []byte) error {
 
 func (c *Conn) readH264(rect image.Rectangle, n, screen int) error {
 	s := &c.h264
+	w, h := rect.Dx(), rect.Dy()
+	if !h264.ValidSize(w, h) {
+		return invalid("oversized H.264 rectangle")
+	}
+	if s.disabled.Load() {
+		_, err := c.r.Discard(n)
+		return err
+	}
 	if cap(s.payload) < n {
 		s.payload = make([]byte, n)
 	}
@@ -179,13 +193,17 @@ func (c *Conn) readH264(rect image.Rectangle, n, screen int) error {
 	if _, err := io.ReadFull(c.r, s.payload); err != nil {
 		return err
 	}
-	w, h := rect.Dx(), rect.Dy()
-	if w*h > maxH264Area {
-		return invalid("oversized H.264 rectangle")
-	}
 	pix := c.decoder.buffer(4 * w * h)
 	if err := s.decode(rect, screen, pix); err != nil {
-		return invalid("H.264 decode: %v", err)
+		if !errors.Is(err, h264.ErrUnavailable) {
+			return invalid("H.264 decode: %v", err)
+		}
+		// Only a complete, bounded payload leaves the next rectangle
+		// aligned. Never paint partial output or reuse stale references.
+		s.disabled.Store(true)
+		s.close()
+		s.payload = nil
+		return nil
 	}
 	c.paint(pix, rect.Min.X, rect.Min.Y, w, h)
 	return nil

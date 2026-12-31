@@ -22,6 +22,7 @@ type accelerated struct {
 	avc, gpu           bool
 	pixels             int
 	history            [][]byte
+	historyLost        bool
 	size               int
 }
 
@@ -64,6 +65,7 @@ func (d *accelerated) Decode(src, dst []byte) error {
 	if key {
 		clear(d.history)
 		d.history = d.history[:0]
+		d.historyLost = false
 		d.size = 0
 	}
 	switchToSoftware := key && d.preference.software.Load()
@@ -72,6 +74,7 @@ func (d *accelerated) Decode(src, dst []byte) error {
 		// their combined pixel budget. Never retain a caller's buffer.
 		if len(d.history) >= 90 || d.size+len(src) > min(d.pixels*4, 8<<20) {
 			d.history = nil
+			d.historyLost = true
 		} else if key || len(d.history) != 0 {
 			d.history = append(d.history, bytes.Clone(src))
 			d.size += len(src)
@@ -83,6 +86,12 @@ func (d *accelerated) Decode(src, dst []byte) error {
 	}
 	d.current.Close()
 	d.current, d.gpu = nil, false
+	// After evicting an AVC GOP, software cannot reconstruct a dependent
+	// picture. Let RFB request ordinary pixels instead of decoding it with
+	// missing references. A fresh keyframe above always starts a new GOP.
+	if d.avc && d.historyLost {
+		return ErrUnavailable
+	}
 	sw, err := d.software()
 	history := d.history
 	d.history, d.size = nil, 0

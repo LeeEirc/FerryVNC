@@ -176,3 +176,39 @@ func TestBoundedReplay(t *testing.T) {
 		t.Fatal("history exceeded pixel budget")
 	}
 }
+
+func TestAVCDeviceLossAfterHistoryEviction(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pixels int
+		frames int
+	}{
+		{"long GOP", 1024, 91},
+		{"oversized GOP", 4, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hw := &recordingDecoder{failAt: tc.frames + 1}
+			d := &accelerated{
+				current: hw, gpu: true, preference: &Preference{}, pixels: tc.pixels, avc: true,
+				software: func() (Decoder, error) {
+					t.Fatal("cannot replay a dependent picture without the preceding GOP")
+					return nil, nil
+				},
+			}
+			defer d.Close()
+			dst := make([]byte, 4*d.pixels)
+			for i := range tc.frames {
+				src := pictures[1].inter
+				if i == 0 {
+					src = pictures[1].key
+				}
+				if err := d.Decode(src, dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := d.Decode(pictures[1].inter, dst); err != ErrUnavailable || !hw.closed {
+				t.Fatal("expected recoverable device loss", err, hw.closed)
+			}
+		})
+	}
+}

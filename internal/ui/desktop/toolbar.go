@@ -213,13 +213,15 @@ func frameModeMenu(prefs *core.Signal[display.Preferences]) base.Submenu {
 
 func inputActions(input *controls, clip desktopClipboard, readOnly bool, ready func() bool) core.Group {
 	send := desktopMenuItem("send-text", "发送文本", clip.send)
-	send.Disabled = func() bool { return readOnly }
+	send.Disabled = func() bool { return readOnly || !clip.caps.Send }
 	receive := core.Dynamic(func(*core.Scope) core.Node {
 		label := "接收文本"
 		if clip.waiting.Get() {
 			label = "取消接收"
 		}
-		return desktopMenuItem("receive-text", label, clip.receive)
+		item := desktopMenuItem("receive-text", label, clip.receive)
+		item.Disabled = func() bool { return !clip.caps.Receive }
+		return item
 	})
 	items := core.Group{send, receive}
 	if readOnly {
@@ -247,7 +249,10 @@ func inputActions(input *controls, clip desktopClipboard, readOnly bool, ready f
 	for _, label := range []string{"Ctrl+Alt+Delete", "Ctrl+Alt+T", "Ctrl+Shift+Escape", "Ctrl+Escape", "Alt+Tab", "Alt+F4"} {
 		shortcuts.Children = append(shortcuts.Children, desktopMenuItem("", label, func() { input.shortcut(label) }))
 	}
-	return append(items, sync, shortcuts)
+	if clip.caps.Auto {
+		items = append(items, sync)
+	}
+	return append(items, shortcuts)
 }
 
 func filesButton(p *filePanel, readOnly, compact bool) base.Button {
@@ -314,12 +319,21 @@ func desktopFeedback(cx *core.Scope, clip desktopClipboard, feedback *core.Signa
 	// Refreshes and other temporary messages cannot obscure a pending copy.
 	message := func() string {
 		if clip.waiting.Get() {
+			if clip.prepared.Get() != "" {
+				return "已收到远端文本，是否覆盖本机剪贴板？"
+			}
+			if clip.caps.Pull {
+				return "正在接收远端剪贴板文本"
+			}
 			return "等待远端文本，首次连接可能需要约 15 秒"
 		}
 		return feedback.Get()
 	}
 	return core.Show{When: func() bool { return message() != "" }, Then: func(*core.Scope) core.Node {
 		card := row(10, core.Text{TestID: "feedback", ContentFunc: message, Style: core.Style{FontSize: 13}},
+			core.Show{When: func() bool { return clip.prepared.Get() != "" }, Then: func(*core.Scope) core.Node {
+				return button("confirm-receive", "复制到本机", nil, func() { blur(); clip.confirm() })
+			}},
 			core.Show{When: clip.waiting.Get, Then: func(*core.Scope) core.Node {
 				return button("cancel-receive", "取消接收", nil, func() { blur(); clip.cancel() })
 			}})

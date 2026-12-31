@@ -236,11 +236,20 @@ func TestVideoReport(t *testing.T) {
 	})
 }
 
+func TestVideoReportDecoderFallback(t *testing.T) {
+	var m sessionMetrics
+	m.video.H264Disabled = true
+	if report := frameReport(m, new(presentationStats)); !strings.Contains(report, "本次连接已切回常规编码") || strings.Contains(report, "解码库不可用") {
+		t.Fatal(report)
+	}
+}
+
 func TestVideoReportMedia(t *testing.T) {
 	var m sessionMetrics
 	m.video.AppleHighPerformance = true
 	m.video.VideoDecoder = "D3D11VA"
 	m.video.AudioPackets = 10
+	m.video.Media.AudioNegotiated = true
 	p := new(presentationStats)
 	if report := frameReport(m, p); !strings.Contains(report, "D3D11VA 硬件") || !strings.Contains(report, "AAC-ELD") {
 		t.Fatal(report)
@@ -249,5 +258,25 @@ func TestVideoReportMedia(t *testing.T) {
 	m.video.AudioUnavailable = true
 	if report := frameReport(m, p); !strings.Contains(report, "FFmpeg · 软件") || !strings.Contains(report, "本机音频不可用") || strings.Contains(report, "AAC-ELD") {
 		t.Fatal(report)
+	}
+	m.video.AudioUnavailable = false
+	m.video.Media.Sync.Delay = 40 * time.Millisecond
+	m.video.Media.Network.AudioRetries = 3
+	m.video.Media.Network.AudioRetrying = true
+	if report := frameReport(m, p); !strings.Contains(report, "接收重试中 · 已重试 3 次") || strings.Contains(report, "音画同步") {
+		t.Fatal(report)
+	}
+	m.video.Media.Network.AudioRetrying = false
+	m.video.Media.Network.AudioStopped = true
+	if report := frameReport(m, p); !strings.Contains(report, "接收已停止") || strings.Contains(report, "音画同步") {
+		t.Fatal(report)
+	}
+	m.video.Media.Network.AudioStopped = false
+	if report := frameReport(m, p); !strings.Contains(report, "音画同步") || !strings.Contains(report, "AAC-ELD") {
+		t.Fatal(report)
+	}
+	m.video.Media.AudioNegotiated = false
+	if report := frameReport(m, p); strings.Contains(report, "音画同步") || strings.Contains(report, "AAC-ELD") {
+		t.Fatal("stale audio track after resize", report)
 	}
 }

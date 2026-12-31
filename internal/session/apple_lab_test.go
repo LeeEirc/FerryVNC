@@ -2,10 +2,12 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"image"
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +54,9 @@ func TestAppleScreenSharingLab(t *testing.T) {
 		reports = append(reports, d)
 	}
 	limit, frames := 12*time.Second, uint64(45)
+	if strings.HasPrefix(mode, "resize") {
+		limit = 22 * time.Second // includes two logins and the reconnect delay
+	}
 	if mode == "impaired" {
 		limit, frames = 24*time.Second, 315
 	}
@@ -97,6 +102,17 @@ func TestAppleScreenSharingLab(t *testing.T) {
 	if !n.AppleHighPerformance() || !n.EncryptsDesktop() || s.VideoStatus().AppleFallback || n.SecurityType != 36 {
 		t.Fatal(n)
 	}
+	if strings.HasPrefix(mode, "resize") {
+		if mode == "resize" && sound.Available() && !s.VideoStatus().Media.AudioNegotiated {
+			t.Fatal("missing initial audio track")
+		}
+		s.Frame(func(b []byte, w, h int) {
+			if w != 128 || h != 64 || len(b) != 4*w*h || b[2] < 230 {
+				t.Fatal("expected the initial red picture")
+			}
+		})
+	}
+	trigger := time.Now()
 	s.Key('t', true)
 	s.Key('t', false)
 	if mode == "dual" {
@@ -106,6 +122,114 @@ func TestAppleScreenSharingLab(t *testing.T) {
 	}
 	if err := s.Refresh(); err != nil {
 		t.Fatal(err)
+	}
+	switch mode {
+	case "clipboard":
+		caps := s.ClipboardCapabilities()
+		if !caps.Send || !caps.Receive || !caps.Auto || !caps.Pull || !s.UTF8Clipboard() {
+			t.Fatalf("clipboard capabilities %+v", caps)
+		}
+		if err := s.SetClipboard("本地🌊"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.FetchClipboard(ctx); err != nil || got != "远端回复🌊" {
+			t.Fatalf("manual clipboard returned %q, %v", got, err)
+		}
+		if err := s.SetClipboardMonitoring(true); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			if got, _ := s.ClipboardSnapshot(); got == "自动更新🌊" {
+				break
+			}
+			select {
+			case <-s.Done():
+				t.Fatal(s.Err())
+			case <-ctx.Done():
+				t.Fatal("automatic clipboard update timed out")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		if err := s.SetClipboardMonitoring(false); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.FetchClipboard(ctx); err != nil || got != "远端回复🌊" {
+			t.Fatalf("manual clipboard after unsubscribe returned %q, %v", got, err)
+		}
+		t.Log("verified Unicode send, pull, change notification and unsubscribe")
+	case "resize-timeout", "resize-no-frame":
+		select {
+		case <-ctx.Done():
+			t.Fatal("media renegotiation did not time out")
+		case <-s.Done():
+		}
+		elapsed := time.Since(trigger)
+		retry := app.Retry(0).AfterDisconnect(s.Err(), elapsed)
+		if !errors.Is(s.Err(), context.DeadlineExceeded) || retry != 1 || elapsed < 4*time.Second || elapsed > 10*time.Second || len(reports) != 1 {
+			t.Fatalf("unexpected disconnect after %v: %v (%d, %d)", elapsed, s.Err(), retry, len(reports))
+		}
+		requests := s.VideoStatus().Media.Network.VideoKeyframes
+		if mode == "resize-no-frame" && requests < 3 {
+			t.Fatalf("only %d keyframe requests", requests)
+		}
+		if _, ok := p.ReconnectOptions(s, opt); ok {
+			t.Fatal("reconnect without opt-in")
+		}
+		p.AutoReconnect = true
+		next, ok := p.ReconnectOptions(s, opt)
+		if !ok {
+			t.Fatal("cannot reconnect")
+		}
+		if err := retry.Wait(ctx); err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := app.Dial(ctx, addr, next, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer recovered.Close()
+		if !recovered.Negotiated().AppleHighPerformance() || recovered.VideoStatus().AppleFallback {
+			t.Fatal("lost high performance on reconnect")
+		}
+		recovered.Frame(func(b []byte, w, h int) {
+			if w != 128 || h != 64 || len(b) != 4*w*h || b[2] < 230 {
+				t.Fatal("missing picture on reconnect")
+			}
+		})
+		t.Logf("%s after %v, %d keyframe requests, reconnected with encrypted HEVC", s.Err(), elapsed, requests)
+		return
+	case "resize":
+		for {
+			select {
+			case <-s.Done():
+				t.Fatal(s.Err())
+			case <-ctx.Done():
+				t.Fatal("no resized picture")
+			case <-s.Frames():
+				s.TakeFrameUpdates()
+			}
+			if w, h := s.Size(); w == 96 && h == 64 {
+				break
+			}
+		}
+		s.Frame(func(b []byte, w, h int) {
+			if len(b) != 4*w*h || b[0] < 230 || b[2] > 20 {
+				t.Fatal("expected blue resized picture")
+			}
+		})
+		// A quiet desktop after a successful resize has no media deadline.
+		if s.VideoStatus().Media.AudioNegotiated {
+			t.Fatal("stale audio track after resize")
+		}
+		select {
+		case <-s.Done():
+			t.Fatal(s.Err())
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(5500 * time.Millisecond):
+		}
+		t.Log("verified 128x64 red to 96x64 blue, idle desktop remains connected")
+		return
 	}
 	var degraded, locked, switched, restored bool
 	var peak time.Duration

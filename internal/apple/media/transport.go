@@ -15,7 +15,8 @@ import (
 )
 
 type stream struct {
-	conn              *net.UDPConn
+	conn              net.Conn // connected UDP socket
+	nextReport        time.Time
 	id, source        uint32
 	inbound, outbound *srtp.Context
 	reports           map[uint32]*reception
@@ -27,8 +28,9 @@ type stream struct {
 
 	// The read loop sends receiver reports, while a decoder can request
 	// recovery independently. Never reuse or race an outgoing SRTCP index.
-	tx           sync.Mutex
-	lastKeyframe time.Time
+	tx              sync.Mutex
+	lastKeyframe    time.Time
+	awaitingPicture atomic.Bool
 }
 
 func (s *stream) setup(keys []byte) error {
@@ -238,22 +240,25 @@ func (s *stream) receive(audio bool, deliver func(arrival) error) error {
 		pt = audioPT
 	}
 	buf := make([]byte, 65536)
-	var next, deadline time.Time
+	var deadline time.Time
 	for {
 		now := time.Now()
-		if !now.Before(next) {
+		if !now.Before(s.nextReport) {
+			// Keep the feedback cadence across retries. A failed audio report
+			// must not prevent us from reading on the next attempt.
+			first := s.nextReport.IsZero()
+			s.nextReport = now.Add(time.Second)
 			if err := s.report(); err != nil {
 				return err
 			}
-			if !audio && next.IsZero() {
+			if !audio && (first || s.awaitingPicture.Load()) {
 				_ = s.requestKeyframe()
 			}
-			next = now.Add(time.Second)
 		}
 		// Wake even when the lost fragment was at the end of a burst and
 		// no further packets arrive. No extra goroutines touch the decoder.
 		if !now.Before(deadline) {
-			deadline = next
+			deadline = s.nextReport
 			for _, st := range s.reports {
 				if due := st.order.deadline; !due.IsZero() {
 					if !now.Before(due) {

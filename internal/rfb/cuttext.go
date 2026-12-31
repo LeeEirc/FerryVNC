@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/LeeEirc/FerryVNC/internal/apple/control"
 )
 
 // ErrClipboardUnsupported means no bytes were sent. The connection is still usable.
@@ -37,7 +40,33 @@ type clipboard struct {
 	replies        *clipboardQueue // set before Receive starts
 }
 
+type ClipboardCapabilities = control.ClipboardCapabilities
+
+func (c *Conn) ClipboardCapabilities() ClipboardCapabilities {
+	if c.apple != nil {
+		return c.apple.control.Clipboard
+	}
+	return ClipboardCapabilities{Send: true, Receive: true, Auto: true, UTF8: c.UTF8Clipboard()}
+}
+
+func (c *Conn) SetClipboardMonitoring(enabled bool) error {
+	if c.apple == nil {
+		return nil // Standard VNC pushes clipboard updates unconditionally.
+	}
+	return c.apple.control.SetClipboardMonitoring(enabled)
+}
+
+func (c *Conn) FetchClipboard(ctx context.Context) (string, error) {
+	if c.apple == nil {
+		return "", ErrClipboardUnsupported
+	}
+	return c.apple.control.FetchClipboard(ctx)
+}
+
 func (c *Conn) UTF8Clipboard() bool {
+	if c.apple != nil {
+		return c.apple.control.Clipboard.UTF8
+	}
 	if c.negotiated.KasmVNC {
 		return true
 	}
@@ -47,6 +76,9 @@ func (c *Conn) UTF8Clipboard() bool {
 }
 
 func (c *Conn) ClipboardFits(text string) bool {
+	if c.apple != nil {
+		return c.apple.control.Clipboard.Send && len(text) <= maxText && utf8.ValidString(text)
+	}
 	if c.negotiated.KasmVNC {
 		return len(text) <= maxText && utf8.ValidString(text)
 	}
@@ -78,6 +110,15 @@ func (clip *clipboard) fits(text string) bool {
 }
 
 func (c *Conn) SetClipboard(text string) error {
+	if c.apple != nil {
+		if !c.ClipboardFits(text) {
+			return ErrClipboardUnsupported
+		}
+		if c.apple.control.Clipboard.UTF8 {
+			return c.send(control.ClipboardMessage(text))
+		}
+		// The peer advertised only ClientCutText. Use standard Latin-1.
+	}
 	if c.negotiated.KasmVNC {
 		return c.sendKasmClipboard(text)
 	}

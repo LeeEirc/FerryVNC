@@ -73,20 +73,30 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 	}
 	var lines []string
 	if status.AppleHighPerformance {
+		media := status.Media
 		audio := "未接收"
-		if status.AudioUnavailable {
+		playing := false
+		switch {
+		case media.Network.AudioStopped:
+			audio = "音频接收已停止"
+		case media.Network.AudioRetrying:
+			audio = "音频接收重试中"
+		case status.AudioUnavailable:
 			audio = "本机音频不可用"
-		} else if status.AudioPackets > 0 {
+		case media.AudioNegotiated && status.AudioPackets > 0:
 			audio = "AAC-ELD · 48 kHz 立体声"
-			if status.Media.Playback.Muted {
+			playing = !media.Playback.Muted && media.Playback.Volume() > 0
+			if media.Playback.Muted {
 				audio += " · 已静音"
 			} else {
-				audio += fmt.Sprintf(" · %d%%", status.Media.Playback.Volume())
+				audio += fmt.Sprintf(" · %d%%", media.Playback.Volume())
 			}
 		}
+		if n := media.Network.AudioRetries; n > 0 {
+			audio += fmt.Sprintf(" · 已重试 %d 次", n)
+		}
 		lines = append(lines, "HEVC 解码  "+videoDecoder, "声音  "+audio)
-		media := status.Media
-		if media.Sync.Delay > 0 && status.AudioPackets > 0 && !status.AudioUnavailable && !media.Playback.Muted && media.Playback.Volume() > 0 {
+		if playing && media.Sync.Delay > 0 {
 			clock := "RTP"
 			if media.Sync.SenderClock {
 				clock = "RTCP 发送时钟"
@@ -142,7 +152,9 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 		lines = append(lines, "H.264 解码  "+videoDecoder)
 	}
 	request := "请求"
-	if status.Requested.Preferred == video.H264 {
+	if status.H264Disabled {
+		lines = append(lines, "H.264  解码失败，本次连接已切回常规编码")
+	} else if status.Requested.Preferred == video.H264 {
 		if status.Preferred == video.H264.String() {
 			request = "备用编码"
 		} else {

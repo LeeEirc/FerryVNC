@@ -187,6 +187,11 @@ func (s *Session) continuousEnded() {
 func (s *Session) planVideo() videoBatch {
 	v := &s.video
 	b := videoBatch{replies: v.replies, quality: v.desired}
+	// A controller sample taken before a decoder failure can arrive after
+	// the full refresh. Never re-advertise video on this connection.
+	if b.quality.Preferred == video.H264 && s.conn.H264Disabled() {
+		b.quality.Preferred = video.Default
+	}
 	v.replies = nil
 	if v.selected != nil {
 		b.region = s.conn.ScreenRegion(v.selected.ID)
@@ -216,16 +221,16 @@ func (s *Session) planVideo() videoBatch {
 		b.probe = true
 		v.nextProbe = time.Now().Add(5 * time.Second)
 	}
-	if v.desired != v.sent {
+	if b.quality != v.sent {
 		b.change = true
-		leavingVideo := v.desired.Preferred != video.H264 && s.conn.PreferredEncoding(v.sent) == video.H264
-		if v.desired.JPEG >= 0 {
+		leavingVideo := b.quality.Preferred != video.H264 && s.conn.PreferredEncoding(v.sent) == video.H264
+		if b.quality.JPEG >= 0 {
 			v.repairsLeft = 0
 		} else if v.sent.JPEG >= 0 || leavingVideo {
 			v.repairsLeft = maxLosslessRepairs
 			v.covered = image.Rectangle{}
 		}
-		v.sent = v.desired
+		v.sent = b.quality
 	}
 	// Only request remaining lossy pixels once per outstanding area.
 	// Manual refresh and resize requests also cover these pixels.
@@ -286,7 +291,7 @@ type VideoStatus struct {
 	PendingJPEG                                   int
 	Continuous, SupportsContinuous, SupportsFence bool
 	CanPush                                       bool
-	H264Supported, H264Known                      bool
+	H264Supported, H264Known, H264Disabled        bool
 	HasFenceRTT                                   bool
 	FenceRTT, Interval                            time.Duration
 }
@@ -294,12 +299,13 @@ type VideoStatus struct {
 // CanTryH264 allows a bounded trial on peers that do not publish a list.
 // The server may encode the whole desktop even for a small dirty region.
 func (v VideoStatus) CanTryH264(size image.Point) bool {
-	return !v.AppleHighPerformance && (!v.H264Known || v.H264Supported) && h264.ValidSize(size.X, size.Y) && h264.Available()
+	return !v.AppleHighPerformance && !v.H264Disabled && (!v.H264Known || v.H264Supported) && h264.ValidSize(size.X, size.Y) && h264.Available()
 }
 
 func (s *Session) VideoStatus() VideoStatus {
 	status := VideoStatus{FrameStats: s.conn.FrameStats(), KasmVNC: s.conn.Negotiated().KasmVNC}
 	status.H264Supported, status.H264Known = s.conn.H264Support()
+	status.H264Disabled = s.conn.H264Disabled()
 	status.AppleHighPerformance = s.conn.Negotiated().AppleHighPerformance()
 	status.AppleFallback = s.appleFallback
 	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()

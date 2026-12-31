@@ -21,7 +21,7 @@ const encodingSupportedEncodings = -131070 // LibVNCServer, 0xfffe0002
 // stronger evidence than a server banner or a desktop name, neither of
 // which grants any additional protocol or authentication capabilities.
 func (c *Conn) PreferredEncoding(q EncodingQuality) video.Codec {
-	if q.Preferred == video.H264 && !h264.Available() {
+	if q.Preferred == video.H264 && (c.H264Disabled() || !h264.Available()) {
 		q.Preferred = video.Default
 	}
 	switch {
@@ -134,6 +134,9 @@ func (c *Conn) SetEncodingQuality(q EncodingQuality) error {
 	}
 	c.tx.Lock()
 	defer c.tx.Unlock()
+	if q.Preferred == video.H264 && c.H264Disabled() {
+		q.Preferred = video.Default
+	}
 	if err := c.sendLocked(c.appendEncodings(nil, q, false)); err != nil {
 		return err
 	}

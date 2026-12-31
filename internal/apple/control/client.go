@@ -30,8 +30,13 @@ type Client struct {
 	// ReadMedia. A nil list clears stale screen crops on a new canvas or
 	// when the server does not provide usable screen bounds.
 	OnLayout func(width, height int, screens []Screen) error
+	// OnClipboard runs on the control reader. Manual fetches return
+	// directly to their caller and never publish an automatic update.
+	OnClipboard func(text string)
+	Clipboard   ClipboardCapabilities
 
 	wire         records
+	pasteboard   pasteboard
 	remaining    int
 	viewOnly     bool
 	announcement []byte
@@ -162,11 +167,15 @@ func (c *Client) initialize() error {
 	// supported-command mask before the desktop name.
 	if len(name) >= 22 && name[0] == 0 && name[1] == 0 {
 		flags := binary.BigEndian.Uint32(name[2:])
-		if flags&0x10 != 0 && name[6+0x1c/8]&(0x80>>(0x1c%8)) == 0 {
-			return ErrUnsupported
-		}
 		if flags&2 == 0 {
 			c.viewOnly = true
+		}
+		if flags&0x10 != 0 {
+			supports := func(cmd byte) bool { return name[6+cmd/8]&(0x80>>(cmd%8)) != 0 }
+			if !supports(0x1c) {
+				return ErrUnsupported
+			}
+			c.Clipboard = clipboardCapabilities(supports, c.viewOnly)
 		}
 		name = name[22:]
 	}
@@ -215,7 +224,7 @@ func (c *Client) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if c.viewOnly && (p[0] == 4 || p[0] == 5 || p[0] == 6) {
+	if c.viewOnly && (p[0] == 4 || p[0] == 5 || p[0] == 6 || p[0] == 0x1f) {
 		return len(p), nil
 	}
 	if p[0] == 5 && len(p) == 6 {

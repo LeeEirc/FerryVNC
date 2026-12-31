@@ -1,9 +1,11 @@
 package desktop
 
 import (
+	"context"
 	"strings"
 	"time"
 
+	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -27,9 +29,11 @@ const maxAutoClipboard = 32 << 10
 // These effects belong to the session. Closing the menu must not cancel a
 // pending receive or start a second clipboard poll on the next open.
 type desktopClipboard struct {
-	enabled, paused, multiple, conflict func() bool
-	waiting                             *core.Signal[bool]
-	send, receive, cancel, toggle       func()
+	caps                                   rfb.ClipboardCapabilities
+	enabled, paused, multiple, conflict    func() bool
+	waiting                                *core.Signal[bool]
+	prepared                               *core.Signal[string]
+	send, receive, cancel, toggle, confirm func()
 }
 
 const clipboardWindowHint = "多窗口请手动收发文本，最小化其他会话后可重新开启自动同步"
@@ -52,6 +56,7 @@ func (v *viewer) clipboardConflict() bool {
 }
 
 func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *core.Signal[string]) desktopClipboard {
+	caps := s.ClipboardCapabilities()
 	var owner *core.Signal[*viewer]
 	if v.center != nil {
 		owner = v.center.clipboardOwner
@@ -68,6 +73,11 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		}
 	})
 	waiting := core.NewSignal(cx, false)
+	prepared := core.NewSignal(cx, "")
+	stopWaiting := func() {
+		waiting.Set(false)
+		prepared.Set("")
+	}
 	manualCopies := core.NewSignal(cx, 0)
 	life := cx.Context()
 	active := func() bool {
@@ -92,8 +102,8 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		generation++
 	})
 	send := func() {
-		waiting.Set(false)
-		if !active() {
+		stopWaiting()
+		if !active() || !caps.Send {
 			return
 		}
 		started := generation
@@ -123,11 +133,17 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		feedback.Set("已复制到本机剪贴板")
 	}
 	cancel := func() {
-		waiting.Set(false)
+		stopWaiting()
 		feedback.Set("已取消接收")
 	}
+	confirm := func() {
+		if value := prepared.Get(); value != "" && waiting.Get() && !paused() {
+			stopWaiting()
+			copyRemote(value)
+		}
+	}
 	receive := func() {
-		if !active() {
+		if !active() || !caps.Receive {
 			return
 		}
 		if waiting.Get() {
@@ -135,6 +151,12 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 			return
 		}
 		v.refreshPeers()
+		if caps.Pull {
+			// A cached snapshot may predate the last pause. Always request
+			// fresh text, even if automatic updates are also enabled.
+			waiting.Set(true)
+			return
+		}
 		value, revision := s.ClipboardSnapshot()
 		switch {
 		case value != "":
@@ -153,7 +175,10 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		}
 	}
 	toggle := func() {
-		waiting.Set(false)
+		if !caps.Auto {
+			return
+		}
+		stopWaiting()
 		v.refreshPeers()
 		switch {
 		case enabled():
@@ -173,8 +198,43 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 			}
 		}
 	}
+	if caps.Pull && caps.Auto {
+		monitor := core.NewMemo(cx, func() bool {
+			return enabled() && !paused() && !conflict() && !waiting.Get() && v.peerStatus().epoch == epoch
+		})
+		cx.Effect(func() {
+			if monitor.Get() {
+				if err := s.SetClipboardMonitoring(true); err != nil {
+					owner.Set(nil)
+					feedback.Set("无法开启剪贴板同步")
+					return
+				}
+				cx.Cleanup(func() { s.SetClipboardMonitoring(false) })
+			}
+		})
+	}
 	const formPaused = "设备面板打开期间，已暂停自动同步"
 	cx.Effect(func() {
+		if caps.Pull && waiting.Get() {
+			if paused() {
+				cancel()
+				return
+			}
+			if prepared.Get() != "" {
+				return
+			}
+			fetchClipboard(cx, s.FetchClipboard, func() bool {
+				return waiting.Get() && !paused()
+			}, prepared.Set, func(value, message string) {
+				stopWaiting()
+				if value != "" {
+					copyRemote(value)
+				} else {
+					feedback.Set(message)
+				}
+			})
+			return
+		}
 		if !enabled() && !waiting.Get() {
 			return
 		}
@@ -239,9 +299,50 @@ func (v *viewer) clipboardActions(cx *core.Scope, s *session.Session, feedback *
 		}
 	})
 	return desktopClipboard{
+		caps:    caps,
 		enabled: enabled, paused: paused, multiple: v.multipleSessions, conflict: conflict,
-		waiting: waiting, send: send, receive: receive, cancel: cancel, toggle: toggle,
+		waiting: waiting, prepared: prepared, send: send, receive: receive, cancel: cancel, toggle: toggle, confirm: confirm,
 	}
+}
+
+// The effect lifetime covers the menu closing but ends on cancellation,
+// focus loss or disconnect. Never replace a newer local copy with a late reply.
+func fetchClipboard(cx *core.Scope, fetch func(context.Context) (string, error), active func() bool, prepare func(string), finish func(string, string)) {
+	life := cx.Context()
+	current := func() bool { return life.Err() == nil && active() }
+	cx.ClipboardChangeCount(func(initial int64) {
+		if !current() {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(life, 5*time.Second)
+			defer cancel()
+			value, err := fetch(ctx)
+			cx.Post(func() {
+				if !current() {
+					return
+				}
+				if err != nil {
+					finish("", "无法接收远端剪贴板文本")
+					return
+				}
+				cx.ClipboardChangeCount(func(n int64) {
+					switch {
+					case !current():
+						return
+					case value == "":
+						finish("", "远端剪贴板没有可接收的文本")
+					case initial < 0 || initial != n:
+						// Some Linux hosts cannot report a clipboard sequence.
+						// Ask for a fresh gesture instead of reading local data.
+						prepare(value)
+					default:
+						finish(value, "")
+					}
+				})
+			})
+		}()
+	})
 }
 
 func waitForClipboard(cx *core.Scope, s *session.Session, deadline time.Time, active func() bool, finish func(value, message string)) {

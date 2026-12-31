@@ -26,6 +26,8 @@ type Receiver struct {
 	generation uint64
 	ready      chan struct{}
 	done       chan struct{}
+	recovery   *time.Timer
+	failure    error // immutable once done closes
 	running    bool
 	authFailed atomic.Bool
 	network    network
@@ -150,7 +152,7 @@ func (r *Receiver) Offer() ([]byte, error) {
 	return r.start(r.peer.Port, r.peer.Port+1)
 }
 
-func (r *Receiver) dial(port, localPort int) (*net.UDPConn, error) {
+func (r *Receiver) dial(port, localPort int) (net.Conn, error) {
 	local := &net.UDPAddr{IP: r.local.IP, Zone: r.local.Zone, Port: localPort}
 	peer := &net.UDPAddr{IP: r.peer.IP, Zone: r.peer.Zone, Port: port}
 	conn, err := net.DialUDP("udp", local, peer)
@@ -160,10 +162,11 @@ func (r *Receiver) dial(port, localPort int) (*net.UDPConn, error) {
 		local.Port = 0
 		conn, err = net.DialUDP("udp", local, peer)
 	}
-	if err == nil {
-		_ = conn.SetReadBuffer(4 << 20)
+	if err != nil {
+		return nil, err
 	}
-	return conn, err
+	_ = conn.SetReadBuffer(4 << 20)
+	return conn, nil
 }
 
 func (r *Receiver) start(audio, video int) ([]byte, error) {
@@ -212,6 +215,9 @@ func (r *Receiver) start(audio, video int) ([]byte, error) {
 	r.generation++
 	s.generation = r.generation
 	r.current = s
+	if s.generation > 1 {
+		r.awaitPictureLocked(s)
+	}
 	// Prime both paths before the first keyframe. Some senders accept this
 	// early report only after processing the offer, so repeat on the answer.
 	s.video.report()
@@ -234,6 +240,56 @@ func (s *streams) close() {
 func (r *Receiver) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closeLocked()
+}
+
+const reconfigureTimeout = 5 * time.Second
+
+type reconfigureError struct{}
+
+func (reconfigureError) Error() string {
+	return "Apple 屏幕共享重新协商超时，未收到新画面"
+}
+func (reconfigureError) Unwrap() error { return context.DeadlineExceeded }
+
+// The initial handshake has its own deadline. After it succeeds, bound the
+// whole exchange, including coalesced resizes, until a new picture decodes.
+// The protocol has no offer IDs, so retrying an unanswered offer in place
+// could apply a late answer to the wrong sockets.
+func (r *Receiver) awaitPictureLocked(s *streams) {
+	s.video.awaitingPicture.Store(true)
+	if r.recovery != nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(reconfigureTimeout, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.recovery == timer {
+			r.failure = reconfigureError{}
+			r.closeLocked()
+		}
+	})
+	r.recovery = timer
+}
+
+// FrameReady acknowledges the first decoded picture on this stream. A late
+// callback from the previous decoder must not clear a new deadline.
+func (r *Receiver) FrameReady(generation uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.current; r.recovery != nil && s != nil && s.generation == generation && s.cfg.width != 0 {
+		s.video.awaitingPicture.Store(false)
+		r.recovery.Stop()
+		r.recovery = nil
+	}
+}
+
+func (r *Receiver) closeLocked() {
+	if r.recovery != nil {
+		r.recovery.Stop()
+		r.recovery = nil
+	}
 	select {
 	case <-r.done:
 		return
@@ -324,6 +380,9 @@ func (r *Receiver) Run(ctx context.Context, deliver func(*rtp.Packet, bool) erro
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if r.failure != nil {
+				return r.failure
+			}
 			return net.ErrClosed
 		case <-r.ready:
 		}
@@ -375,7 +434,8 @@ func (r *Receiver) play(ctx context.Context, s *streams, deliver func(*rtp.Packe
 
 	var wg sync.WaitGroup
 	if s.cfg.audioID != 0 {
-		wg.Go(func() { _ = s.audio.receive(true, func(p arrival) error { return deliver(p.Packet, true) }) })
+		defer r.network.setAudioState(false, false) // after both readers have exited
+		wg.Go(func() { r.receiveAudio(s, deliver) })
 	}
 	var readErr error
 	wg.Go(func() {

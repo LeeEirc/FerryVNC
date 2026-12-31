@@ -38,16 +38,17 @@ func (h *handshake) canUseApple() bool {
 }
 
 type appleDesktop struct {
-	control  *control.Client
-	media    *media.Receiver
-	stop     context.CancelFunc
-	workers  sync.WaitGroup
-	ready    chan struct{}
-	failed   chan error
-	player   *sound.Output
-	audio    *playout.Audio
-	clock    playout.Clock
-	playback atomic.Pointer[video.Playback]
+	control   *control.Client
+	media     *media.Receiver
+	stop      context.CancelFunc
+	workers   sync.WaitGroup
+	ready     chan struct{}
+	clipboard chan ClipboardEvent
+	failed    chan error
+	player    *sound.Output
+	audio     *playout.Audio
+	clock     playout.Clock
+	playback  atomic.Pointer[video.Playback]
 
 	// The TCP layout and matching UDP pictures can arrive in either order.
 	// These fields and the active screen list share Conn.display.
@@ -121,7 +122,8 @@ func (h *handshake) openApple() (*Conn, error) {
 	life, stop := context.WithCancel(context.Background())
 	a := &appleDesktop{
 		control: client, media: receiver, stop: stop,
-		ready: make(chan struct{}, 1), failed: make(chan error, 2), changed: make(chan struct{}, 1),
+		clipboard: make(chan ClipboardEvent, 1),
+		ready:     make(chan struct{}, 1), failed: make(chan error, 2), changed: make(chan struct{}, 1),
 	}
 	if audio {
 		a.player = sound.NewResilient()
@@ -131,6 +133,15 @@ func (h *handshake) openApple() (*Conn, error) {
 	c.setPlayback(h.cfg.Playback)
 	c.video.stats.Requested = EncodingQuality{Compression: 6, JPEG: -1}
 	client.OnLayout = c.appleLayout
+	client.OnClipboard = func(text string) {
+		// There is only one control reader. Keep the newest snapshot
+		// without blocking layout or media negotiation on UI consumption.
+		select {
+		case <-a.clipboard:
+		default:
+		}
+		a.clipboard <- ClipboardEvent{Text: text}
+	}
 	client.OnResize = func(w, h int) error {
 		offer, err := receiver.Resize(w, h)
 		if err != nil || len(offer) == 0 {
@@ -256,6 +267,8 @@ func (c *Conn) updateAppleLayout() {
 
 func (a *appleDesktop) receive(c *Conn) (Event, error) {
 	select {
+	case event := <-a.clipboard:
+		return event, nil
 	case <-a.changed:
 		c.display.RLock()
 		defer c.display.RUnlock()
@@ -280,6 +293,7 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		defer func() { cancel(); <-done; a.player.Close() }()
 	}
 	var format media.VideoFormat
+	var decoded uint64
 	var videoBytes uint64
 	var badFrames int
 	defer func() {
@@ -326,6 +340,10 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		}
 		if frame == nil {
 			return nil
+		}
+		if decoded != current.Generation {
+			a.media.FrameReady(current.Generation)
+			decoded = current.Generation
 		}
 		badFrames = 0
 		elapsed := time.Since(started)
@@ -376,10 +394,11 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 }
 
 type MediaStatus struct {
-	Network      media.NetworkStats
-	Sync         playout.Stats
-	AudioDropped uint64
-	Playback     video.Playback
+	Network         media.NetworkStats
+	Sync            playout.Stats
+	AudioNegotiated bool // current stream, unlike the lifetime packet count
+	AudioDropped    uint64
+	Playback        video.Playback
 }
 
 func (c *Conn) MediaStatus() MediaStatus {
@@ -389,6 +408,7 @@ func (c *Conn) MediaStatus() MediaStatus {
 	}
 	s := MediaStatus{Network: a.media.NetworkStats(), Sync: a.clock.Stats(time.Now()), Playback: *a.playback.Load()}
 	if a.audio != nil {
+		_, _, _, s.AudioNegotiated = a.media.Info()
 		s.AudioDropped = a.audio.Dropped()
 	}
 	return s
@@ -396,6 +416,9 @@ func (c *Conn) MediaStatus() MediaStatus {
 
 func (a *appleDesktop) schedule(p *rtp.Packet, audio bool, gen uint64, now time.Time) playout.Plan {
 	net := a.media.NetworkStats()
+	if !audio && (net.AudioRetrying || net.AudioStopped) {
+		return playout.Plan{}
+	}
 	sender, _ := a.media.SenderTime(audio, p.SSRC, p.Timestamp)
 	return a.clock.Schedule(playout.Sample{Seq: p.SequenceNumber, Audio: audio, Stamp: p.Timestamp, SSRC: p.SSRC, Generation: gen, Arrival: now, Sender: sender,
 		VideoRate: net.VideoClockRate, Jitter: net.VideoJitter, Degraded: net.Degraded})

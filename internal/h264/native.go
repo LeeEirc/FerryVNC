@@ -190,6 +190,11 @@ func (d *decoder) convert(dst []byte) error {
 	} else if d.parser == 0 && (f.format == l.yuv444 || f.format == l.yuvj444) {
 		format = l.yuv444
 	} else if f.format != l.yuv420 && f.format != l.yuvj420 {
+		if d.parser != 0 {
+			// Valid AVC picture, but this decoder cannot convert its
+			// pixel format (e.g. 4:4:4 or 10-bit) for the framebuffer.
+			return ErrUnavailable
+		}
 		return errFrame
 	}
 	var space, colourRange int64

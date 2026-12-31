@@ -156,6 +156,7 @@ func (c *Conn) update() error {
 	var pipelined bool
 	var skipCopies bool
 	var startedPixels bool
+	wasDisabled := c.H264Disabled()
 	defer c.batch.finish()
 	c.input.measuring = !c.filesOnly
 	c.input.bytes = 1 + uint64(c.r.Buffered()) // include the message type
@@ -298,6 +299,10 @@ func (c *Conn) update() error {
 				if err := c.readH264(rect, videoLength, videoScreen); err != nil {
 					return err
 				}
+				if c.H264Disabled() {
+					skipCopies = true // Later copies can depend on the missing pixels.
+					continue
+				}
 			default:
 				if err := c.flushJPEG(); err != nil {
 					return err
@@ -344,14 +349,21 @@ func (c *Conn) update() error {
 			Rects: damage, Lossy: images.Union(c.lossyVideo.bounds()), LossyImages: images,
 		})
 	}
-	// A new framebuffer has no valid base for incremental updates.
+	// After a local decoder failure replace the incremental base once.
+	// The session writer coalesces SetEncodings and the full request.
+	fallback := !wasDisabled && c.H264Disabled()
 	if !c.filesOnly && c.queueUpdate != nil {
-		if !pipelined || resized {
-			c.queueUpdate(resized)
+		if !pipelined || resized || fallback {
+			c.queueUpdate(resized || fallback)
 		}
 		return nil
 	}
-	if resized {
+	if fallback {
+		if err := c.SetEncodingQuality(c.FrameStats().Requested); err != nil {
+			return err
+		}
+	}
+	if resized || fallback {
 		return c.Refresh()
 	}
 	return c.RequestChanges()
