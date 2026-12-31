@@ -20,6 +20,7 @@ type monitorWindows struct {
 	cx       *core.Scope
 	session  *session.Session
 	profile  app.Profile
+	ready    func() bool
 	layout   *core.Signal[[]rfb.Screen]
 	primary  *core.Signal[*uint32]
 	feedback *core.Signal[string]
@@ -37,7 +38,7 @@ type monitorWindow struct {
 }
 
 func (v *viewer) newMonitorWindows(cx *core.Scope, s *session.Session, p app.Profile, screens screenControls, feedback *core.Signal[string]) *monitorWindows {
-	m := &monitorWindows{cx: cx, session: s, profile: p, layout: screens.screens, primary: screens.monitorID,
+	m := &monitorWindows{cx: cx, session: s, profile: p, ready: v.ready, layout: screens.screens, primary: screens.monitorID,
 		feedback: feedback, open: v.detached}
 	cx.Cleanup(func() { m.open.Set(nil) })
 	core.WatchFunc(cx, screens.screens.Get, slices.Equal[[]rfb.Screen], func(layout []rfb.Screen) {
@@ -181,7 +182,7 @@ func (m *monitorWindows) content(cx *core.Scope, win *monitorWindow) core.Node {
 	original := core.NewSignal(cx, false)
 	win.viewport = newDesktopViewport(cx, m.session, area, original, region, m.profile.ViewOnly, func() bool {
 		r := region()
-		return r.Empty() || win.viewport.input.geometry().Region != r
+		return !m.ready() || r.Empty() || win.viewport.input.geometry().Region != r
 	})
 	view := win.viewport
 	tools := func() core.View {

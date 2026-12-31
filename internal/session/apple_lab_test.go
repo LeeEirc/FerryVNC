@@ -120,8 +120,10 @@ func TestAppleScreenSharingLab(t *testing.T) {
 	} else {
 		s.Pointer(11, 12, 0)
 	}
-	if err := s.Refresh(); err != nil {
-		t.Fatal(err)
+	if mode != "loss" { // Recovery must be driven entirely by automatic feedback.
+		if err := s.Refresh(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	switch mode {
 	case "clipboard":
@@ -294,6 +296,15 @@ func TestAppleScreenSharingLab(t *testing.T) {
 			}
 			if st.Updates < frames {
 				continue
+			}
+			if mode == "loss" {
+				// The sender ignores the first request after the gap. By now
+				// another report interval has elapsed since recovery.
+				n := st.Media.Network
+				if n.VideoLost != 1 || n.VideoNACKs != 1 || n.VideoKeyframes != 3 {
+					t.Fatalf("expected startup, loss and retry requests, then silence: %+v", n)
+				}
+				t.Logf("automatic recovery after a lost P picture and ignored request: %+v", n)
 			}
 			codec, _ := st.Encodings()
 			if codec != "HEVC" || st.Preferred != "HEVC" {

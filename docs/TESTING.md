@@ -101,6 +101,7 @@ swipt=/path/to/swipt
 CGO_ENABLED=0 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 GOFLAGS=-race FERRY_LAB_LONG=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 CGO_ENABLED=0 FERRY_LAB_RECOVERY=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
+CGO_ENABLED=0 FERRY_LAB_LOSS=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 CGO_ENABLED=0 FERRY_LAB_MOTION=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
 FERRY_LAB_UI=1 scripts/apple-lab/run.sh "$swipt"
 CGO_ENABLED=0 FERRY_LAB_DUAL=1 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 scripts/apple-lab/run.sh "$swipt"
@@ -115,6 +116,14 @@ go tool nsgo test -target macos -count=1 -run '^Test(IndependentMonitor.*|Monito
 - `clipboard` 发送中文和表情，主动获取不同的回复，订阅远端变更，再取消订阅并手动读取。
 - `resize` 从带音轨的 128 × 64 红色画面切换到无音轨的 96 × 64 蓝色画面。确认音轨状态随协商更新，此后停止推帧，静止超过 5 秒仍保持连接。
 - `resize-timeout` 和 `resize-no-frame` 分别模拟重新协商未收到答复和答复后没有视频。断言超时可被重连策略识别，未开启自动重连时不复用连接参数。启用后按规定等待并重新连接，验证收到加密 HEVC 画面。后一种场景还检查是否多次请求关键帧。
+
+`FERRY_LAB_LOSS=1` 单独验证 HEVC 丢包恢复。对端发出首帧后丢弃第一个 P 帧，忽略第一次补救请求，继续发送依赖前帧的画面，直到收到第二次请求才补发关键帧。客户端全程不手动刷新。测试检查解码帧数、像素和反馈计数，确保画面恢复后不再周期性请求关键帧。生成测试码流需要带 libx265 的 FFmpeg。
+
+两个回归用例也可在没有独立对端的情况下运行。`TestKeyframeRetryAfterLoss` 使用虚拟时钟检查限频、重试、旧解码器回调和手动刷新。`TestIndependentMonitorFirstFrame` 通过回环 RFB 仅发送双屏布局，在独立副窗口点击并按键，检查首帧前无输入消息、显示像素后同一窗口能正常发送点击和按键。
+
+```sh
+go test -count=5 -run '^Test(KeyframeRetryAfterLoss|IndependentMonitorFirstFrame)$' ./internal/apple/media ./internal/ui/desktop
+```
 
 以下回归可单独执行。下载和画面设置用例需要可加载的 FFmpeg，请检查日志中的跳过项。模拟的 UltraVNC 对端在下载期间分别发送真实 H.264 4:4:4 帧和超出宽度限制的桌面更新。两个用例都检查原连接能否正确处理在途视频、收齐文件并显示常规编码画面。显卡丢失和 KasmVNC 回退使用模拟解码器。
 
@@ -138,6 +147,8 @@ go test -race -count=5 -run 'Test(PendingMediaPorts|PendingPortDeadline|AudioRec
 macOS 另用真实 AVC 码流验证从 3840 × 2160 切换至 4096 × 2160。仅重置新区域时保留的旧参考帧使总面积超限，连接回退到常规编码。重置全部上下文时可以继续解码 H.264。切换至 7680 × 4320 时也能回退并保持连接。
 
 macOS arm64 和 Windows x64 还用 TCP 回环模拟了初始桌面为 7680 × 4320 的会话。客户端先请求 Tight，收到 3840 × 2160 的分辨率更新后在同一连接上改为请求 H.264。两端各运行两轮，均正确解码 4K 测试帧，左上、中心和右下的像素校验通过。
+
+2026-12-31 的丢包与分窗复测中，macOS arm64 使用 VideoToolbox，Windows Server 2019 x64（tinkertest）使用 FFmpeg 软件解码。两端各连续三轮通过 `loss`，每轮仅发出启动、丢包补救和重试共三次关键帧请求，解出 45 帧，末帧 8,192 个像素全部符合预期。两端原生副窗口在等待首帧时均未发送键鼠消息，显示画面后点击和输入正常。另用 Windows 安装包对应的主程序连接回环对端，确认恢复后停止重试，双屏会话也能正常关闭。此次未连接实体 Mac 的内置屏幕共享服务。
 
 ## 首帧与会话内画面设置
 

@@ -65,6 +65,13 @@ func (s *stream) sendLocked(packets ...rtcp.Packet) error {
 	return err
 }
 
+// Keep retrying on the report cadence even if this PLI is rate-limited
+// or lost. A manual refresh remains a one-shot request.
+func (s *stream) pictureLost() {
+	s.awaitingPicture.Store(true)
+	_ = s.requestKeyframe()
+}
+
 func (s *stream) requestKeyframe() error {
 	s.tx.Lock()
 	defer s.tx.Unlock()

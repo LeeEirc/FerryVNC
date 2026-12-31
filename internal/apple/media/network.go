@@ -126,7 +126,7 @@ func (s *stream) abandon(count uint16) {
 	window := n.stats.RepairWindow
 	n.stats.RepairWindow = min(maxRepair, window+window/2)
 	n.mu.Unlock()
-	_ = s.requestKeyframe()
+	s.pictureLost()
 }
 
 // SenderTime estimates the capture time on the sender's clock for an RTP

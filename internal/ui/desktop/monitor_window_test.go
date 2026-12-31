@@ -71,6 +71,36 @@ func near(value uint32, want byte) bool {
 	return d >= -5 && d <= 5
 }
 
+func TestIndependentMonitorFirstFrame(t *testing.T) {
+	a, p := monitorLogin(t, false)
+	sendLayout(p, 0, 0, 4, 2, 7, 0)
+	second := splitMonitor(t, a)
+	// The layout allocates a correctly sized canvas before any pixels arrive.
+	a.WaitUntil(3*time.Second, func() bool {
+		return screenPixel(second.Find("id:canvas"), image.Pt(2, 2), 0, 0)
+	})
+	a.WaitFor("id:first-frame", 3*time.Second)
+	size := second.Find("id:canvas").Frame.Size
+	pos := core.Point{X: size.Width/2 - 15, Y: size.Height/2 - 15}
+	clickAndType := func() {
+		second.MouseDownAt("id:canvas", pos, core.MouseButtonLeft)
+		second.MouseUpAt("id:canvas", pos, core.MouseButtonLeft)
+		second.KeyDown("b")
+		second.KeyUp("b")
+	}
+	clickAndType()
+	// The next update request must not be preceded by any input.
+	p.Send([]byte{0, 0, 0, 1, 0, 3, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 90, 0, 0, 0})
+	p.Want([]byte{3, 1, 0, 0, 0, 0, 0, 4, 0, 2})
+	a.WaitForGone("id:first-frame", 3*time.Second)
+	a.WaitUntil(3*time.Second, func() bool {
+		return screenPixel(second.Find("id:canvas"), image.Pt(2, 2), 0, 90)
+	})
+	clickAndType()
+	p.Want([]byte{5, 1, 0, 2, 0, 0, 5, 0, 0, 2, 0, 0})
+	p.Want([]byte{4, 1, 0, 0, 0, 0, 0, 'b', 4, 0, 0, 0, 0, 0, 0, 'b'})
+}
+
 func TestIndependentMonitorWindows(t *testing.T) {
 	a, p := monitorLogin(t, false)
 	sendLayout(p, 0, 0, 4, 2, 7, 0)

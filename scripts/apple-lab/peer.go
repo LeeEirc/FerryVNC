@@ -212,7 +212,11 @@ func (p peer) OpenVideo(ctx context.Context, req media.ServerVideoRequest) (medi
 		}
 		p.width = 96
 	}
-	return &video{source: source{paused: paused, freeze: freeze, impaired: os.Getenv("FERRY_LAB_MODE") == "impaired", ssrc: 1234, pt: 100, pace: time.Second / 30, ticks: media.VideoClockRate / 30, frames: p.pictures}, rx: req.ClientSSRC, width: p.width, height: p.height}, nil
+	v := &video{source: source{paused: paused, freeze: freeze, impaired: p.lab.mode == "impaired", ssrc: 1234, pt: 100, pace: time.Second / 30, ticks: media.VideoClockRate / 30, frames: p.pictures}, rx: req.ClientSSRC, width: p.width, height: p.height}
+	if p.lab.mode == "loss" {
+		v.keyframeRequests = new(atomic.Int32)
+	}
+	return v, nil
 }
 func (p peer) OpenAudio() (media.ServerAudioSource, error) {
 	if len(p.sound) == 0 || p.lab.mode == "resize" && p.lab.resized.Load() {
@@ -222,17 +226,19 @@ func (p peer) OpenAudio() (media.ServerAudioSource, error) {
 }
 
 type source struct {
-	paused, freeze bool
-	impaired       bool
-	held           media.ServerPacket
-	releaseAt      uint16
-	ssrc, ticks    uint32
-	pt             byte
-	seq            uint16
-	pace           time.Duration
-	frames         [][][]byte
-	frame, index   int
-	next           time.Time
+	paused, freeze   bool
+	impaired         bool
+	keyframeRequests *atomic.Int32
+	resumeAt         int
+	held             media.ServerPacket
+	releaseAt        uint16
+	ssrc, ticks      uint32
+	pt               byte
+	seq              uint16
+	pace             time.Duration
+	frames           [][][]byte
+	frame, index     int
+	next             time.Time
 }
 type video struct {
 	source
@@ -244,7 +250,12 @@ type audio struct{ source }
 func (v *video) Info() media.ServerVideoInfo {
 	return media.ServerVideoInfo{SSRC: v.ssrc, ReceiverSSRC: v.rx, Width: v.width, Height: v.height, FrameRate: 30, TilesPerFrame: 1, PixelFormat: media.PixelFormat444VideoRange}
 }
-func (v *video) RequestKeyFrame() error { return nil }
+func (v *video) RequestKeyFrame() error {
+	if v.keyframeRequests != nil {
+		log.Printf("Keyframe request %d", v.keyframeRequests.Add(1))
+	}
+	return nil
+}
 func (a *audio) Info() media.ServerAudioInfo {
 	return media.ServerAudioInfo{SSRC: a.ssrc, ReceiverSSRC: 2346}
 }
@@ -309,7 +320,24 @@ func (s *source) read(ctx context.Context, dst []media.ServerPacket) (int, error
 		case <-time.After(time.Until(s.next)):
 		}
 	}
-	frame := s.frames[s.frame%len(s.frames)]
+	i := s.frame % len(s.frames)
+	if s.keyframeRequests != nil && s.frame > 0 {
+		// Drop the first single-packet P picture. Withhold the next IDR
+		// until a retry, as if the first feedback datagram was lost too.
+		if s.frame == 1 {
+			s.seq++
+			s.frame++
+		}
+		i = min(s.frame, len(s.frames)-1)
+		// Count startup separately even if its request was delivered late.
+		if s.keyframeRequests.Load() >= 3 {
+			if s.resumeAt == 0 {
+				s.resumeAt = s.frame
+			}
+			i = (s.frame - s.resumeAt) % len(s.frames)
+		}
+	}
+	frame := s.frames[i]
 	payload := frame[s.index]
 	s.seq++
 	b := buf.NewSize(12 + len(payload) + media.ServerRearHeadroom)
@@ -361,7 +389,14 @@ func main() {
 	mode := os.Getenv("FERRY_LAB_MODE")
 	p := peer{width: 128, height: 64, dual: mode == "dual", lab: &labState{mode: mode}}
 	nals := readNALs(os.Args[1])
-	if mode == "motion" {
+	if mode == "loss" {
+		p.pictures = packetize(nals)
+		for _, frame := range p.pictures[1:] {
+			if len(frame) != 1 || frame[0][0]>>1&63 >= 16 {
+				log.Fatal("expected single-packet delta pictures")
+			}
+		}
+	} else if mode == "motion" {
 		p.width, p.height = 1920, 1080
 		p.pictures = packetize(nals)
 	} else {

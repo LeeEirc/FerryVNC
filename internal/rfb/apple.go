@@ -293,7 +293,6 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		defer func() { cancel(); <-done; a.player.Close() }()
 	}
 	var format media.VideoFormat
-	var decoded uint64
 	var videoBytes uint64
 	var badFrames int
 	defer func() {
@@ -331,7 +330,7 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		}
 		frame, err := dec.Push(pkt)
 		if err != nil {
-			_ = a.media.RequestKeyframe()
+			a.media.FrameLost(current.Generation)
 			badFrames++
 			if badFrames >= 30 {
 				return err
@@ -341,10 +340,7 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		if frame == nil {
 			return nil
 		}
-		if decoded != current.Generation {
-			a.media.FrameReady(current.Generation)
-			decoded = current.Generation
-		}
+		a.media.FrameReady(current.Generation)
 		badFrames = 0
 		elapsed := time.Since(started)
 		if a.audio != nil {

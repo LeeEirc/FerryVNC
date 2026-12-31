@@ -90,14 +90,21 @@ elif [[ ${FERRY_LAB_RECOVERY:-} == 1 ]]; then
         -f hevc "$FERRY_LAB_RESIZED"
 elif [[ ${FERRY_LAB_IMPAIRED:-} == 1 ]];then
     modes=(impaired)
-elif [[ ${FERRY_LAB_MOTION:-} == 1 ]]; then
-    modes=(motion)
-    clip="$tmp/motion.hevc"
-    # A central patch changes colour every half second over a moving pattern.
-    ffmpeg -v error -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -frames:v 60 \
-        -vf "drawbox=880:460:160:160:red:t=fill,drawbox=880:460:160:160:blue:t=fill:enable='gte(mod(n,30),15)'" \
+elif [[ ${FERRY_LAB_LOSS:-} == 1 || ${FERRY_LAB_MOTION:-} == 1 ]]; then
+    if [[ ${FERRY_LAB_LOSS:-} == 1 ]]; then
+        modes=(loss)
+        pattern='color=red:size=128x64:rate=30'
+        keyint=300
+    else
+        modes=(motion)
+        # A central patch changes colour every half second over a moving pattern.
+        pattern="testsrc2=size=1920x1080:rate=30,drawbox=880:460:160:160:red:t=fill,drawbox=880:460:160:160:blue:t=fill:enable='gte(mod(n,30),15)'"
+        keyint=30
+    fi
+    clip="$tmp/${modes[0]}.hevc"
+    ffmpeg -v error -f lavfi -i "$pattern" -frames:v 60 \
         -pix_fmt yuv444p -c:v libx265 -tune zerolatency -preset ultrafast \
-        -x265-params 'aud=1:keyint=30:repeat-headers=1:pools=4:frame-threads=1:info=0:log-level=error' \
+        -x265-params "aud=1:keyint=$keyint:repeat-headers=1:pools=4:frame-threads=1:info=0:log-level=error" \
         -f hevc "$clip"
 fi
 for mode in "${modes[@]}"; do
@@ -128,6 +135,8 @@ for mode in "${modes[@]}"; do
         grep -F 'Input rfb.ViewerPointer' "$tmp/$mode.log"
         if [[ "$mode" == clipboard ]]; then
             grep -F 'Input rfb.ViewerClipboard' "$tmp/$mode.log"
+        elif [[ "$mode" == loss ]]; then
+            grep -F 'Keyframe request 3' "$tmp/$mode.log"
         elif [[ "$mode" == resize* ]]; then
             grep -F 'Reconfiguring media' "$tmp/$mode.log"
         fi

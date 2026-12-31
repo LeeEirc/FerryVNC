@@ -282,13 +282,30 @@ func (r *Receiver) awaitPictureLocked(s *streams) {
 	r.recovery = timer
 }
 
-// FrameReady acknowledges the first decoded picture on this stream. A late
-// callback from the previous decoder must not clear a new deadline.
+// FrameLost also covers decoder errors without a transport gap. The reader
+// can be ahead of the decoder, so a queued pre-gap frame may have already
+// cleared the reader's request. Never start a resize deadline for packet loss.
+func (r *Receiver) FrameLost(generation uint64) {
+	r.mu.Lock()
+	s := r.current
+	active := s != nil && s.generation == generation && s.cfg.width != 0
+	r.mu.Unlock()
+	if active {
+		s.video.pictureLost()
+	}
+}
+
+// FrameReady ends keyframe retries on a decoded picture. A late callback
+// from the previous decoder must not clear a new stream's deadline.
 func (r *Receiver) FrameReady(generation uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s := r.current; r.recovery != nil && s != nil && s.generation == generation && s.cfg.width != 0 {
-		s.video.awaitingPicture.Store(false)
+	s := r.current
+	if s == nil || s.generation != generation || s.cfg.width == 0 {
+		return
+	}
+	s.video.awaitingPicture.Store(false)
+	if r.recovery != nil {
 		r.recovery.Stop()
 		r.recovery = nil
 	}
