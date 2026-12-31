@@ -17,6 +17,47 @@
 | 音频输出 | macOS 离线解出 480 帧双声道 PCM，只有左声道有测试信号。向默认设备送入静音帧，两轮均回收全部 8 个缓冲区 |
 | 媒体单测 | HEVC 4:2:0 和 4:4:4、四个分带共享参考帧、分片重组、序号回绕、NACK 补包、切换分辨率和密钥、丢弃未通过校验的媒体包 |
 
+### 分辨率与帧率的离线码率对照
+
+[带宽问答](QA.md)中的数据来自 FFmpeg 7.1 和 libx265。用 `testsrc2` 分别在 720p、1080p、1440p 和 2160p 下生成 4 秒动画，每种分辨率取 15、30、60 FPS。每秒一个关键帧，固定 CRF 24，不设码率上限。每组核对输出帧数，平均码率按输出字节数 × 8 ÷ 4 ÷ 1,000,000 换算成 Mbps。此测试只比较 HEVC 码流大小，未连接远端 Mac，也未经过 FerryVNC 的媒体协商或网络传输。
+
+以 1080p、30 FPS 为例，下面的命令输出 7,586,725 字节。把 `-vf 'loop=loop=-1:size=1:start=0'` 加在 `-frames:v` 前，重复编码第一帧，输出 684,823 字节。两者都编码了 120 帧。不同编码器版本和设置会影响结果。
+
+```sh
+size=1920x1080
+fps=30
+ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "testsrc2=size=${size}:rate=${fps}" \
+  -frames:v "$((fps * 4))" -pix_fmt yuv444p -c:v libx265 -tune zerolatency -preset ultrafast -crf 24 \
+  -x265-params "aud=1:keyint=${fps}:min-keyint=${fps}:scenecut=0:repeat-headers=1:pools=4:frame-threads=1:info=0:log-level=error" \
+  -f hevc pipe:1 | wc -c
+```
+
+### 播放控制、音画同步与弱网恢复
+
+2026-12-30，在 macOS arm64、Windows Server 2019 x64（tinkertest）和 Linux x64 上运行独立 Swipt 回环服务。Windows 使用 Go 1.27.5 和 NSGo 0.8.0 在目标机原生构建。三端原生窗口均操作了音量滑块、静音和硬解开关，核对会话状态并验证双屏分窗。标准 VNC 会话不显示音频菜单。
+
+| 场景 | 结果 |
+| --- | --- |
+| 乱序、延迟和持续丢包 | 三端均解出 315 帧，在第 55 次更新时观察到弱网状态，随后自动恢复。各记录 13 个未补回的包、1 个补回、1 个迟到和 14 次 NACK。补包等待峰值 100 ms，结束时 macOS 31.2 ms、Windows 28.8 ms、Linux 29.6 ms |
+| 同步时钟 | 三端均取得音视频共同的 RTCP 发送时钟。单测模拟 200 秒、±100 ppm 的时钟漂移，音频调度偏差在 3 ms 内。该值不含声卡和显示器延迟。未在远端 Mac 上测量实际口型同步 |
+| 1080p HEVC 动态画面 | 三端都解出红、蓝画面各 60 帧。从首帧到第 120 帧，macOS 为 3.90 秒、Windows 为 4.97 秒、Linux 为 3.96 秒 |
+| 硬解切换 | macOS 的 H.264 和 HEVC 在同一个解码器实例上均完成软件 → VideoToolbox → 软件 → VideoToolbox 切换。Windows 和 Linux 测试机没有可用的硬解设备，验证了软件回退 |
+| 音量与设备恢复 | macOS 读取系统音频队列的增益，核对 100% → 37% → 静音 → 37%。Linux 在虚拟输出录回的左声道均方根依次为 2606.63、1303.09、0、2606.63，对应 100%、50%、静音、100%，右声道始终为零。第 8 秒关闭隔离的 PulseAudio 服务，第 10 秒重启，10.06 秒恢复提交，15 秒累计提交 1,103 包 |
+| 无音频设备 | Windows 测试会话无默认音频输出。验证 AAC 离线解码、不可用提示、画面和输入，未实测实体音频设备切换。另在 Wine 11 模拟 WASAPI 默认输出变化和恢复。Windows 和 Linux 均启动打包后的应用，核对双屏协商和随包动态库 |
+
+准备好 FFmpeg 和本节开头指定的 Swipt 源码后，在 Apple 芯片 Mac 上执行以下命令即可复现弱网测试。
+
+```sh
+CGO_ENABLED=0 FERRY_LAB_FRAMEWORKS=build/ffmpeg/macos_arm64 \
+  FERRY_LAB_IMPAIRED=1 scripts/apple-lab/run.sh /path/to/swipt
+```
+
+在 macOS 上另用 `GOFLAGS=-race` 替换上述 `CGO_ENABLED=0` 运行弱网用例。收流过程中切到静音、50% 音量和软件解码，再恢复原设置。实际解出 315 帧，结束时使用 VideoToolbox，音频设备接收 1,085 包，未报告数据竞争。
+
+弱网判定使用连续的一秒采样窗口。连续两个窗口中视频未补回比例达到 2% 或抖动达到 20 ms 时进入弱网状态。连续四个窗口中未补回比例低于 0.5% 且抖动不超过 8 ms 时恢复。测试覆盖本地显示限帧和重新协商的请求参数，未测远端 Mac 的实际码率变化。
+
+Linux 的 `TestVirtualVolumeRecovery` 需在独立的 PulseAudio 虚拟输出上指定 `FERRY_TEST_VIRTUAL_RECOVERY=1`，从外部录制该输出并在第 8 秒停止、第 10 秒重启测试服务。当前会话音频计数统计成功提交给输出设备的包，无法据此判断实际发声时间。
+
 ### 三端音频与硬件解码
 
 2026-12-30，使用桌面测试包中的原生库复测。三台机器都运行独立 Swipt 回环服务，动态样本为 1920 × 1080、8 位 HEVC 4:4:4。下表耗时从首帧到第 120 帧，包含服务端限速、传输和客户端解码。三端的中心色块均为红、蓝各 60 帧，均通过单屏、双屏窗口和无首帧回退测试。
@@ -27,7 +68,7 @@
 | Windows Server 2019 x64 | 在 Windows 上用 Go 1.27.5 和 NSGo 0.8.0 构建。VMware 虚拟显卡未提供可用的 D3D11VA 解码，回退软件耗时 5.23 秒 | FDK-AAC 离线解码通过。WASAPI 未找到默认输出，界面提示本机音频不可用，画面与输入正常。另在 Wine 11 下通过 WASAPI 共享模式写入两轮 300 ms 静音 |
 | Linux x64 | Ubuntu 26.04 隔离环境没有 GPU 渲染节点，VA-API 回退软件耗时 4.04 秒。移走加速库后，独立软件库也能解码 H.264 和 HEVC | 动态会话接收 409 包。打包程序在 PulseAudio 建立 48 kHz 双声道流。另向虚拟输出投送 100 个左声道测试包，录回左声道有信号、右声道为零。关闭音频服务连接后仍能显示 45 帧并交互 |
 
-Windows 和 Linux 各自用包内 FDK-AAC 解出左声道与静音样本，每包 480 帧。会话中的音频包计数只代表已送入播放队列。未验证 Windows 实体音频设备、PipeWire 原生环境、D3D11VA 和 VA-API 的实体显卡解码，也未连接远端 Mac 的内置屏幕共享服务。Linux arm64 仅交叉编译。
+Windows 和 Linux 各自用包内 FDK-AAC 解出左声道与静音样本，每包 480 帧。上表记录的是加入设备恢复机制之前送入播放队列的包数。未验证 Windows 实体音频设备、PipeWire 原生环境、D3D11VA 和 VA-API 的实体显卡解码，也未连接远端 Mac 的内置屏幕共享服务。Linux arm64 仅交叉编译。
 
 在本机 Mac 对同一份 1080p 生成样本各解码两轮，每轮 120 帧，计算解码、下载和 BGRX 转换的单帧均值。HEVC 4:4:4 硬件约 6.0–7.0 ms，软件约 8.3–8.4 ms。H.264 Baseline 硬件约 2.8–2.9 ms，软件约 2.2 ms。另用临时测试在第 18 帧前关闭硬件解码器，H.264 和 HEVC 均切换到软件解码，余下帧的中心像素全部符合预期。长时间没有独立关键帧或缓存超出限制时，仍可能需要新的关键帧。
 

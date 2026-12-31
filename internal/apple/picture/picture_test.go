@@ -217,7 +217,8 @@ func TestHEVC(t *testing.T) {
 	if !h264.HEVCAvailable() {
 		t.Skip("no local HEVC decoder")
 	}
-	d, err := New(128, 256, 4, 100)
+	var preference h264.Preference
+	d, err := NewWithPreference(128, 256, 4, 100, &preference)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,8 +247,13 @@ func TestHEVC(t *testing.T) {
 	push(t, d, packet(100, 2, false, start...))
 	push(t, d, inter(3))
 	push(t, d, packet(100, 3, true, end...))
+	first := d.Backend()
+	preference.SetSoftware(true)
 	push(t, d, inter(1))
 	got := push(t, d, inter(2))
+	if d.Backend() != first {
+		t.Fatal("decoder changed between dependent strips")
+	}
 	if len(got) != 128*256*4 {
 		t.Fatalf("decoded size: %d", len(got))
 	}
@@ -259,6 +265,13 @@ func TestHEVC(t *testing.T) {
 				t.Fatalf("strip %d: unexpected BGR %v", strip, got[i:i+3])
 			}
 		}
+	}
+	// Start another independent picture with the same parameter sets.
+	push(t, d, packet(100, 4, true, ap...))
+	push(t, d, packet(100, 5, false, start...))
+	push(t, d, packet(100, 6, true, end...))
+	if d.Backend() != "FFmpeg" {
+		t.Fatal("software preference not applied at the next base IDR", d.Backend())
 	}
 }
 

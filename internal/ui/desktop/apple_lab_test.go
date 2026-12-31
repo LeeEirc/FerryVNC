@@ -107,4 +107,31 @@ func TestAppleSessionWindowLab(t *testing.T) {
 			a.Screenshot("apple-session")
 		}
 	})
+	pressDesktopAction(a, "session-audio")
+	a.WaitFor("id:session-volume", 2*time.Second)
+	a.Focus("id:session-volume-thumb")
+	a.KeyDown("left")
+	a.KeyUp("left")
+	a.Press("id:session-mute")
+	a.WaitUntil(3*time.Second, func() bool {
+		settings := s.VideoStatus().Media.Playback
+		return settings.Muted && settings.Volume() == 99
+	})
+	a.Press("id:close-audio")
+	pressDesktopAction(a, "session-audio")
+	if !a.Find("id:session-mute").Props.Checked || a.Find("id:session-level").Text != "99%" {
+		t.Fatal("volume lost when reopening dialog")
+	}
+	a.Press("id:session-mute")
+	a.Press("id:close-audio")
+	pressDesktopAction(a, "session-display")
+	if a.Exists("id:codec-raw") {
+		t.Fatal("advertised standard encoding during Apple media")
+	}
+	a.Press("id:session-hardware")
+	a.Press("id:apply-display")
+	a.WaitUntil(3*time.Second, func() bool {
+		settings := s.VideoStatus().Media.Playback
+		return settings.SoftwareOnly && !settings.Muted && settings.Volume() == 99
+	})
 }

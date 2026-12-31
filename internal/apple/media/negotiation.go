@@ -86,13 +86,17 @@ func videoDescription(ssrc uint32, w, h int) message {
 }
 
 func offerOptions(mode uint64, desc message) ([]byte, error) {
+	return offerTier(mode, desc, 60_000_000)
+}
+
+func offerTier(mode uint64, desc message, limit uint64) ([]byte, error) {
 	const app = "FerryVNC"
 	field := protowire.Number(5)
 	if mode == 8 {
 		field = 3
 	}
 	// Connection class 7, remote desktop. No microphone or camera offers.
-	bandwidth := message{}.number(1, 0).number(2, 60_000_000).number(3, 1<<18)
+	bandwidth := message{}.number(1, 0).number(2, limit).number(3, 1<<18)
 	blob := message{}.number(1, 1).number(2, 1).data(field, desc).data(6, []byte(app)).
 		number(8, 0).data(9, bandwidth).number(13, uint64(time.Now().UnixNano())).
 		number(14, 2).number(16, 0).number(18, 1)
@@ -120,7 +124,13 @@ func (s *streams) offer(w, h int, sound bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := offerOptions(7, videoDescription(s.video.id, w, h))
+	// Only adjust an already necessary media offer. The peer chooses its
+	// actual encoding rate and may ignore the requested upper bound.
+	limit, flags := uint64(60_000_000), uint32(1|4)
+	if s.constrained {
+		limit, flags = 15_000_000, 4 // retain local cursor, withdraw 60 FPS
+	}
+	v, err := offerTier(7, videoDescription(s.video.id, w, h), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +144,7 @@ func (s *streams) offer(w, h int, sound bool) ([]byte, error) {
 	binary.BigEndian.PutUint16(b[2:], uint16(size-4))
 	binary.BigEndian.PutUint16(b[4:], 3)
 	// The flags on the wire follow the same network order as the lengths.
-	// Advertise 60 FPS for the sole video stream and a local cursor.
-	binary.BigEndian.PutUint32(b[6:], 1|4)
+	binary.BigEndian.PutUint32(b[6:], flags)
 	binary.BigEndian.PutUint16(b[10:], uint16(len(a)))
 	binary.BigEndian.PutUint16(b[12:], uint16(len(v)))
 	id := uuid()

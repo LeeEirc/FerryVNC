@@ -16,12 +16,13 @@ func Backend(d Decoder) string {
 // from the last independently decodable access unit, without running two
 // decoders in steady state. Stop retaining history for unbounded GOPs.
 type accelerated struct {
-	current  Decoder
-	software func() (Decoder, error)
-	avc      bool
-	pixels   int
-	history  [][]byte
-	size     int
+	current            Decoder
+	software, hardware func() (Decoder, error)
+	preference         *Preference
+	avc, gpu           bool
+	pixels             int
+	history            [][]byte
+	size               int
 }
 
 func (d *accelerated) backendName() string { return Backend(d.current) }
@@ -34,21 +35,39 @@ func (d *accelerated) Close() {
 	d.history = nil
 }
 
+// Only replace an existing decoder on an independent picture. A failed
+// device probe leaves the live software decoder and its references intact.
+func (d *accelerated) enable() bool {
+	next, err := d.hardware()
+	if err != nil {
+		d.preference.failed(d.avc)
+		return false
+	}
+	if d.current != nil {
+		d.current.Close()
+	}
+	d.current, d.gpu = next, true
+	return true
+}
+
 func (d *accelerated) Decode(src, dst []byte) error {
 	if d.current == nil || len(src) == 0 || len(src) > MaxPayload || len(dst) != d.pixels*4 {
 		return errFrame
 	}
-	err := d.current.Decode(src, dst)
-	if d.software == nil {
-		return err
+	if !d.gpu && !d.preference.canTry(d.avc) {
+		return d.current.Decode(src, dst)
 	}
 	key := independent(src, d.avc)
+	if !d.gpu && (!key || !d.enable()) {
+		return d.current.Decode(src, dst)
+	}
 	if key {
 		clear(d.history)
 		d.history = d.history[:0]
 		d.size = 0
 	}
-	if err == nil {
+	switchToSoftware := key && d.preference.software.Load()
+	if !switchToSoftware && d.current.Decode(src, dst) == nil {
 		// Across active RFB rectangles the byte cap also scales with
 		// their combined pixel budget. Never retain a caller's buffer.
 		if len(d.history) >= 90 || d.size+len(src) > min(d.pixels*4, 8<<20) {
@@ -59,12 +78,14 @@ func (d *accelerated) Decode(src, dst []byte) error {
 		}
 		return nil
 	}
+	if !switchToSoftware {
+		d.preference.failed(d.avc)
+	}
 	d.current.Close()
-	d.current = nil
+	d.current, d.gpu = nil, false
 	sw, err := d.software()
-	d.software = nil
 	history := d.history
-	d.history = nil
+	d.history, d.size = nil, 0
 	if err != nil {
 		return err
 	}

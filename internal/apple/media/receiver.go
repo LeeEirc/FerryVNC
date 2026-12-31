@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pion/rtp"
 )
@@ -27,6 +28,7 @@ type Receiver struct {
 	done       chan struct{}
 	running    bool
 	authFailed atomic.Bool
+	network    network
 }
 
 type streams struct {
@@ -35,6 +37,8 @@ type streams struct {
 	audioPort, videoPort int
 	offerW, offerH       int
 	generation           uint64
+	constrained          bool
+	arrival              time.Time
 	stopped              chan struct{}
 	closeOnce            sync.Once
 }
@@ -179,6 +183,8 @@ func (r *Receiver) start(audio, video int) ([]byte, error) {
 		stopped: make(chan struct{}),
 	}
 	s.video.authFailed, s.audio.authFailed = &r.authFailed, &r.authFailed
+	s.video.network = &r.network
+	s.constrained = r.NetworkStats().Degraded
 	offer, err := s.offer(r.width, r.height, r.sound)
 	if err != nil {
 		return nil, err
@@ -276,6 +282,17 @@ func (r *Receiver) VideoFormat() VideoFormat {
 	return VideoFormat{Width: c.width, Height: c.height, Tiles: c.tiles, SSRC: c.videoID, Generation: s.generation}
 }
 
+// VideoArrival is the UDP read time of the packet being delivered to the
+// video callback, before authentication, gap repair or decoder queueing.
+func (r *Receiver) VideoArrival() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.playing != nil {
+		return r.playing.arrival
+	}
+	return time.Time{}
+}
+
 func (r *Receiver) RequestKeyframe() error {
 	r.mu.Lock()
 	s := r.current
@@ -320,7 +337,7 @@ func (r *Receiver) Run(ctx context.Context, deliver func(*rtp.Packet, bool) erro
 		if !active {
 			continue
 		}
-		err := s.play(ctx, deliver)
+		err := r.play(ctx, s, deliver)
 		r.mu.Lock()
 		r.playing = nil
 		same := s == r.current
@@ -337,10 +354,10 @@ const maxQueuedPackets = 128 // at most 8 MiB of UDP payloads
 // A second limit for small updates allows two pictures' worth of markers
 // across all tiles. A full queue blocks the producer until the decoder catches
 // up or the generation ends, keeping fragments and reference frames in order.
-func (s *streams) play(ctx context.Context, deliver func(*rtp.Packet, bool) error) (err error) {
-	video := make(chan *rtp.Packet, maxQueuedPackets)
+func (r *Receiver) play(ctx context.Context, s *streams, deliver func(*rtp.Packet, bool) error) (err error) {
+	video := make(chan arrival, maxQueuedPackets)
 	markers := make(chan struct{}, 2*s.cfg.tiles)
-	enqueue := func(p *rtp.Packet, _ bool) error {
+	enqueue := func(p arrival) error {
 		if p.Marker {
 			select {
 			case markers <- struct{}{}:
@@ -358,7 +375,7 @@ func (s *streams) play(ctx context.Context, deliver func(*rtp.Packet, bool) erro
 
 	var wg sync.WaitGroup
 	if s.cfg.audioID != 0 {
-		wg.Go(func() { _ = s.audio.receive(true, deliver) })
+		wg.Go(func() { _ = s.audio.receive(true, func(p arrival) error { return deliver(p.Packet, true) }) })
 	}
 	var readErr error
 	wg.Go(func() {
@@ -389,7 +406,10 @@ func (s *streams) play(ctx context.Context, deliver func(*rtp.Packet, bool) erro
 			if p.Marker {
 				<-markers
 			}
-			if err := deliver(p, false); err != nil {
+			r.mu.Lock()
+			s.arrival = p.at
+			r.mu.Unlock()
+			if err := deliver(p.Packet, false); err != nil {
 				return err
 			}
 		}

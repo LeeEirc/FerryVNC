@@ -19,13 +19,14 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 	screens := newScreenControls(cx, s, area, feedback, v.monitorID)
 	screens.windows = v.newMonitorWindows(cx, s, profile, screens, feedback)
 	infoOpen := core.NewSignal(cx, false)
+	editDisplay, editAudio := core.NewSignal(cx, false), core.NewSignal(cx, false)
 	var blocked func() bool
 	main := newDesktopViewport(cx, s, area, v.original, screens.region, key.ViewOnly, func() bool { return blocked() })
 	input := main.input
 	p := newPanel(cx, s, input.blur, v.transferLimits)
 	v.panel = p
 	covered := func() bool { return p.open.Get() && (!p.pinned.Get() || !p.canPin()) }
-	blocked = func() bool { return !v.ready() || infoOpen.Get() || covered() }
+	blocked = func() bool { return !v.ready() || infoOpen.Get() || covered() || editDisplay.Get() || editAudio.Get() }
 	v.releaseInput = func() {
 		input.release()
 		screens.windows.release()
@@ -80,8 +81,8 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		return fmt.Sprintf("%d × %d · %.0f%%", sz.X, sz.Y, g.Scale*100)
 	}
 	full := main.full
-	editDisplay := core.NewSignal(cx, false)
-	actions := displayActions(cx, s, v.original, feedback, v.displayPrefs, editDisplay, screens.menu(key.ViewOnly, main.reset))
+	apple := s.Negotiated().AppleHighPerformance()
+	actions := displayActions(cx, s, v.original, feedback, v.displayPrefs, editDisplay, editAudio, screens.menu(key.ViewOnly, main.reset))
 	more := moreMenu(input.blur, func() { v.disconnect(s) }, actions, inputActions(input, clip, key.ViewOnly, v.ready))
 	identity := sessionInfo{profile: profile, prefs: v.displayPrefs, diagnostic: v.diagnostic, files: p, clip: clip, dimensions: dimensions, started: cx.Now(), presentation: &presentation}
 
@@ -114,7 +115,7 @@ func (v *viewer) desktop(cx *core.Scope, s *session.Session, profile app.Profile
 		Children: []core.Node{screen, backdrop, desktopFeedback(cx, clip, feedback, input.blur), panel, infoBackdrop},
 	}
 	surface := core.View{TestID: "session-desktop", Class: "text-text", Style: core.Style{FlexGrow: 1},
-		Children: []core.Node{content, v.restoreFileReview(key, p), sessionDisplayDialog(editDisplay, v.displayPrefs)}}
+		Children: []core.Node{content, v.restoreFileReview(key, p), sessionDisplayDialog(editDisplay, v.displayPrefs, apple), sessionAudioDialog(editAudio, v.displayPrefs)}}
 	files := filesButton(p, key.ViewOnly, false)
 	menuOpen := core.NewSignal(cx, false)
 	var title core.Node

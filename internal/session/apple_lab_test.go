@@ -12,6 +12,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/app"
 	"github.com/LeeEirc/FerryVNC/internal/apple/sound"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
 // Only the isolated peer from scripts/apple-lab may receive synthetic input.
@@ -51,6 +52,9 @@ func TestAppleScreenSharingLab(t *testing.T) {
 		reports = append(reports, d)
 	}
 	limit, frames := 12*time.Second, uint64(45)
+	if mode == "impaired" {
+		limit, frames = 24*time.Second, 315
+	}
 	if mode == "motion" {
 		frames = 120
 	}
@@ -103,6 +107,8 @@ func TestAppleScreenSharingLab(t *testing.T) {
 	if err := s.Refresh(); err != nil {
 		t.Fatal(err)
 	}
+	var degraded, locked, switched, restored bool
+	var peak time.Duration
 	var red, blue int
 	var first time.Time
 	for {
@@ -114,6 +120,35 @@ func TestAppleScreenSharingLab(t *testing.T) {
 		case <-s.Frames():
 			s.TakeFrameUpdates()
 			st := s.VideoStatus()
+			if mode == "impaired" {
+				n := st.Media.Network
+				peak = max(peak, n.RepairWindow)
+				locked = locked || st.Media.Sync.SenderClock
+				if n.Degraded && !degraded {
+					degraded = true
+					t.Logf("degraded at %d updates, window=%v", st.Updates, n.RepairWindow)
+				}
+				if !switched && st.Updates >= 35 {
+					s.SetPlayback(video.Playback{Muted: true, Attenuation: 50, SoftwareOnly: true})
+					switched = true
+				}
+				if !restored && st.Updates >= 90 {
+					if st.VideoDecoder != "FFmpeg" || !st.Media.Playback.Muted || st.Media.Playback.Volume() != 50 {
+						t.Fatal("session preferences did not apply", st.Media, st.VideoDecoder)
+					}
+					s.SetPlayback(video.Playback{})
+					restored = true
+				}
+				if st.Updates >= frames {
+					t.Logf("network=%+v peak=%v senderClock=%t lateAudio=%d", n, peak, locked, st.Media.AudioDropped)
+					if !degraded || n.Degraded || n.VideoLost < 6 || n.VideoNACKs < 6 || n.VideoRecovered == 0 || n.VideoLate == 0 || n.RepairWindow >= peak || !restored || st.Media.Playback != (video.Playback{}) {
+						t.Fatal("missing loss recovery or preference reset")
+					}
+					if sound.Available() && !locked {
+						t.Fatal("no shared sender clock")
+					}
+				}
+			}
 			if mode == "motion" {
 				if first.IsZero() {
 					first = time.Now()
@@ -140,11 +175,17 @@ func TestAppleScreenSharingLab(t *testing.T) {
 			if codec != "HEVC" || st.Preferred != "HEVC" {
 				t.Fatal(codec)
 			}
+			// An idle PulseAudio sink can take about two seconds to start
+			// consuming. Count successful device submissions, not queue input.
+			if (mode == "audio" || mode == "dual") && sound.Available() && os.Getenv("FERRY_TEST_NO_AUDIO_DEVICE") != "1" &&
+				st.AudioPackets < frames/2 && time.Since(started) < 4*time.Second {
+				continue
+			}
 			t.Logf("decoder=%s audioUnavailable=%t", st.VideoDecoder, st.AudioUnavailable)
 			if want := os.Getenv("FERRY_LAB_DECODER"); want != "" && st.VideoDecoder != want {
 				t.Fatalf("decoder %s, want %s", st.VideoDecoder, want)
 			}
-			audio := sound.Available() && (mode == "audio" || mode == "motion" || mode == "dual")
+			audio := sound.Available() && (mode == "audio" || mode == "motion" || mode == "dual" || mode == "impaired")
 			if audio && os.Getenv("FERRY_TEST_NO_AUDIO_DEVICE") == "1" {
 				if !st.AudioUnavailable {
 					t.Fatal("missing output device not reported")

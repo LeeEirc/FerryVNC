@@ -27,7 +27,7 @@ var silent = []byte{0, 0x68, 0x34, 0x39, 0x70, 8, 0xc0, 0, 0, 0xe, 0x18, 0, 0x18
 
 func startTestOutput(t *testing.T, q output) *Player {
 	t.Helper()
-	p, err := start(func() (output, error) { return q, nil })
+	p, err := start(func(<-chan struct{}) (output, error) { return q, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func startTestOutput(t *testing.T, q output) *Player {
 }
 
 func TestNoOutput(t *testing.T) {
-	p, err := start(func() (output, error) { return nil, ErrUnavailable })
+	p, err := start(func(<-chan struct{}) (output, error) { return nil, ErrUnavailable })
 	if p != nil || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("unexpected output %v, %v", p, err)
 	}
@@ -58,13 +58,14 @@ func (b *blocked) write(p []byte, stop <-chan struct{}) error {
 	<-stop
 	return nil
 }
-func (b *blocked) close() { close(b.closed) }
+func (b *blocked) close()              { close(b.closed) }
+func (b *blocked) setVolume(int) error { return nil }
 
 func TestBoundedPlayback(t *testing.T) {
 	b := &blocked{got: make(chan []byte), closed: make(chan struct{})}
 	p := startTestOutput(t, b)
 	defer p.Close()
-	for _, bad := range [][]byte{nil, make([]byte, maxPayload+1)} {
+	for _, bad := range [][]byte{nil, make([]byte, MaxPayload+1)} {
 		if !errors.Is(p.Push(bad), errPayload) {
 			t.Fatal("accepted invalid packet length")
 		}

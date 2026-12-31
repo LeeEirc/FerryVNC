@@ -20,6 +20,10 @@ type stream struct {
 	inbound, outbound *srtp.Context
 	reports           map[uint32]*reception
 	authFailed        *atomic.Bool
+	network           *network     // only the video path adapts its repair budget
+	clockMu           sync.RWMutex // protects sender references and map insertion
+	nackEpoch         time.Time
+	nacks             int
 
 	// The read loop sends receiver reports, while a decoder can request
 	// recovery independently. Never reuse or race an outgoing SRTCP index.
@@ -66,7 +70,13 @@ func (s *stream) requestKeyframe() error {
 		return nil
 	}
 	s.lastKeyframe = time.Now()
-	return s.sendLocked(&rtcp.PictureLossIndication{SenderSSRC: s.id, MediaSSRC: s.source})
+	err := s.sendLocked(&rtcp.PictureLossIndication{SenderSSRC: s.id, MediaSSRC: s.source})
+	if err == nil && s.network != nil {
+		s.network.mu.Lock()
+		s.network.stats.VideoKeyframes++
+		s.network.mu.Unlock()
+	}
+	return err
 }
 
 type reception struct {
@@ -75,13 +85,22 @@ type reception struct {
 	prevExpected, prevReceived uint32
 	senderTime                 uint32
 	arrived                    time.Time
+	clock                      senderClock
+	jitter                     float64
+	previous                   time.Time
+	timestamp                  uint32
 }
 
 func (s *stream) stats(id uint32) *reception {
 	st := s.reports[id]
 	if st == nil && len(s.reports) < maxTiles {
 		st = &reception{}
+		if s.network != nil {
+			st.order.abandon = s.abandon
+		}
+		s.clockMu.Lock()
 		s.reports[id] = st
+		s.clockMu.Unlock()
 	}
 	return st
 }
@@ -103,10 +122,22 @@ func (s *stream) control(wire []byte) {
 		return
 	}
 	for _, p := range packets {
-		if sr, ok := p.(*rtcp.SenderReport); ok {
+		if sr, ok := p.(*rtcp.SenderReport); ok && sr.NTPTime != 0 {
 			if st := s.stats(sr.SSRC); st != nil {
-				st.senderTime = uint32(sr.NTPTime >> 16)
-				st.arrived = time.Now()
+				s.clockMu.Lock()
+				now := time.Now()
+				if now.Sub(st.arrived) > 10*time.Second {
+					st.clock = senderClock{}
+				}
+				previousRate := st.clock.rate
+				if st.clock.update(sr.NTPTime, sr.RTPTime, now, s.network == nil) {
+					st.senderTime = uint32(sr.NTPTime >> 16)
+					st.arrived = now
+					if previousRate != 0 && previousRate != st.clock.rate {
+						st.jitter = 0 // do not mix units across clock rates
+					}
+				}
+				s.clockMu.Unlock()
 			}
 		}
 	}
@@ -122,7 +153,7 @@ func (s *stream) report() error {
 		interval := expected - st.prevExpected
 		got := st.received - st.prevReceived
 		st.prevExpected, st.prevReceived = expected, st.received
-		r := rtcp.ReceptionReport{SSRC: id, LastSequenceNumber: st.last, LastSenderReport: st.senderTime}
+		r := rtcp.ReceptionReport{SSRC: id, LastSequenceNumber: st.last, LastSenderReport: st.senderTime, Jitter: uint32(st.jitter)}
 		if expected > st.received {
 			r.TotalLost = min(expected-st.received, 0x7fffff)
 		}
@@ -140,9 +171,31 @@ func (s *stream) report() error {
 	return s.sendLocked(rr, cname)
 }
 
-func (s *stream) note(st *reception, p *rtp.Packet, audio bool) {
+func (s *stream) note(st *reception, p *rtp.Packet, audio bool, now time.Time) {
 	seq := p.SequenceNumber
 	st.received++
+	rate := st.clock.rate
+	if rate == 0 {
+		rate = VideoClockRate
+		if audio {
+			rate = audioClockRate
+		}
+	}
+	// RFC 3550 interarrival jitter is in RTP clock units, independently
+	// for each SSRC. A long pause in an idle desktop is not congestion.
+	if dt := now.Sub(st.previous); dt >= 0 && dt < time.Second {
+		diff := float64(dt)*float64(rate)/float64(time.Second) - float64(int32(p.Timestamp-st.timestamp))
+		if diff < 0 {
+			diff = -diff
+		}
+		st.jitter += (diff - st.jitter) / 16
+	} else {
+		st.jitter = 0
+	}
+	st.previous, st.timestamp = now, p.Timestamp
+	if s.network != nil {
+		st.order.wait = s.network.packet(st, now, seq, rate)
+	}
 	if st.received == 1 {
 		st.first, st.last = uint32(seq), uint32(seq)
 		return
@@ -159,14 +212,27 @@ func (s *stream) note(st *reception, p *rtp.Packet, audio bool) {
 		_ = s.requestKeyframe()
 		return
 	}
+	// Bound feedback on a badly damaged stream. Unrepaired gaps still
+	// trigger the rate-limited keyframe path when the wait expires.
+	if now.Sub(s.nackEpoch) >= time.Second {
+		s.nackEpoch, s.nacks = now, 0
+	}
+	if s.nacks >= 32 {
+		return
+	}
+	s.nacks++
 	// One bounded generic NACK covers a missing run of up to 17 packets.
 	missing := rtcp.NackPair{PacketID: seq - uint16(delta) + 1, LostPackets: rtcp.PacketBitmap(1<<(delta-2) - 1)}
 	s.tx.Lock()
 	defer s.tx.Unlock()
-	_ = s.sendLocked(&rtcp.TransportLayerNack{SenderSSRC: s.id, MediaSSRC: p.SSRC, Nacks: []rtcp.NackPair{missing}})
+	if err := s.sendLocked(&rtcp.TransportLayerNack{SenderSSRC: s.id, MediaSSRC: p.SSRC, Nacks: []rtcp.NackPair{missing}}); err == nil && s.network != nil {
+		s.network.mu.Lock()
+		s.network.stats.VideoNACKs++
+		s.network.mu.Unlock()
+	}
 }
 
-func (s *stream) receive(audio bool, deliver func(*rtp.Packet, bool) error) error {
+func (s *stream) receive(audio bool, deliver func(arrival) error) error {
 	pt := byte(videoPT)
 	if audio {
 		pt = audioPT
@@ -204,6 +270,7 @@ func (s *stream) receive(audio bool, deliver func(*rtp.Packet, bool) error) erro
 			}
 		}
 		n, err := s.conn.Read(buf)
+		arrived := time.Now()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			continue
 		}
@@ -235,14 +302,14 @@ func (s *stream) receive(audio bool, deliver func(*rtp.Packet, bool) error) erro
 		if st == nil {
 			continue
 		}
-		s.note(st, &p, audio)
+		s.note(st, &p, audio, arrived)
 		if audio {
-			if err = deliver(&p, true); err != nil {
+			if err = deliver(arrival{&p, arrived}); err != nil {
 				return err
 			}
 			continue
 		}
-		if err = st.order.push(&p, time.Now(), deliver); err != nil {
+		if err = st.order.push(&p, arrived, deliver); err != nil {
 			return err
 		}
 		if due := st.order.deadline; !due.IsZero() && due.Before(deadline) {

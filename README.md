@@ -49,7 +49,11 @@ With both quality and encoding set to Auto, FerryVNC tries [H.264](docs/GUIDE.md
 
 Windows, macOS and Linux clients with an HEVC decoder can use experimental [Apple High Performance Screen Sharing](docs/GUIDE.md#apple-高性能屏幕共享) to connect directly to a Mac. All three clients support remote audio in this mode. Linux needs PulseAudio or PipeWire with PulseAudio compatibility. Enable it in Advanced Options or pass `--apple-high-performance`. The remote Mac’s physical display may go dark. If high performance is unavailable at startup, FerryVNC tries standard VNC.
 
+Use More → Remote Audio to adjust the volume or mute a high performance session. FerryVNC aligns audio and video using sender timestamps, adapts its playback buffer to network conditions and retries the default output after a device failure. You can save audio settings and the hardware decoding preference per device in Advanced Options.
+
 FerryVNC requests one virtual display by default. To request two, select two displays in Advanced Options or add `--apple-displays 2`. You can open them in separate windows once the Mac reports a dual-display layout.
+
+Before using high frame rates, 4K or two displays, check the remote computer’s **available upload speed**. See the [bandwidth FAQ and settings for slower connections](docs/QA.md) (in Chinese).
 
 Scripts can set `FERRYVNC_PASSWORD` for one launch. A browser or another app can open a temporary session with `ferryvnc://alice@192.0.2.10:5900`. Links reject embedded passwords and never read passwords from the environment or credential store.
 

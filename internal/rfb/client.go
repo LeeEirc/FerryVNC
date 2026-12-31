@@ -37,6 +37,7 @@ func invalid(format string, args ...any) error {
 type JPEGDecoder func([]byte) (image.Image, error)
 
 type Config struct {
+	Playback             video.Playback
 	AppleHighPerformance bool // Opt in to Apple media on a direct desktop connection.
 	AppleDisplays        int  // 0 or 1 for one virtual display, 2 for two.
 	ViewOnly             bool
@@ -486,6 +487,7 @@ func (h *handshake) negotiate() (*Conn, error) {
 		extension: h.cfg.ReadExtension, jpeg: h.cfg.JPEG, queueUpdate: h.cfg.QueueUpdate,
 		allowCopy: h.cfg.AllowCopyRect,
 	}
+	c.SetSoftwareVideo(h.cfg.Playback.SoftwareOnly)
 	c.decoder.kasm = c.negotiated.KasmVNC
 	c.input.Reader = src
 	c.r = bufio.NewReaderSize(&c.input, 64<<10)

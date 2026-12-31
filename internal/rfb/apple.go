@@ -15,8 +15,10 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/apple/control"
 	"github.com/LeeEirc/FerryVNC/internal/apple/media"
 	"github.com/LeeEirc/FerryVNC/internal/apple/picture"
+	"github.com/LeeEirc/FerryVNC/internal/apple/playout"
 	"github.com/LeeEirc/FerryVNC/internal/apple/sound"
 	"github.com/LeeEirc/FerryVNC/internal/h264"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 	"github.com/pion/rtp"
 )
 
@@ -36,14 +38,16 @@ func (h *handshake) canUseApple() bool {
 }
 
 type appleDesktop struct {
-	control     *control.Client
-	media       *media.Receiver
-	stop        context.CancelFunc
-	workers     sync.WaitGroup
-	ready       chan struct{}
-	failed      chan error
-	packets     atomic.Uint64
-	audioFailed atomic.Bool
+	control  *control.Client
+	media    *media.Receiver
+	stop     context.CancelFunc
+	workers  sync.WaitGroup
+	ready    chan struct{}
+	failed   chan error
+	player   *sound.Output
+	audio    *playout.Audio
+	clock    playout.Clock
+	playback atomic.Pointer[video.Playback]
 
 	// The TCP layout and matching UDP pictures can arrive in either order.
 	// These fields and the active screen list share Conn.display.
@@ -54,14 +58,14 @@ type appleDesktop struct {
 }
 
 func (c *Conn) AppleAudioUnavailable() bool {
-	return c.apple != nil && c.apple.audioFailed.Load()
+	return c.apple != nil && (c.apple.player == nil || c.apple.player.Unavailable())
 }
 
 func (c *Conn) AppleAudioPackets() uint64 {
-	if c.apple == nil {
+	if c.apple == nil || c.apple.player == nil {
 		return 0
 	}
-	return c.apple.packets.Load()
+	return c.apple.player.Played()
 }
 
 func (h *handshake) openApple() (*Conn, error) {
@@ -119,8 +123,12 @@ func (h *handshake) openApple() (*Conn, error) {
 		control: client, media: receiver, stop: stop,
 		ready: make(chan struct{}, 1), failed: make(chan error, 2), changed: make(chan struct{}, 1),
 	}
-	a.audioFailed.Store(!audio)
+	if audio {
+		a.player = sound.NewResilient()
+		a.audio = playout.NewAudio(a.player)
+	}
 	c := &Conn{nc: h.conn, apple: a, traffic: h.cfg.Traffic, negotiated: h.negotiated, name: client.Name}
+	c.setPlayback(h.cfg.Playback)
 	c.video.stats.Requested = EncodingQuality{Compression: 6, JPEG: -1}
 	client.OnLayout = c.appleLayout
 	client.OnResize = func(w, h int) error {
@@ -265,7 +273,12 @@ func (a *appleDesktop) receive(c *Conn) (Event, error) {
 
 func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 	var dec *picture.Decoder
-	var player *sound.Player
+	if a.audio != nil {
+		audioCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); a.audio.Run(audioCtx) }()
+		defer func() { cancel(); <-done; a.player.Close() }()
+	}
 	var format media.VideoFormat
 	var videoBytes uint64
 	var badFrames int
@@ -273,7 +286,6 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		if dec != nil {
 			dec.Close()
 		}
-		player.Close()
 	}()
 	// Run serializes callbacks per media type. Audio has its own bounded
 	// output queue, and a missing output device must not stop the video.
@@ -281,24 +293,14 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		if c.traffic != nil {
 			c.traffic.received.Add(uint64(pkt.MarshalSize()))
 		}
+		started := time.Now()
 		if audio {
-			if player == nil {
-				var err error
-				player, err = sound.New()
-				if err != nil {
-					a.audioFailed.Store(true)
-					return err
-				}
+			if a.audio != nil && len(pkt.Payload) > 0 && len(pkt.Payload) <= sound.MaxPayload {
+				gen := a.media.VideoFormat().Generation
+				a.audio.Enqueue(a.schedule(pkt, true, gen, started), gen, pkt.SequenceNumber, pkt.Payload)
 			}
-			if err := player.Push(pkt.Payload); err != nil {
-				a.audioFailed.Store(true)
-				return err
-			}
-			a.audioFailed.Store(false)
-			a.packets.Add(1)
 			return nil
 		}
-		started := time.Now()
 		videoBytes += uint64(pkt.MarshalSize())
 		current := a.media.VideoFormat()
 		w, h := current.Width, current.Height
@@ -307,7 +309,7 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 				dec.Close()
 			}
 			var err error
-			dec, err = picture.New(w, h, current.Tiles, current.SSRC)
+			dec, err = picture.NewWithPreference(w, h, current.Tiles, current.SSRC, &c.h264.preference)
 			if err != nil {
 				return err
 			}
@@ -326,6 +328,24 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 			return nil
 		}
 		badFrames = 0
+		elapsed := time.Since(started)
+		if a.audio != nil {
+			arrival := a.media.VideoArrival()
+			if arrival.IsZero() {
+				arrival = started
+			}
+			plan := a.schedule(pkt, false, current.Generation, arrival)
+			p := a.playback.Load()
+			if wait := time.Until(plan.Due); wait > 0 && !a.player.Unavailable() && !p.Muted && p.Volume() > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
+			}
+		}
 		c.display.Lock()
 		notify := a.pending.Empty()
 		var dirty image.Rectangle
@@ -342,7 +362,7 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		s := &c.video.stats
 		s.Bytes += videoBytes
 		s.Updates++
-		s.Decode = time.Since(started)
+		s.Decode = elapsed
 		s.VideoDecoder = dec.Backend()
 		s.latest[hevcIndex] = uint64(dirty.Dx() * dirty.Dy())
 		s.total[hevcIndex] += s.latest[hevcIndex]
@@ -353,4 +373,48 @@ func (a *appleDesktop) play(ctx context.Context, c *Conn) error {
 		}
 		return nil
 	})
+}
+
+type MediaStatus struct {
+	Network      media.NetworkStats
+	Sync         playout.Stats
+	AudioDropped uint64
+	Playback     video.Playback
+}
+
+func (c *Conn) MediaStatus() MediaStatus {
+	a := c.apple
+	if a == nil {
+		return MediaStatus{}
+	}
+	s := MediaStatus{Network: a.media.NetworkStats(), Sync: a.clock.Stats(time.Now()), Playback: *a.playback.Load()}
+	if a.audio != nil {
+		s.AudioDropped = a.audio.Dropped()
+	}
+	return s
+}
+
+func (a *appleDesktop) schedule(p *rtp.Packet, audio bool, gen uint64, now time.Time) playout.Plan {
+	net := a.media.NetworkStats()
+	sender, _ := a.media.SenderTime(audio, p.SSRC, p.Timestamp)
+	return a.clock.Schedule(playout.Sample{Seq: p.SequenceNumber, Audio: audio, Stamp: p.Timestamp, SSRC: p.SSRC, Generation: gen, Arrival: now, Sender: sender,
+		VideoRate: net.VideoClockRate, Jitter: net.VideoJitter, Degraded: net.Degraded})
+}
+
+func (c *Conn) setPlayback(p video.Playback) bool {
+	if a := c.apple; a != nil {
+		a.playback.Store(&p)
+		if a.player != nil {
+			a.player.SetVolume(p.Volume(), p.Muted)
+		}
+	}
+	return c.SetSoftwareVideo(p.SoftwareOnly)
+}
+
+// SetPlayback can switch a running decoder only on an independent picture.
+// For Apple, request one through the existing rate-limited feedback path.
+func (c *Conn) SetPlayback(p video.Playback) {
+	if c.setPlayback(p) && c.apple != nil {
+		_ = c.apple.media.RequestKeyframe()
+	}
 }

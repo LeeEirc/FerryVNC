@@ -143,7 +143,7 @@ func bindVariant(dir string, version int, suffix string) *library {
 		return nil
 	}
 	// Some reduced FFmpeg builds expose the codec but omit its parser.
-	probe, err := l.newDecoder(16, 16)
+	probe, err := l.newDecoder(16, 16, nil)
 	if err != nil {
 		return nil
 	}
@@ -151,7 +151,7 @@ func bindVariant(dir string, version int, suffix string) *library {
 	l.hevc = l.findDecoder("hevc")
 	l.yuv444, l.yuvj444 = l.pixelFormat("yuv444p"), l.pixelFormat("yuvj444p")
 	if l.hevc != 0 {
-		if h, err := l.newHEVC(64, 64); err == nil {
+		if h, err := l.newHEVC(64, 64, nil); err == nil {
 			h.Close()
 		} else {
 			l.hevc = 0

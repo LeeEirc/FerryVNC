@@ -10,6 +10,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
 	"github.com/LeeEirc/FerryVNC/internal/session"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -84,6 +85,7 @@ func (v *viewer) ready() bool { return !v.readyAt.Get().IsZero() }
 // A device form belongs to the center. Session windows never hold the
 // contents of open inputs or write to another device's draft.
 type connectionDraft struct {
+	playback                            *core.Signal[video.Playback]
 	proxy                               proxyForm
 	name, host, port, user, password    *core.Signal[string]
 	transport, webPath                  *core.Signal[string]
@@ -100,8 +102,9 @@ type connectionDraft struct {
 
 func newDraft(cx *core.Scope) connectionDraft {
 	d := connectionDraft{
-		proxy: newProxyForm(cx),
-		name:  core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
+		playback: core.NewSignal(cx, video.Playback{}),
+		proxy:    newProxyForm(cx),
+		name:     core.NewSignal(cx, ""), host: core.NewSignal(cx, ""), port: core.NewSignal(cx, "5900"),
 		transport: core.NewSignal(cx, ""), webPath: core.NewSignal(cx, ""),
 		quality: core.NewSignal(cx, ""), maxFPS: core.NewSignal(cx, ""), encoding: core.NewSignal(cx, ""),
 		appleHighPerformance: core.NewSignal(cx, false), appleDisplays: core.NewSignal(cx, "1"),
@@ -188,6 +191,7 @@ func (c *deviceCenter) fill(p app.Profile) {
 	c.port.Set(p.Port)
 	c.transport.Set(p.Transport)
 	c.webPath.Set(p.WebPath)
+	c.playback.Set(p.Display.Playback)
 	c.quality.Set(string(p.Display.Quality))
 	c.encoding.Set(p.Display.Encoding)
 	c.appleHighPerformance.Set(p.AppleHighPerformance)

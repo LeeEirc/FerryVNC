@@ -49,7 +49,7 @@ func TestBundledDesktopGPU(t *testing.T) {
 		{"HEVC_444", l.newHEVC, red444, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, err := tc.create(w, h)
+			d, err := tc.create(w, h, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

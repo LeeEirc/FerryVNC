@@ -6,6 +6,7 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/display"
 	"github.com/LeeEirc/FerryVNC/internal/h264"
 	"github.com/LeeEirc/FerryVNC/internal/rfb"
+	"github.com/LeeEirc/FerryVNC/internal/video"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -42,11 +43,24 @@ func displaySummary(p display.Preferences) string {
 			encoding = choice.Title
 		}
 	}
-	return modeName(p.Quality) + " · " + strconv.Itoa(p.FPS()) + " FPS · " + encoding
+	summary := modeName(p.Quality) + " · " + strconv.Itoa(p.FPS()) + " FPS · " + encoding
+	if p.Playback.SoftwareOnly {
+		summary += " · 软件解码"
+	}
+	if p.Playback.Muted {
+		summary += " · 静音"
+	} else if p.Playback.Attenuation > 0 {
+		summary += " · 音量 " + strconv.Itoa(p.Playback.Volume()) + "%"
+	}
+	return summary
 }
 
 func (c *deviceCenter) displayDraft() display.Preferences {
-	return display.Preferences{Quality: display.Mode(c.quality.Get()), MaxFPS: display.ParseFPS(c.maxFPS.Get()), Encoding: c.encoding.Get()}
+	playback := c.playback.Get()
+	if !c.appleHighPerformance.Get() || !c.directTCP() {
+		playback = video.Playback{SoftwareOnly: playback.SoftwareOnly}
+	}
+	return display.Preferences{Playback: playback, Quality: display.Mode(c.quality.Get()), MaxFPS: display.ParseFPS(c.maxFPS.Get()), Encoding: c.encoding.Get()}
 }
 
 func (c *deviceCenter) directTCP() bool {
@@ -67,7 +81,7 @@ func (c *deviceCenter) applePerformanceOption(*core.Scope) core.Node {
 				}
 				return "远端显示器可能变黑。本机音频不可用时仍可查看画面。高性能模式不可用时自动回退到标准 VNC，标准 Apple 认证不加密画面。"
 			}}
-			return row(12, displays, hint)
+			return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{row(12, displays, hint), audioControls("device", c.playback.Get, c.playback.Set, c.busy.Get)}}
 		}},
 	}}
 }
@@ -86,6 +100,7 @@ func (c *deviceCenter) displayFields() core.View {
 	c.loginFields(&fps)
 	return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
 		row(10, quality, labeled("帧率上限", fps), encoding),
+		checkbox("device-hardware", "优先使用硬件解码（H.264 / HEVC）", func() bool { return !c.playback.Get().SoftwareOnly }, func(on bool) { p := c.playback.GetUntracked(); p.SoftwareOnly = !on; c.playback.Set(p) }, c.busy.Get),
 		core.Text{Class: muted, Style: hintType, ContentFunc: func() string {
 			switch c.encoding.Get() {
 			case "h264":

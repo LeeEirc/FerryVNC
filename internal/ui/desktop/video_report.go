@@ -78,8 +78,34 @@ func frameReport(m sessionMetrics, p *presentationStats) string {
 			audio = "本机音频不可用"
 		} else if status.AudioPackets > 0 {
 			audio = "AAC-ELD · 48 kHz 立体声"
+			if status.Media.Playback.Muted {
+				audio += " · 已静音"
+			} else {
+				audio += fmt.Sprintf(" · %d%%", status.Media.Playback.Volume())
+			}
 		}
 		lines = append(lines, "HEVC 解码  "+videoDecoder, "声音  "+audio)
+		media := status.Media
+		if media.Sync.Delay > 0 && status.AudioPackets > 0 && !status.AudioUnavailable && !media.Playback.Muted && media.Playback.Volume() > 0 {
+			clock := "RTP"
+			if media.Sync.SenderClock {
+				clock = "RTCP 发送时钟"
+			}
+			lines = append(lines, fmt.Sprintf("音画同步  %s · 目标缓冲 %d ms", clock, media.Sync.Delay.Milliseconds()))
+		}
+		if n := media.Network; n.VideoPackets > 0 {
+			mode := ""
+			if n.Degraded {
+				mode = "弱网 · "
+			}
+			lines = append(lines, fmt.Sprintf("网络  %s抖动 %d ms · 补包等待 %d ms", mode, n.VideoJitter.Milliseconds(), n.RepairWindow.Milliseconds()))
+			if n.VideoLost+n.VideoRecovered+n.VideoLate > 0 {
+				lines = append(lines, fmt.Sprintf("视频包  丢失 %d · 补回 %d · 迟到 %d", n.VideoLost, n.VideoRecovered, n.VideoLate))
+			}
+		}
+		if media.AudioDropped > 0 {
+			lines = append(lines, fmt.Sprintf("丢弃音频包  %d", media.AudioDropped))
+		}
 		return deliveryReport(m, p, lines)
 	}
 	if status.AppleFallback {

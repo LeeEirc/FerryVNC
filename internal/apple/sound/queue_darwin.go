@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -34,6 +35,7 @@ type library struct {
 	handle, callback uintptr
 	create           func(*format, uintptr, uintptr, uintptr, uintptr, uint32, *uintptr) int32
 	property         func(uintptr, uint32, *byte, uint32) int32
+	parameter        func(uintptr, uint32, float32) int32
 	allocate         func(uintptr, uint32, **buffer) int32
 	enqueue          func(uintptr, *buffer, uint32, *packetDescription) int32
 	start            func(uintptr, uintptr) int32
@@ -49,6 +51,7 @@ var load = sync.OnceValues(func() (*library, error) {
 	for name, target := range map[string]any{
 		"AudioQueueNewOutput":      &a.create,
 		"AudioQueueSetProperty":    &a.property,
+		"AudioQueueSetParameter":   &a.parameter,
 		"AudioQueueAllocateBuffer": &a.allocate,
 		"AudioQueueEnqueueBuffer":  &a.enqueue,
 		"AudioQueueStart":          &a.start,
@@ -100,12 +103,13 @@ var cookie = []byte{
 	6, 1, 2, // SLConfig
 }
 
-func openOutput() (output, error) {
+func openOutput(_ <-chan struct{}) (output, error) {
 	a, err := load()
 	if err != nil {
 		return nil, err
 	}
 	q := &queue{api: a, id: nextID.Add(1), free: make(chan *buffer, 8), prime: 3}
+	// Leave CurrentDevice unset so AudioQueue tracks the system output.
 	in := format{rate: 48000, codec: 0x61616366, packetFrames: 480, channels: 2} // 'aacf'
 	if status := a.create(&in, a.callback, q.id, 0, 0, 0, &q.ref); status != 0 {
 		return nil, fmt.Errorf("%w (AudioQueueNewOutput %d)", ErrUnavailable, status)
@@ -116,7 +120,7 @@ func openOutput() (output, error) {
 	}
 	for range cap(q.free) {
 		var b *buffer
-		if status := a.allocate(q.ref, maxPayload, &b); status != 0 {
+		if status := a.allocate(q.ref, MaxPayload, &b); status != 0 {
 			q.close()
 			return nil, fmt.Errorf("%w (AudioQueueAllocateBuffer %d)", ErrUnavailable, status)
 		}
@@ -126,12 +130,29 @@ func openOutput() (output, error) {
 	return q, nil
 }
 
+func (q *queue) setVolume(level int) error {
+	const volume = 1 // kAudioQueueParam_Volume
+	if status := q.api.parameter(q.ref, volume, float32(level)/100); status != 0 {
+		return fmt.Errorf("AudioQueueSetParameter (%d)", status)
+	}
+	return nil
+}
+
 func (q *queue) write(payload []byte, stop <-chan struct{}) error {
 	var b *buffer
 	select {
 	case <-stop:
 		return nil
 	case b = <-q.free:
+	default:
+		// A disappeared device may never return its buffers.
+		select {
+		case <-stop:
+			return nil
+		case b = <-q.free:
+		case <-time.After(2 * time.Second):
+			return fmt.Errorf("%w (AudioQueue stalled)", ErrUnavailable)
+		}
 	}
 	if len(payload) > int(b.capacity) {
 		return errPayload

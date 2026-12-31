@@ -82,6 +82,8 @@ if [[ ${FERRY_LAB_DUAL:-} == 1 ]]; then
         -f hevc "$clip"
 elif [[ ${FERRY_LAB_UI:-} == 1 ]]; then
     modes=(audio)
+elif [[ ${FERRY_LAB_IMPAIRED:-} == 1 ]];then
+    modes=(impaired)
 elif [[ ${FERRY_LAB_MOTION:-} == 1 ]]; then
     modes=(motion)
     clip="$tmp/motion.hevc"

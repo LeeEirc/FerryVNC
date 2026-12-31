@@ -109,7 +109,7 @@ type device struct {
 	loop, ctx, stream uintptr
 }
 
-func openDevice() (*device, error) {
+func openDevice(stop <-chan struct{}) (*device, error) {
 	p, err := loadPulse()
 	if err != nil {
 		return nil, err
@@ -118,31 +118,33 @@ func openDevice() (*device, error) {
 	if d.loop == 0 {
 		return nil, ErrUnavailable
 	}
-	if err := d.initialize(); err != nil {
+	if err := d.initialize(stop); err != nil {
 		d.close()
 		return nil, err
 	}
 	return d, nil
 }
 
-func (d *device) initialize() error {
+func (d *device) initialize(stop <-chan struct{}) error {
 	p := d.api
 	d.ctx = p.newContext(p.loopAPI(d.loop), "FerryVNC")
 	const noAutospawn = 1
 	if d.ctx == 0 || p.connect(d.ctx, 0, noAutospawn, 0) < 0 {
 		return fmt.Errorf("%w (PulseAudio server)", ErrUnavailable)
 	}
-	if err := waitReady(nil, d.ready); err != nil {
+	if err := waitReady(stop, d.ready); err != nil {
 		return err
 	}
 	spec := sampleSpec{3, sampleRate, channels} // PA_SAMPLE_S16LE
 	d.stream = p.newStream(d.ctx, "Apple Screen Sharing", &spec, 0)
 	attr := bufferAttr{8 * packetBytes, 4 * packetBytes, 2 * packetBytes, packetBytes, ^uint32(0)}
 	const adjustLatency = 0x2000
+	// Leave the sink unspecified so the server can migrate the stream
+	// when the default changes and retain user-selected stream routing.
 	if d.stream == 0 || p.play(d.stream, 0, &attr, adjustLatency, 0, 0) < 0 {
 		return fmt.Errorf("%w (PulseAudio playback)", ErrUnavailable)
 	}
-	return waitReady(nil, d.ready)
+	return waitReady(stop, d.ready)
 }
 
 func (d *device) ready() (bool, error) {

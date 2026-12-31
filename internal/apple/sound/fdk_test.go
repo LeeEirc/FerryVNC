@@ -105,7 +105,7 @@ func TestDeviceSilence(t *testing.T) {
 	if !Available() {
 		t.Fatal("audio was not advertised")
 	}
-	q, err := openOutput()
+	q, err := openOutput(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

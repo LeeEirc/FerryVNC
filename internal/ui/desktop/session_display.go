@@ -9,12 +9,12 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Keep a draft only while the dialog is open. Applying both fields sends the
-// renderer a single preference change, with no intermediate codec or FPS.
-func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Preferences]) core.Node {
+// Apply decoder, encoding and FPS preferences in a single update.
+func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Preferences], apple bool) core.Node {
 	return core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
 		initial := prefs.GetUntracked()
 		codec := core.NewSignal(cx, initial.Encoding)
+		hardware := core.NewSignal(cx, !initial.Playback.SoftwareOnly)
 		fps := core.NewSignal(cx, "")
 		if initial.MaxFPS != 0 {
 			fps.Set(strconv.Itoa(initial.MaxFPS))
@@ -22,6 +22,7 @@ func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Pr
 		dismiss := func() { open.Set(false) }
 		draft := func() display.Preferences {
 			p := prefs.Get()
+			p.Playback.SoftwareOnly = !hardware.Get()
 			p.Encoding, p.MaxFPS = codec.Get(), display.ParseFPS(fps.Get())
 			return p
 		}
@@ -68,8 +69,17 @@ func sessionDisplayDialog(open *core.Signal[bool], prefs *core.Signal[display.Pr
 		})
 		save := primary(button("apply-display", "应用", nil, apply))
 		save.Disabled = invalid
-		return sessionDialog("display-dialog", "编码与帧率", dismiss,
-			core.View{Style: core.Style{Gap: 7}, Children: []core.Node{text("首选编码", 13, ink), codecs, hint}},
+		title := "编码与帧率"
+		codecSection := core.View{Style: core.Style{Gap: 7}, Children: []core.Node{text("首选编码", 13, ink), codecs, hint}}
+		if apple {
+			title = "解码与帧率"
+			codecSection.Children = []core.Node{text("Apple 高性能模式使用 HEVC，帧率上限控制本地显示。", 12, muted)}
+		}
+		return sessionDialog("display-dialog", title, dismiss,
+			codecSection,
+			core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
+				toggle("session-hardware", "优先使用硬件解码", hardware, nil),
+				text("关闭后使用软件解码。视频流将在下个可用关键帧切换。", 12, muted)}},
 			core.View{Style: core.Style{Gap: 7}, Children: []core.Node{
 				row(6, text("帧率上限", 13, ink), core.View{Style: grow}, limit, text("FPS", 12, muted)), rates, validation}},
 			row(6, text("仅本次会话", 12, muted), core.View{Style: grow}, button("cancel-display", "取消", nil, dismiss), save))

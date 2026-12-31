@@ -250,6 +250,22 @@ func TestSecureLoopback(t *testing.T) {
 				t.Fatal("no authenticated packet")
 			}
 		}
+		if !isAudio {
+			// Sequence 2 was delivered after the repair window. A late
+			// original for the skipped sequence is counted but not decoded.
+			p := rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: pt, SequenceNumber: 1, SSRC: id}, Payload: []byte{42}}
+			raw, err := p.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := tx.EncryptRTP(nil, raw, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.WriteToUDP(wire, target); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	_, loss := feedback(t, v, vFeedback)
 	if nack, ok := loss.(*rtcp.TransportLayerNack); !ok || len(nack.Nacks) != 1 || nack.Nacks[0].PacketID != 1 {
@@ -292,6 +308,11 @@ func TestSecureLoopback(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("video repair stalled")
 		}
+	}
+	stats := r.NetworkStats()
+	if stats.VideoPackets != 8 || stats.VideoLost != 1 || stats.VideoRecovered != 1 || stats.VideoLate != 1 ||
+		stats.VideoNACKs != 2 || stats.VideoKeyframes == 0 || stats.RepairWindow <= repairWait {
+		t.Fatal("incorrect statistics for authenticated, repaired, late or replayed packets", stats)
 	}
 	if next, err := r.Handle(ports); err != nil || bytes.Equal(next[20:128], offer[20:128]) {
 		t.Fatal("renegotiation did not refresh keys")

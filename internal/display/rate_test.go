@@ -152,3 +152,23 @@ func TestPullOnlyRTTLimit(t *testing.T) {
 		t.Fatal("pull-only RTT no longer limits the request rate")
 	}
 }
+
+func TestConstrainedPresentation(t *testing.T) {
+	for _, tc := range []struct {
+		p    Preferences
+		want int
+	}{
+		{Preferences{}, 30}, {Preferences{MaxFPS: 20}, 20}, {Preferences{Quality: Smooth}, 60},
+	} {
+		r := tc.p.FrameRate()
+		base := r.Interval()
+		r.ConstrainNetwork(true)
+		if r.Interval() != time.Second/time.Duration(tc.want) {
+			t.Fatal(tc, r.Interval())
+		}
+		r.ConstrainNetwork(false)
+		if r.Interval() != base {
+			t.Fatal("lost original frame rate")
+		}
+	}
+}

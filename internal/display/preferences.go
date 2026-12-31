@@ -11,9 +11,10 @@ import (
 // Preferences are user choices, not a snapshot of the adaptive controller.
 // Zero values keep the original automatic behaviour and the mode's FPS limit.
 type Preferences struct {
-	Quality  Mode   `json:",omitempty"`
-	MaxFPS   int    `json:",omitempty"`
-	Encoding string `json:",omitempty"`
+	Playback video.Playback `json:",omitzero"`
+	Quality  Mode           `json:",omitempty"`
+	MaxFPS   int            `json:",omitempty"`
+	Encoding string         `json:",omitempty"`
 }
 
 var encodings = map[string]video.Codec{
@@ -21,6 +22,9 @@ var encodings = map[string]video.Codec{
 }
 
 func (p Preferences) Validate() error {
+	if p.Playback.Attenuation < 0 || p.Playback.Attenuation > 100 {
+		return errors.New("音量须为 0 到 100 的整数")
+	}
 	switch p.Quality {
 	case Auto, HighDefinition, Smooth, DataSaver:
 	default:

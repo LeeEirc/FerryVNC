@@ -17,7 +17,7 @@ var red420 []byte
 func checkHEVC(t *testing.T, create factory) {
 	t.Helper()
 	for format, data := range map[string][]byte{"yuv444p": red444, "yuv420p": red420} {
-		d, err := create(128, 64)
+		d, err := create(128, 64, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,5 +38,5 @@ func TestHEVC(t *testing.T) {
 	if !HEVCAvailable() {
 		t.Skip("no local HEVC decoder")
 	}
-	checkHEVC(t, NewHEVC)
+	checkHEVC(t, backend().hevc)
 }

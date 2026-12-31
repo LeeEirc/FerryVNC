@@ -5,6 +5,7 @@ package h264
 import (
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -23,7 +24,7 @@ type hardwareLibrary struct {
 	mu     sync.Mutex
 	device uintptr
 	users  int
-	failed bool
+	retry  time.Time
 }
 
 func bindHardware(util, codec uintptr) *hardwareLibrary {
@@ -79,13 +80,13 @@ func (l *library) setupHardware(ctx, codec uintptr) (*hardwareContext, error) {
 	}
 	hw.mu.Lock()
 	defer hw.mu.Unlock()
-	if hw.failed {
+	if time.Now().Before(hw.retry) {
 		return nil, ErrUnavailable
 	}
 	if hw.device == 0 {
 		// NULL selects the platform's default adapter or render node.
 		if hw.create(&hw.device, hw.kind, 0, 0, 0) < 0 || hw.device == 0 {
-			hw.failed = true
+			hw.retry = time.Now().Add(hardwareCooldown)
 			return nil, ErrUnavailable
 		}
 	}

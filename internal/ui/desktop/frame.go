@@ -186,6 +186,10 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			if regionChanged {
 				s.SetVideoRegion(next.subscription())
 			}
+			if !initialized || next.prefs.Playback != cfg.prefs.Playback {
+				s.SetPlayback(next.prefs.Playback)
+				cfg.prefs.Playback = next.prefs.Playback
+			}
 			changed := !initialized || next.prefs != cfg.prefs || next.floor != cfg.floor || regionChanged
 			cfg = next
 			if changed {
@@ -272,7 +276,7 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			now := time.Now()
 			status := s.VideoStatus()
 			rtt, hasRTT := status.FenceRTT, status.HasFenceRTT
-			if !hasRTT && direct {
+			if !hasRTT && direct && !status.AppleHighPerformance {
 				if !now.Before(nextRTT) {
 					tcp, hasTCP = s.TCPRTT()
 					nextRTT = now.Add(time.Second)
@@ -284,7 +288,8 @@ func renderFrames(cx *core.Scope, s *session.Session, settings <-chan renderSett
 			}
 			wire := (cost.Receive + cost.Decode) / time.Duration(cost.Updates)
 			before := rate.Interval()
-			rate.Observe(now, max(now.Sub(start), wire, wait), rtt, status.CanPush && cfg.prefs.AllowPush(0))
+			rate.ConstrainNetwork(status.AppleHighPerformance && status.Media.Network.Degraded)
+			rate.Observe(now, max(now.Sub(start), wire, wait), rtt, status.AppleHighPerformance || status.CanPush && cfg.prefs.AllowPush(0))
 			if rate.Interval() != before {
 				s.SetFrameInterval(interval())
 			}

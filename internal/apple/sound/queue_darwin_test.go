@@ -11,9 +11,29 @@ import (
 	"github.com/ebitengine/purego"
 )
 
+func TestAudioQueueVolume(t *testing.T) {
+	out, err := openOutput(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := out.(*queue)
+	defer q.close()
+	var get func(uintptr, uint32, *float32) int32
+	purego.RegisterLibFunc(&get, q.api.handle, "AudioQueueGetParameter")
+	for _, level := range []int{100, 37, 0, 37} {
+		if err := q.setVolume(level); err != nil {
+			t.Fatal(err)
+		}
+		var gain float32
+		if status := get(q.ref, 1, &gain); status != 0 || gain != float32(level)/100 {
+			t.Fatalf("level %d: got %v (status %d)", level, gain, status)
+		}
+	}
+}
+
 func TestOfflineDecode(t *testing.T) {
 	data := leftPacket(t)
-	out, err := openOutput()
+	out, err := openOutput(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +83,7 @@ func TestDeviceSilence(t *testing.T) {
 	if os.Getenv("FERRY_TEST_AUDIO_DEVICE") != "1" {
 		t.Skip("set FERRY_TEST_AUDIO_DEVICE=1 to exercise default output with silent audio")
 	}
-	out, err := openOutput()
+	out, err := openOutput(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

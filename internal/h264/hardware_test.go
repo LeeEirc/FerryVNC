@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // Some VA-API drivers expose 4:4:4 as XYUV (VUYX in memory). Simulate
@@ -48,6 +50,10 @@ func checkVUYX(t *testing.T, lib *library) {
 }
 
 func TestHardwareProbeUnavailable(t *testing.T) {
+	synctest.Test(t, checkHardwareProbe)
+}
+
+func checkHardwareProbe(t *testing.T) {
 	l := &library{}
 	if h, err := l.setupHardware(1, 2); h != nil || err != ErrUnavailable {
 		t.Fatal("a system library without the bridge should use software")
@@ -69,6 +75,20 @@ func TestHardwareProbeUnavailable(t *testing.T) {
 	if n := probes.Load(); n != 1 {
 		t.Errorf("opened unavailable adapter %d times", n)
 	}
+	time.Sleep(hardwareCooldown)
+	l.hw.create = func(device *uintptr, _ int32, _, _ uintptr, _ int32) int32 {
+		*device = 42
+		return 0
+	}
+	l.hw.unref = func(p *uintptr) { *p = 0 }
+	l.hw.setup = func(_, _, _ uintptr) int32 { return 100 }
+	l.allocFrame = func() *frame { return &frame{} }
+	l.freeFrame = func(p **frame) { *p = nil }
+	h, err := l.setupHardware(1, 2)
+	if err != nil {
+		t.Fatal("could not open recovered device", err)
+	}
+	h.close()
 }
 
 func TestHardwareSurfaceAndLifetime(t *testing.T) {

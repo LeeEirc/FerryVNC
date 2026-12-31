@@ -169,10 +169,9 @@ func TestResize(t *testing.T) {
 func TestVideoRepairWindow(t *testing.T) {
 	var q reorder
 	var delivered []uint16
-	send := func(p *rtp.Packet, audio bool) error {
-		if audio {
-			t.Fatal("audio in video queue")
-		}
+	var arrivals []time.Time
+	send := func(p arrival) error {
+		arrivals = append(arrivals, p.at)
 		delivered = append(delivered, p.SequenceNumber)
 		return nil
 	}
@@ -195,6 +194,9 @@ func TestVideoRepairWindow(t *testing.T) {
 	push(65535, start.Add(2*time.Millisecond))
 	if !slices.Equal(delivered, []uint16{65534, 65535, 0, 1}) || q.bytes != 0 || !q.deadline.IsZero() {
 		t.Fatal("failed repair across sequence wrap", delivered)
+	}
+	if !slices.Equal(arrivals, []time.Time{start, start.Add(2 * time.Millisecond), start.Add(time.Millisecond), start}) {
+		t.Fatal("reordering changed the capture times", arrivals)
 	}
 	push(3, start)
 	if err := q.drain(true, send); err != nil {

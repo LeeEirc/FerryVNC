@@ -137,6 +137,7 @@ func Dial(ctx context.Context, address string, opt Options) (*Session, error) {
 	quality := opt.Display.InitialQuality()
 	cfg := rfb.Config{
 		InitialQuality:       &quality,
+		Playback:             opt.Display.Playback,
 		AppleHighPerformance: opt.AppleHighPerformance, AppleDisplays: opt.AppleDisplays,
 		ViewOnly:       opt.ViewOnly,
 		QueryEncodings: opt.Display.Quality == display.Auto && opt.Display.Encoding == "",

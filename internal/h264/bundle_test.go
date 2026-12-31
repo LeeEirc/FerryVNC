@@ -34,4 +34,31 @@ func TestBundledFFmpeg(t *testing.T) {
 	checkReferenceFrames(t, lib.newDecoder)
 	checkHEVC(t, lib.newHEVC)
 	checkVUYX(t, lib)
+	t.Run("switchH264", func(t *testing.T) { checkSwitch(t, lib.newDecoder, redAVC420) })
+	t.Run("switchHEVC", func(t *testing.T) { checkSwitch(t, lib.newHEVC, red420) })
+}
+
+func checkSwitch(t *testing.T, create factory, key []byte) {
+	var p Preference
+	p.SetSoftware(true)
+	d, err := create(128, 64, &p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	dst := make([]byte, 128*64*4)
+	require := os.Getenv("FERRY_REQUIRE_HWACCEL") == "1" || os.Getenv("FERRY_REQUIRE_VIDEOTOOLBOX") == "1"
+	for _, software := range []bool{true, false, true, false} {
+		p.SetSoftware(software)
+		clear(dst)
+		if err := d.Decode(key, dst); err != nil || dst[2] < 240 {
+			t.Fatal("failed to decode a red picture", err)
+		}
+		name := Backend(d)
+		forced := software || os.Getenv("FERRY_DISABLE_HWACCEL") == "1"
+		if name == "" || forced && name != "FFmpeg" || !forced && require && name == "FFmpeg" {
+			t.Fatalf("software forced=%t, actual backend %q", forced, name)
+		}
+		t.Logf("software forced=%t, actual backend %s", forced, name)
+	}
 }

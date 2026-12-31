@@ -164,7 +164,7 @@ func (p peer) OpenVideo(_ context.Context, req media.ServerVideoRequest) (media.
 	if p.dual {
 		p.width *= 2
 	}
-	return &video{source: source{ssrc: 1234, pt: 100, pace: time.Second / 30, ticks: 3000, frames: p.pictures}, rx: req.ClientSSRC, width: p.width, height: p.height}, nil
+	return &video{source: source{impaired: os.Getenv("FERRY_LAB_MODE") == "impaired", ssrc: 1234, pt: 100, pace: time.Second / 30, ticks: media.VideoClockRate / 30, frames: p.pictures}, rx: req.ClientSSRC, width: p.width, height: p.height}, nil
 }
 func (p peer) OpenAudio() (media.ServerAudioSource, error) {
 	if len(p.sound) == 0 {
@@ -174,6 +174,9 @@ func (p peer) OpenAudio() (media.ServerAudioSource, error) {
 }
 
 type source struct {
+	impaired     bool
+	held         media.ServerPacket
+	releaseAt    uint16
 	ssrc, ticks  uint32
 	pt           byte
 	seq          uint16
@@ -199,6 +202,47 @@ func (a *audio) Info() media.ServerAudioInfo {
 func (s *source) Close() error           { return nil }
 func (s *source) WriteRTCP([]byte) error { return nil }
 func (s *source) ReadPackets(ctx context.Context, dst []media.ServerPacket) (int, error) {
+	if !s.impaired {
+		return s.read(ctx, dst)
+	}
+	// Each picture is one IDR datagram. Vary the wire sequence before
+	// encryption, then return to a clean path without restarting the server.
+	for {
+		n, err := s.read(ctx, dst)
+		if err != nil {
+			if s.held.Buffer != nil {
+				s.held.Buffer.Release()
+				s.held = media.ServerPacket{}
+			}
+			return n, err
+		}
+		if s.seq <= 120 {
+			switch s.seq % 30 {
+			case 9, 17, 24:
+				dst[0].Buffer.Release()
+				continue
+			}
+		}
+		switch s.seq {
+		case 5, 61:
+			s.held = dst[0]
+			s.releaseAt = s.seq + 1
+			if s.seq == 61 {
+				s.releaseAt += 5
+			}
+			continue
+		}
+		if s.held.Buffer != nil && s.seq >= s.releaseAt {
+			if len(dst) < 2 {
+				return 0, fmt.Errorf("expected a video packet batch")
+			}
+			dst[1], s.held = s.held, media.ServerPacket{}
+			return 2, nil
+		}
+		return n, nil
+	}
+}
+func (s *source) read(ctx context.Context, dst []media.ServerPacket) (int, error) {
 	// Let the native window settle once the test picture is on screen.
 	if s.pt == 100 && (os.Getenv("FERRY_LAB_MODE") == "timeout" ||
 		os.Getenv("FERRY_LAB_UI") == "1" && s.seq >= 45) {
@@ -267,7 +311,7 @@ func main() {
 		p.pictures = [][][]byte{{payload}}
 	}
 	// One 480-sample silent AAC-ELD-SBR packet encoded locally from zeros.
-	if mode == "audio" || mode == "motion" || p.dual {
+	if mode == "audio" || mode == "impaired" || mode == "motion" || p.dual {
 		p.sound = []byte{0, 0x68, 0x34, 0x39, 0x70, 8, 0xc0, 0, 0, 0xe, 0x18, 0, 0x18, 0}
 	}
 	listen, err := net.Listen("tcp4", "127.0.0.1:0")

@@ -79,7 +79,7 @@ func newDecoder() (*decoder, error) {
 func (d *decoder) close() { d.api.close(d.handle) }
 
 func (d *decoder) decode(packet []byte) ([]int16, error) {
-	if len(packet) == 0 || len(packet) > maxPayload {
+	if len(packet) == 0 || len(packet) > MaxPayload {
 		return nil, errPayload
 	}
 	data, n := &packet[0], uint32(len(packet))
@@ -100,19 +100,25 @@ func (d *decoder) decode(packet []byte) ([]int16, error) {
 type playback struct {
 	dec    *decoder
 	device *device
+	level  int
 }
 
-func openOutput() (output, error) {
+func openOutput(stop <-chan struct{}) (output, error) {
 	d, err := newDecoder()
 	if err != nil {
 		return nil, err
 	}
-	dev, err := openDevice()
+	dev, err := openDevice(stop)
 	if err != nil {
 		d.close()
 		return nil, err
 	}
-	return &playback{d, dev}, nil
+	return &playback{dec: d, device: dev, level: 100}, nil
+}
+
+func (p *playback) setVolume(level int) error {
+	p.level = level
+	return nil
 }
 
 func (p *playback) write(packet []byte, stop <-chan struct{}) error {
@@ -120,6 +126,7 @@ func (p *playback) write(packet []byte, stop <-chan struct{}) error {
 	if err != nil {
 		return err
 	}
+	applyGain(samples, p.level)
 	return p.device.write(samples, stop)
 }
 

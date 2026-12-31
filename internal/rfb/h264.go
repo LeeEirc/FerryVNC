@@ -32,6 +32,7 @@ type h264Context struct {
 }
 
 type h264Stream struct {
+	preference h264.Preference
 	advertised atomic.Bool
 	backend    string // reader only
 	payload    []byte // reader only, never held under mu during socket I/O
@@ -40,6 +41,12 @@ type h264Stream struct {
 	closed   bool
 	contexts []h264Context // least recently used first
 	area     int
+}
+
+// SetSoftwareVideo updates this connection's H.264 and HEVC decoders. It
+// reports a preference change, not whether the next keyframe has arrived.
+func (c *Conn) SetSoftwareVideo(software bool) bool {
+	return c.h264.preference.SetSoftware(software)
 }
 
 func (s *h264Stream) remove(i int) {
@@ -146,7 +153,7 @@ func (s *h264Stream) decode(rect image.Rectangle, screen int, dst []byte) error 
 	if area > maxH264Area-s.area {
 		return invalid("too many active H.264 pixels")
 	}
-	dec, err := h264.New(rect.Dx(), rect.Dy())
+	dec, err := s.preference.New(rect.Dx(), rect.Dy())
 	if err != nil {
 		return err
 	}

@@ -273,6 +273,7 @@ func (b videoBatch) send(c *rfb.Conn) error {
 }
 
 type VideoStatus struct {
+	Media                               rfb.MediaStatus
 	KasmVNC                             bool
 	AppleHighPerformance, AppleFallback bool
 	AudioPackets                        uint64
@@ -303,6 +304,7 @@ func (s *Session) VideoStatus() VideoStatus {
 	status.AppleFallback = s.appleFallback
 	status.Preferred = s.conn.PreferredEncoding(status.Requested).String()
 	if status.AppleHighPerformance {
+		status.Media = s.conn.MediaStatus()
 		status.AudioPackets = s.conn.AppleAudioPackets()
 		status.AudioUnavailable = s.conn.AppleAudioUnavailable()
 		status.Preferred = "HEVC"
@@ -318,4 +320,10 @@ func (s *Session) VideoStatus() VideoStatus {
 	status.CanPush = status.SupportsContinuous && !s.video.stopped && !s.video.waitEnd
 	s.mu.Unlock()
 	return status
+}
+
+// SetPlayback changes only local presentation, preserving the RFB quality
+// controller and the remote screen subscription.
+func (s *Session) SetPlayback(p video.Playback) {
+	s.conn.SetPlayback(p)
 }

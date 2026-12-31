@@ -20,15 +20,15 @@ type decoder struct {
 	rows                 []byte
 }
 
-func (l *library) newDecoder(w, h int) (Decoder, error) {
-	return l.preferHardware(w, h, l.codec, true)
+func (l *library) newDecoder(w, h int, p *Preference) (Decoder, error) {
+	return l.preferHardware(w, h, l.codec, true, p)
 }
 
-func (l *library) newHEVC(w, h int) (Decoder, error) {
-	return l.preferHardware(w, h, l.hevc, false)
+func (l *library) newHEVC(w, h int, p *Preference) (Decoder, error) {
+	return l.preferHardware(w, h, l.hevc, false, p)
 }
 
-func (l *library) preferHardware(w, h int, codec uintptr, avc bool) (Decoder, error) {
+func (l *library) preferHardware(w, h int, codec uintptr, avc bool, p *Preference) (Decoder, error) {
 	software := func() (Decoder, error) {
 		d, err := l.create(w, h, codec, avc, false)
 		if err != nil {
@@ -36,13 +36,24 @@ func (l *library) preferHardware(w, h int, codec uintptr, avc bool) (Decoder, er
 		}
 		return d, nil
 	}
-	// Avoid opening a GPU session for tiny RFB damage rectangles.
-	if l.hw != nil && w >= 128 && h >= 64 && os.Getenv("FERRY_DISABLE_HWACCEL") != "1" {
-		if d, err := l.create(w, h, codec, avc, true); err == nil {
-			return &accelerated{current: d, software: software, avc: avc, pixels: w * h}, nil
+	// Tiny RFB rectangles and the process-wide override are always software.
+	if l.hw == nil || w < 128 || h < 64 || os.Getenv("FERRY_DISABLE_HWACCEL") == "1" {
+		return software()
+	}
+	if p == nil {
+		p = &Preference{}
+	}
+	d := &accelerated{
+		software: software, preference: p, avc: avc, pixels: w * h,
+		hardware: func() (Decoder, error) { return l.create(w, h, codec, avc, true) },
+	}
+	if !p.canTry(avc) || !d.enable() {
+		var err error
+		if d.current, err = software(); err != nil {
+			return nil, err
 		}
 	}
-	return software()
+	return d, nil
 }
 
 func (l *library) create(w, h int, codec uintptr, avc, hardware bool) (*decoder, error) {

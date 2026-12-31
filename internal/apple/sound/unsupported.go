@@ -2,5 +2,5 @@
 
 package sound
 
-func Available() bool             { return false }
-func openOutput() (output, error) { return nil, ErrUnavailable }
+func Available() bool                                 { return false }
+func openOutput(stop <-chan struct{}) (output, error) { return nil, ErrUnavailable }

@@ -139,7 +139,7 @@ func moreMenu(blur, disconnect func(), display, input core.Group) base.Menu {
 	return menu
 }
 
-func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], prefs *core.Signal[display.Preferences], edit *core.Signal[bool], screens core.Node) core.Group {
+func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bool], feedback *core.Signal[string], prefs *core.Signal[display.Preferences], edit, editAudio *core.Signal[bool], screens core.Node) core.Group {
 	zoom := core.Dynamic(func(*core.Scope) core.Node {
 		label := "原始比例"
 		if original.Get() {
@@ -163,8 +163,14 @@ func displayActions(cx *core.Scope, s *session.Session, original *core.Signal[bo
 		}()
 	})
 	refresh.Disabled = refreshing.Get
-	settings := desktopMenuItem("session-display", "编码与帧率…", func() { edit.Set(true) })
-	return core.Group{zoom, frameModeMenu(prefs), settings, screens, refresh}
+	actions := core.Group{zoom, frameModeMenu(prefs)}
+	label := "编码与帧率…"
+	if s.Negotiated().AppleHighPerformance() {
+		label = "解码与帧率…"
+		actions = append(actions, desktopMenuItem("session-audio", "远端声音…", func() { editAudio.Set(true) }))
+	}
+	settings := desktopMenuItem("session-display", label, func() { edit.Set(true) })
+	return append(actions, settings, screens, refresh)
 }
 
 func menuCheck(checked func() bool) core.Show {

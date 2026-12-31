@@ -45,6 +45,7 @@ func (p *Pacer) Mark(now time.Time, interval time.Duration) {
 // FrameRate is owned by the renderer. A fresh automatic session starts
 // at full speed, then backs off on sustained network or rendering load.
 type FrameRate struct {
+	constrained           bool
 	mode                  Mode
 	fps, ceiling          int
 	start, last           time.Time
@@ -58,7 +59,18 @@ func NewFrameRate(m Mode) FrameRate {
 	return Preferences{Quality: m}.FrameRate()
 }
 
-func (r *FrameRate) Interval() time.Duration { return time.Second / time.Duration(r.fps) }
+// ConstrainNetwork caps automatic presentation during sustained RTP loss.
+// The network controller already filters brief spikes. Keep the local rate
+// estimate intact so recovery never overrides an explicit or CPU-bound cap.
+func (r *FrameRate) ConstrainNetwork(limited bool) { r.constrained = limited && r.mode == Auto }
+
+func (r *FrameRate) Interval() time.Duration {
+	fps := r.fps
+	if r.constrained {
+		fps = min(30, fps)
+	}
+	return time.Second / time.Duration(fps)
+}
 
 // Observe samples only presented pixel updates. Work is the slower of
 // processing the incoming updates and preparing the UI snapshot.

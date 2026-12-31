@@ -45,11 +45,16 @@ func TestSlowVideoDecoder(t *testing.T) {
 			accept()
 
 			release := make(chan struct{})
+			var releasedAt time.Time
 			calls := make(chan uint16, maxQueuedPackets+8)
 			result := make(chan error, 1)
 			decodeErr := errors.New("decoder stopped")
 			go func() {
 				result <- r.Run(ctx, func(p *rtp.Packet, audio bool) error {
+					at := r.VideoArrival()
+					if at.IsZero() || at.After(time.Now()) || p.SequenceNumber == 2 && at.After(releasedAt) {
+						t.Error("incorrect packet arrival time", at)
+					}
 					calls <- p.SequenceNumber
 					if p.SequenceNumber == 1 {
 						select {
@@ -131,6 +136,7 @@ func TestSlowVideoDecoder(t *testing.T) {
 			case "error":
 				wantErr = decodeErr
 			}
+			releasedAt = time.Now()
 			close(release)
 			switch action {
 			case "repair":

@@ -70,7 +70,7 @@ func TestVideoToolbox(t *testing.T) {
 			if tc.download == "nv24" && err != nil {
 				// Some GPUs only support 4:2:0. Confirm the same access unit
 				// remains usable through the automatic software fallback.
-				auto, err := l.newHEVC(w, h)
+				auto, err := l.newHEVC(w, h, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -106,7 +106,7 @@ func TestVideoToolbox(t *testing.T) {
 	}
 	t.Run("software", func(t *testing.T) {
 		t.Setenv("FERRY_DISABLE_HWACCEL", "1")
-		d, err := l.newHEVC(w, h)
+		d, err := l.newHEVC(w, h, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

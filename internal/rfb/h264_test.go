@@ -15,6 +15,31 @@ import (
 	"github.com/LeeEirc/FerryVNC/internal/video"
 )
 
+func TestSoftwareVideoPreference(t *testing.T) {
+	var c, other Conn
+	if c.SetSoftwareVideo(false) || !c.SetSoftwareVideo(true) || c.SetSoftwareVideo(true) ||
+		other.SetSoftwareVideo(false) || !c.SetSoftwareVideo(false) {
+		t.Fatal("expected independent, change-only notifications")
+	}
+	if !h264.Available() {
+		return
+	}
+	s := &c.h264
+	defer s.close()
+	red, split, repeat := testpeer.H264Frames()
+	dst := make([]byte, 32*16*4)
+	for i, src := range [][]byte{red, split, repeat} {
+		c.SetSoftwareVideo(i == 1)
+		s.payload = src
+		if err := s.decode(image.Rect(0, 0, 32, 16), 0, dst); err != nil || len(s.contexts) != 1 {
+			t.Fatalf("lost the H.264 reference at frame %d: %v", i, err)
+		}
+		if i > 0 && dst[0] < 240 {
+			t.Fatal("inter-predicted blue area missing")
+		}
+	}
+}
+
 func TestH264OptIn(t *testing.T) {
 	for _, kasm := range []bool{false, true} {
 		c := new(Conn)

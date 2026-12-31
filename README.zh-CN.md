@@ -49,7 +49,11 @@ ferryvnc kasmvnc://desktop.example.com --username alice --encoding h264 --max-fp
 
 Windows、macOS 和 Linux 客户端具备 HEVC 解码能力时，均可直连 Mac 使用实验性的 [Apple 高性能屏幕共享](docs/GUIDE.md#apple-高性能屏幕共享)。三端均支持此模式下的远端声音。Linux 需使用 PulseAudio 或启用 PulseAudio 兼容服务的 PipeWire。在「高级选项」中勾选此模式，或指定 `--apple-high-performance`。远端 Mac 的实体屏幕可能变黑。启动时高性能模式不可用会尝试标准 VNC。
 
+在高性能会话中打开「更多 → 远端声音」即可调节音量或静音。客户端按发送时间对齐音视频，随网络状况调整播放缓冲，并在音频设备异常后自动重试。「高级选项」可按设备保存音量、静音状态和硬件解码偏好。
+
 默认请求一台虚拟显示器。可将「虚拟显示器」设为「2 台」，或加上 `--apple-displays 2`。远端 Mac 返回双屏布局后，即可分窗查看。
+
+准备使用高帧率、4K 或双屏时，先看远端的**可用上行带宽**。参见[带宽问答与低带宽设置建议](docs/QA.md)。
 
 脚本可通过 `FERRYVNC_PASSWORD` 为本次启动传入密码。浏览器或其他应用可通过 `ferryvnc://alice@192.0.2.10:5900` 打开临时会话。链接不接受密码，也不会读取环境变量或已保存的密码。
 

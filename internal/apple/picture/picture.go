@@ -132,7 +132,12 @@ type Decoder struct {
 }
 
 func New(w, h, n int, base uint32) (*Decoder, error) {
-	return newDecoder(w, h, n, base, h264.NewHEVC)
+	return NewWithPreference(w, h, n, base, nil)
+}
+
+// NewWithPreference retains the connection's selection across SSRC changes.
+func NewWithPreference(w, h, n int, base uint32, preference *h264.Preference) (*Decoder, error) {
+	return newDecoder(w, h, n, base, preference.NewHEVC)
 }
 
 func newDecoder(w, h, n int, base uint32, open func(int, int) (h264.Decoder, error)) (*Decoder, error) {
